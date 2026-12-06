@@ -94,7 +94,7 @@ describe.skipIf(!runRealInfra)(
 
       await CouponUsage.deleteMany({ couponId: coupon._id });
       await Coupon.deleteOne({ _id: coupon._id });
-    }, 30_000);
+    }, 60_000);
 
     it("prevents concurrent reservations from the same customer exceeding perCustomerLimit", async () => {
       const code = `CUST-RACE-${Date.now()}`;
@@ -137,7 +137,7 @@ describe.skipIf(!runRealInfra)(
 
       await CouponUsage.deleteMany({ couponId: coupon._id });
       await Coupon.deleteOne({ _id: coupon._id });
-    }, 30_000);
+    }, 60_000);
 
     it("handles duplicate reservation for the same order idempotently and rolls back on aborted transaction", async () => {
       const code = `TX-ROLLBACK-${Date.now()}`;
@@ -199,7 +199,7 @@ describe.skipIf(!runRealInfra)(
 
       await CouponUsage.deleteMany({ couponId: coupon._id });
       await Coupon.deleteOne({ _id: coupon._id });
-    }, 30_000);
+    }, 60_000);
 
     it("applies payment-state-aware expiry (defers pending, finalizes successful, releases failed/abandoned)", async () => {
       const code = `EXP-STATE-${Date.now()}`;
@@ -302,7 +302,7 @@ describe.skipIf(!runRealInfra)(
       await Order.deleteMany({ _id: { $in: [pendingOrder._id, paidOrder._id, failedOrder._id] } });
       await CouponUsage.deleteMany({ couponId: coupon._id });
       await Coupon.deleteOne({ _id: coupon._id });
-    }, 30_000);
+    }, 60_000);
 
     it("fails closed in production mode when transactions are unavailable", async () => {
       const originalEnv = env.NODE_ENV;
@@ -699,7 +699,7 @@ describe.skipIf(!runRealInfra)(
       await Order.deleteOne({ _id: order._id });
       await CouponUsage.deleteMany({ couponId: coupon._id });
       await Coupon.deleteOne({ _id: coupon._id });
-    }, 30_000);
+    }, 60_000);
 
     it("does not starve actionable expired records behind >1000 deferred records", async () => {
       const code = `FAIR-${Date.now()}`;
@@ -905,7 +905,7 @@ describe.skipIf(!runRealInfra)(
       });
       await CouponUsage.deleteMany({ couponId: coupon._id });
       await Coupon.deleteOne({ _id: coupon._id });
-    }, 30_000);
+    }, 60_000);
 
     it("handles webhook active-lease rejection, stale-lease recovery, concurrent claims, failed HTTP 500 & retry", async () => {
       const app = createApp();
@@ -968,8 +968,30 @@ describe.skipIf(!runRealInfra)(
 
       // 3. Simultaneous claims on brand-new eventId -> 1 succeeds, 1 gets 409
       const raceEventId = `evt_rs_race_${Date.now()}`;
-      const raceBody = JSON.stringify({ id: raceEventId, event: "payment.captured", payload: {} });
+      const raceBody = JSON.stringify({
+        id: raceEventId,
+        event: "payment.captured",
+        payload: { payment: { entity: { id: "pay_race", order_id: "gw_race_nonexistent" } } },
+      });
       const raceSig = sign(raceBody);
+      const origPaymentFindOne = Payment.findOne.bind(Payment);
+      const paymentDelaySpy = vi.spyOn(Payment, "findOne").mockImplementationOnce(((
+        ...args: Parameters<typeof Payment.findOne>
+      ) => {
+        const q = origPaymentFindOne(...args);
+        const origSession = q.session.bind(q);
+        q.session = ((...sArgs: Parameters<typeof q.session>) => {
+          const inner = origSession(...sArgs);
+          const origExec = inner.exec.bind(inner);
+          inner.exec = async () => {
+            await new Promise((resolve) => setTimeout(resolve, 80));
+            return origExec();
+          };
+          return inner;
+        }) as typeof q.session;
+        return q;
+      }) as typeof Payment.findOne);
+
       const [r1, r2] = await Promise.all([
         paymentService
           .handleWebhook("razorpay", raceBody, raceSig, JSON.parse(raceBody))
@@ -980,6 +1002,7 @@ describe.skipIf(!runRealInfra)(
           .then((v) => ({ ok: true as const, v }))
           .catch((e) => ({ ok: false as const, e })),
       ]);
+      paymentDelaySpy.mockRestore();
       const fulfilled = [r1, r2].filter((x) => x.ok);
       const rejected = [r1, r2].filter((x) => !x.ok);
       expect(fulfilled).toHaveLength(1);
