@@ -78,30 +78,32 @@ describe("Worker Coupon Reservation Expiration Sweep", () => {
     const usagesCol = {
       find: vi.fn().mockReturnValue({
         sort: vi.fn().mockReturnValue({
-          limit: vi.fn().mockResolvedValue([
-            {
-              _id: new mongoose.Types.ObjectId(),
-              couponId,
-              couponCode: "WRK-DEF",
-              orderId: pendingOrderId,
-              customerEmail: "pend@veyora.test",
-              discountAmount: 50,
-              orderTotal: 500,
-              status: "reserved",
-              deferCount: 0,
-            },
-            {
-              _id: new mongoose.Types.ObjectId(),
-              couponId,
-              couponCode: "WRK-DEF",
-              orderId: cancelledOrderId,
-              customerEmail: "can@veyora.test",
-              discountAmount: 50,
-              orderTotal: 500,
-              status: "reserved",
-              deferCount: 0,
-            },
-          ]),
+          limit: vi.fn().mockReturnValue({
+            toArray: vi.fn().mockResolvedValue([
+              {
+                _id: new mongoose.Types.ObjectId(),
+                couponId,
+                couponCode: "WRK-DEF",
+                orderId: pendingOrderId,
+                customerEmail: "pend@veyora.test",
+                discountAmount: 50,
+                orderTotal: 500,
+                status: "reserved",
+                deferCount: 0,
+              },
+              {
+                _id: new mongoose.Types.ObjectId(),
+                couponId,
+                couponCode: "WRK-DEF",
+                orderId: cancelledOrderId,
+                customerEmail: "can@veyora.test",
+                discountAmount: 50,
+                orderTotal: 500,
+                status: "reserved",
+                deferCount: 0,
+              },
+            ]),
+          }),
         }),
       }),
       updateOne: vi.fn().mockRejectedValueOnce(new Error("DB unavailable during defer")),

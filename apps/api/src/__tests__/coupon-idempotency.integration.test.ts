@@ -1883,7 +1883,8 @@ describe.skipIf(!runRealInfra)(
       });
       const adminSession = await Session.create({
         userId: adminUser._id,
-        tokenHash: `hash_${Date.now()}`,
+        familyId: `fam_adm_${Date.now()}`,
+        refreshTokenHash: `hash_${Date.now()}`,
         expiresAt: new Date(Date.now() + 3_600_000),
       });
       const adminToken = jwt.sign(
