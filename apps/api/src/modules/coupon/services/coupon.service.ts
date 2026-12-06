@@ -15,6 +15,7 @@ import {
   ApiCouponCode,
 } from "@veyora/types";
 import { BadRequestError, ConflictError, NotFoundError, logger } from "@veyora/utils";
+import { fromPaise, toPaise } from "../../pricing/pricing.service";
 
 export class CouponService {
   /**
@@ -141,8 +142,8 @@ export class CouponService {
       }
     }
 
-    // 6. Product-Specific & Category-Specific Rules
-    let eligibleSubtotal = 0;
+    // 6. Product-Specific & Category-Specific Rules (integer paise arithmetic)
+    let eligibleSubtotalPaise = 0;
     const hasProductRules = coupon.applicableProducts && coupon.applicableProducts.length > 0;
     const hasCategoryRules = coupon.applicableCategories && coupon.applicableCategories.length > 0;
     const hasExclusions = coupon.excludedProducts && coupon.excludedProducts.length > 0;
@@ -168,11 +169,11 @@ export class CouponService {
         }
 
         if (isEligible) {
-          eligibleSubtotal += item.price * item.quantity;
+          eligibleSubtotalPaise += Math.max(0, toPaise(item.price)) * item.quantity;
         }
       }
 
-      if ((hasProductRules || hasCategoryRules) && eligibleSubtotal <= 0) {
+      if ((hasProductRules || hasCategoryRules) && eligibleSubtotalPaise <= 0) {
         throw new BadRequestError(
           `Coupon "${cleanCode}" is not applicable to any items currently in your bag.`,
           undefined,
@@ -180,11 +181,14 @@ export class CouponService {
         );
       }
     } else {
-      eligibleSubtotal = cartTotal || 0;
+      eligibleSubtotalPaise = Math.max(0, toPaise(cartTotal || 0));
     }
 
+    const eligibleSubtotal = fromPaise(eligibleSubtotalPaise);
+
     // 7. Minimum Order Spend
-    if (coupon.minimumOrderAmount > 0 && eligibleSubtotal < coupon.minimumOrderAmount) {
+    const minSpendPaise = toPaise(coupon.minimumOrderAmount || 0);
+    if (minSpendPaise > 0 && eligibleSubtotalPaise < minSpendPaise) {
       throw new BadRequestError(
         `Coupon "${cleanCode}" requires a minimum spend of ₹${coupon.minimumOrderAmount.toFixed(
           2
@@ -194,22 +198,23 @@ export class CouponService {
       );
     }
 
-    // 8. Discount Calculation
-    let discountAmount = 0;
+    // 8. Discount Calculation in integer paise (prevents float drift & negative totals)
+    let discountPaise = 0;
     const normType = coupon.discountType;
 
     if (normType === "percentage") {
-      discountAmount = (eligibleSubtotal * coupon.discountValue) / 100;
+      discountPaise = Math.round((eligibleSubtotalPaise * coupon.discountValue) / 100);
       // Cap at max discount if configured
       if (coupon.maxDiscountAmount && coupon.maxDiscountAmount > 0) {
-        discountAmount = Math.min(discountAmount, coupon.maxDiscountAmount);
+        discountPaise = Math.min(discountPaise, toPaise(coupon.maxDiscountAmount));
       }
     } else {
       // Fixed amount discount
-      discountAmount = Math.min(coupon.discountValue, eligibleSubtotal);
+      discountPaise = Math.min(toPaise(coupon.discountValue), eligibleSubtotalPaise);
     }
 
-    discountAmount = Math.round(discountAmount * 100) / 100;
+    discountPaise = Math.max(0, Math.min(discountPaise, eligibleSubtotalPaise));
+    const discountAmount = fromPaise(discountPaise);
 
     return {
       isValid: true,
@@ -217,7 +222,7 @@ export class CouponService {
       discountType: normType,
       discountValue: coupon.discountValue,
       discountAmount,
-      eligibleSubtotal: Math.round(eligibleSubtotal * 100) / 100,
+      eligibleSubtotal,
       minimumOrderAmount: coupon.minimumOrderAmount,
       maxDiscountAmount: coupon.maxDiscountAmount || undefined,
       description: coupon.description || undefined,
@@ -226,7 +231,7 @@ export class CouponService {
   }
 
   /**
-   * 2. RECORD COUPON USAGE (Atomic & Transaction-Aware)
+   * 2. RECORD COUPON USAGE (Idempotent, Atomic & Transaction-Aware)
    */
   public async recordCouponUsage(
     code: string,
@@ -241,41 +246,117 @@ export class CouponService {
     session?: ClientSession
   ): Promise<void> {
     const cleanCode = code.trim().toUpperCase();
+    const patronId = (usage.userId || usage.customerEmail).toLowerCase().trim();
+
+    if (usage.orderId && Types.ObjectId.isValid(usage.orderId)) {
+      const existingUsage = await CouponUsage.findOne({
+        couponCode: cleanCode,
+        orderId: new Types.ObjectId(usage.orderId),
+        status: "applied",
+      }).session(session || null);
+      if (existingUsage) {
+        return; // Idempotent retry for the same order
+      }
+    }
+
     const coupon = await Coupon.findOne({ code: cleanCode }).session(session || null);
     if (!coupon) return;
 
-    const patronId = (usage.userId || usage.customerEmail).toLowerCase().trim();
-
-    // 1. Increment usage count & customer usage record
-    coupon.usageCount += 1;
-    const existingCustomerUsage = coupon.customerUsage.find(
-      (u: any) => u.customerIdOrEmail.toLowerCase() === patronId
-    );
-
-    if (existingCustomerUsage) {
-      existingCustomerUsage.usageCount += 1;
-      existingCustomerUsage.lastUsedAt = new Date();
-    } else {
-      coupon.customerUsage.push({
-        customerIdOrEmail: patronId,
-        usageCount: 1,
-        lastUsedAt: new Date(),
-      });
+    if (coupon.perCustomerLimit) {
+      const existingCustomerUsage = coupon.customerUsage.find(
+        (u: any) => u.customerIdOrEmail.toLowerCase() === patronId
+      );
+      if (existingCustomerUsage && existingCustomerUsage.usageCount >= coupon.perCustomerLimit) {
+        throw new ConflictError(
+          `You have reached the maximum redemption limit (${coupon.perCustomerLimit}) for coupon "${cleanCode}".`,
+          undefined,
+          ApiCouponCode.COUPON_CUSTOMER_LIMIT_EXCEEDED
+        );
+      }
     }
 
-    // 2. Update coupon analytics
-    coupon.analytics = coupon.analytics || {
-      totalDiscountGiven: 0,
-      totalRevenueGenerated: 0,
-      lastUsedAt: null,
+    // Atomic conditional increment on global usageLimit when findOneAndUpdate is available
+    const now = new Date();
+    const atomicFilter: Record<string, any> = {
+      _id: coupon._id,
+      isActive: true,
     };
-    coupon.analytics.totalDiscountGiven =
-      Math.round((coupon.analytics.totalDiscountGiven + usage.discountAmount) * 100) / 100;
-    coupon.analytics.totalRevenueGenerated =
-      Math.round((coupon.analytics.totalRevenueGenerated + usage.orderTotal) * 100) / 100;
-    coupon.analytics.lastUsedAt = new Date();
+    if (coupon.usageLimit) {
+      atomicFilter.usageCount = { $lt: coupon.usageLimit };
+    }
 
-    await coupon.save({ session });
+    if (typeof Coupon.findOneAndUpdate === "function") {
+      const updated = await Coupon.findOneAndUpdate(
+        atomicFilter,
+        {
+          $inc: {
+            usageCount: 1,
+            "analytics.totalDiscountGiven": usage.discountAmount,
+            "analytics.totalRevenueGenerated": usage.orderTotal,
+          },
+          $set: { "analytics.lastUsedAt": now },
+        },
+        { new: true, session }
+      );
+
+      if (!updated) {
+        throw new ConflictError(
+          `Coupon "${cleanCode}" has reached its maximum redemption limit.`,
+          undefined,
+          ApiCouponCode.COUPON_USAGE_LIMIT_EXCEEDED
+        );
+      }
+
+      const existingCustomerUsage = updated.customerUsage.find(
+        (u: any) => u.customerIdOrEmail.toLowerCase() === patronId
+      );
+      if (existingCustomerUsage) {
+        existingCustomerUsage.usageCount += 1;
+        existingCustomerUsage.lastUsedAt = now;
+      } else {
+        updated.customerUsage.push({
+          customerIdOrEmail: patronId,
+          usageCount: 1,
+          lastUsedAt: now,
+        });
+      }
+      await updated.save({ session });
+    } else {
+      if (coupon.usageLimit && coupon.usageCount >= coupon.usageLimit) {
+        throw new ConflictError(
+          `Coupon "${cleanCode}" has reached its maximum redemption limit.`,
+          undefined,
+          ApiCouponCode.COUPON_USAGE_LIMIT_EXCEEDED
+        );
+      }
+      coupon.usageCount += 1;
+      const existingCustomerUsage = coupon.customerUsage.find(
+        (u: any) => u.customerIdOrEmail.toLowerCase() === patronId
+      );
+      if (existingCustomerUsage) {
+        existingCustomerUsage.usageCount += 1;
+        existingCustomerUsage.lastUsedAt = now;
+      } else {
+        coupon.customerUsage.push({
+          customerIdOrEmail: patronId,
+          usageCount: 1,
+          lastUsedAt: now,
+        });
+      }
+      coupon.analytics = coupon.analytics || {
+        totalDiscountGiven: 0,
+        totalRevenueGenerated: 0,
+        lastUsedAt: null,
+      };
+      coupon.analytics.totalDiscountGiven = fromPaise(
+        toPaise(coupon.analytics.totalDiscountGiven) + toPaise(usage.discountAmount)
+      );
+      coupon.analytics.totalRevenueGenerated = fromPaise(
+        toPaise(coupon.analytics.totalRevenueGenerated) + toPaise(usage.orderTotal)
+      );
+      coupon.analytics.lastUsedAt = now;
+      await coupon.save({ session });
+    }
 
     // 3. Record individual redemption entry in CouponUsage collection
     const usageDoc = new CouponUsage({

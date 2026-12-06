@@ -8,6 +8,7 @@ import { Product, IProduct } from "../../catalog/models/product.model";
 import { Inventory } from "../../inventory/models/inventory.model";
 import { StockMovement } from "../../inventory/models/stock-movement.model";
 import { couponService } from "../../coupon/services/coupon.service";
+import { pricingService } from "../../pricing/pricing.service";
 import { notificationService } from "../../notification/services/notification.service";
 import { emailService } from "../../email/email.service";
 import { eventPublisher } from "../../../infrastructure/events/event-publisher";
@@ -26,11 +27,6 @@ import {
 } from "@veyora/types";
 import { CreateOrderCheckoutInput } from "@veyora/validators";
 import { BadRequestError, ConflictError, NotFoundError } from "@veyora/utils";
-
-const FREE_SHIPPING_THRESHOLD = 150;
-const STANDARD_SHIPPING_FEE = 15;
-const EXPRESS_SHIPPING_FEE = 25;
-const ESTIMATED_TAX_RATE = 0.08;
 
 /**
  * Strict Order Lifecycle State Machine
@@ -121,6 +117,7 @@ export class CheckoutService {
       tax: doc.tax,
       total: doc.total,
       couponCode: doc.couponCode || undefined,
+      pricingSnapshot: doc.pricingSnapshot || undefined,
       status: doc.status,
       idempotencyKey: doc.idempotencyKey || undefined,
       customerNote: doc.customerNote || undefined,
@@ -312,7 +309,7 @@ export class CheckoutService {
     shippingMethod: "standard" | "express" = "standard"
   ): Promise<CheckoutValidationDto> {
     const cart = await cartService.getCart(userId, guestId);
-    const warnings: string[] = [];
+    const warnings: string[] = [...(cart.warnings || [])];
 
     let isValid = cart.items.length > 0;
 
@@ -328,40 +325,81 @@ export class CheckoutService {
       }
     }
 
-    // Shipping options foundation
-    const discountedSubtotal = Math.max(0, cart.totals.subtotal - cart.totals.discount);
-    const standardCost = discountedSubtotal >= FREE_SHIPPING_THRESHOLD ? 0 : STANDARD_SHIPPING_FEE;
+    const pricingConfig = await pricingService.getPricingConfig();
+    const standardPricing = pricingService.calculate(
+      {
+        items: cart.items.map((i) => ({
+          productId: i.productId,
+          unitPrice: i.price,
+          quantity: i.quantity,
+        })),
+        shippingMethod: "standard",
+        coupon:
+          cart.totals.discount > 0
+            ? {
+                code: cart.couponCode || "APPLIED",
+                discountType: "fixed",
+                discountAmount: cart.totals.discount,
+              }
+            : null,
+      },
+      pricingConfig
+    );
+
+    const activePricing =
+      shippingMethod === "express" && pricingConfig.enableExpress
+        ? pricingService.calculate(
+            {
+              items: cart.items.map((i) => ({
+                productId: i.productId,
+                unitPrice: i.price,
+                quantity: i.quantity,
+              })),
+              shippingMethod: "express",
+              coupon:
+                cart.totals.discount > 0
+                  ? {
+                      code: cart.couponCode || "APPLIED",
+                      discountType: "fixed",
+                      discountAmount: cart.totals.discount,
+                    }
+                  : null,
+            },
+            pricingConfig
+          )
+        : standardPricing;
 
     const shippingOptions: ShippingMethodOption[] = [
       {
         id: "standard",
         name: "Standard Insured Dispatch",
         description:
-          discountedSubtotal >= FREE_SHIPPING_THRESHOLD
+          standardPricing.shippingCost === 0
             ? "Complimentary express courier service"
             : "Direct courier service with tracking",
-        price: standardCost,
+        price: standardPricing.shippingCost,
         estimatedDays: "3-5 business days",
-      },
-      {
-        id: "express",
-        name: "White Glove Priority Courier",
-        description: "Priority handling with climate-controlled guaranteed express delivery",
-        price: EXPRESS_SHIPPING_FEE,
-        estimatedDays: "1-2 business days",
       },
     ];
 
-    // Recalculate totals according to chosen shipping method
-    const activeShippingCost = shippingMethod === "express" ? EXPRESS_SHIPPING_FEE : standardCost;
-    const tax = Math.round(discountedSubtotal * ESTIMATED_TAX_RATE * 100) / 100;
-    const total = Math.round((discountedSubtotal + activeShippingCost + tax) * 100) / 100;
+    if (pricingConfig.enableExpress) {
+      shippingOptions.push({
+        id: "express",
+        name: "White Glove Priority Courier",
+        description: "Priority handling with climate-controlled guaranteed express delivery",
+        price: pricingConfig.expressShippingFee,
+        estimatedDays: "1-2 business days",
+      });
+    }
 
     const adjustedTotals = {
       ...cart.totals,
-      shipping: activeShippingCost,
-      estimatedTax: tax,
-      total,
+      shipping: activePricing.shippingCost,
+      estimatedTax: activePricing.tax,
+      total: activePricing.total,
+      currency: activePricing.currency,
+      taxRate: activePricing.taxRate,
+      taxInclusive: activePricing.taxInclusive,
     };
 
     return {
@@ -409,7 +447,12 @@ export class CheckoutService {
     }
 
     const orderItems: IOrderItem[] = [];
-    let subtotal = 0;
+    const pricingLineItems: {
+      productId: string;
+      categoryId?: string;
+      unitPrice: number;
+      quantity: number;
+    }[] = [];
 
     for (const item of cartDoc.items) {
       const product = productMap.get(item.productId.toString());
@@ -473,8 +516,13 @@ export class CheckoutService {
         }
       }
 
-      const itemSubtotal = livePrice * item.quantity;
-      subtotal += itemSubtotal;
+      const itemSubtotal = Math.round(livePrice * item.quantity * 100) / 100;
+      pricingLineItems.push({
+        productId: product._id.toString(),
+        categoryId: product.categoryId ? product.categoryId.toString() : undefined,
+        unitPrice: livePrice,
+        quantity: item.quantity,
+      });
 
       orderItems.push({
         id: randomUUID(),
@@ -525,20 +573,55 @@ export class CheckoutService {
       }
     }
 
-    // 5. Calculate Discount, Shipping, Tax, Total
-    const discountPercent = cartDoc.discountPercent || 0;
-    const discount = Math.round(((subtotal * discountPercent) / 100) * 100) / 100;
-    const discountedSubtotal = Math.max(0, subtotal - discount);
+    // 5. Re-validate coupon against live items and calculate canonical pricing via PricingService
+    const pricingConfig = await pricingService.getPricingConfig();
+    let couponInfo: {
+      code: string;
+      discountType: "percentage" | "fixed";
+      discountAmount: number;
+    } | null = null;
 
-    let shippingCost = 0;
-    if (input.shippingMethod === "express") {
-      shippingCost = EXPRESS_SHIPPING_FEE;
-    } else {
-      shippingCost = discountedSubtotal >= FREE_SHIPPING_THRESHOLD ? 0 : STANDARD_SHIPPING_FEE;
+    if (cartDoc.couponCode) {
+      const couponValidation = await couponService.validateAndCalculateDiscount(
+        cartDoc.couponCode,
+        undefined,
+        pricingLineItems.map((li) => ({
+          productId: li.productId,
+          categoryId: li.categoryId,
+          price: li.unitPrice,
+          quantity: li.quantity,
+        })),
+        { userId, email: input.customerEmail }
+      );
+      couponInfo = {
+        code: couponValidation.code,
+        discountType: couponValidation.discountType,
+        discountAmount: couponValidation.discountAmount,
+      };
+    } else if (cartDoc.discountPercent && cartDoc.discountPercent > 0) {
+      // Legacy fallback only when discountPercent exists without couponCode
+      const rawSubtotal = pricingLineItems.reduce((acc, i) => acc + i.unitPrice * i.quantity, 0);
+      couponInfo = {
+        code: "PROMO",
+        discountType: "percentage",
+        discountAmount: Math.round(((rawSubtotal * cartDoc.discountPercent) / 100) * 100) / 100,
+      };
     }
 
-    const tax = Math.round(discountedSubtotal * ESTIMATED_TAX_RATE * 100) / 100;
-    const total = Math.round((discountedSubtotal + shippingCost + tax) * 100) / 100;
+    const pricing = pricingService.calculate(
+      {
+        items: pricingLineItems,
+        shippingMethod: input.shippingMethod,
+        coupon: couponInfo,
+      },
+      pricingConfig
+    );
+
+    const subtotal = pricing.subtotal;
+    const discount = pricing.discount;
+    const shippingCost = pricing.shippingCost;
+    const tax = pricing.tax;
+    const total = pricing.total;
 
     // 6. Generate Human-Friendly Order Number
     const randomDigits = Math.floor(100000 + Math.random() * 900000);
@@ -607,6 +690,7 @@ export class CheckoutService {
       tax,
       total,
       couponCode: cartDoc.couponCode || null,
+      pricingSnapshot: pricing.snapshot,
       status: "pending",
       statusHistory: initialHistory,
       tracking: {},
@@ -616,7 +700,7 @@ export class CheckoutService {
 
     await order.save();
 
-    // 8. Record Coupon Usage if coupon applied
+    // 8. Atomically Record Coupon Usage if coupon applied (fail & rollback order on limit conflict)
     if (mongoose.connection.readyState === 1 && cartDoc.couponCode) {
       try {
         await couponService.recordCouponUsage(cartDoc.couponCode, {
@@ -628,15 +712,13 @@ export class CheckoutService {
           orderTotal: subtotal,
         });
       } catch (couponUsageErr) {
-        console.warn(
-          `[Checkout] Failed to record coupon usage for ${cartDoc.couponCode}:`,
-          couponUsageErr
-        );
+        await Order.deleteOne({ _id: order._id }).catch(() => undefined);
+        throw couponUsageErr;
       }
     }
 
-    // 9. Clear Active Shopping Cart
-    await cartService.clearCart(userId, guestId);
+    // 9. Cart is intentionally preserved while order is pending payment;
+    //    it is cleared only after authoritative payment confirmation.
 
     // 10. Real-time Notification & Background Jobs
     try {

@@ -28,6 +28,9 @@ export interface CartTotals {
   itemCount: number;
   freeShippingThreshold: number;
   amountToFreeShipping: number;
+  currency?: string;
+  taxRate?: number;
+  taxInclusive?: boolean;
 }
 
 export interface CartDto {
@@ -38,6 +41,7 @@ export interface CartDto {
   totals: CartTotals;
   couponCode?: string;
   discountPercent?: number;
+  warnings?: string[];
   createdAt: string;
   updatedAt: string;
 }

@@ -2,7 +2,7 @@
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { checkoutApi } from "../api/checkout-api";
-import { checkoutKeys, cartKeys, orderKeys } from "../api/query-keys";
+import { checkoutKeys, orderKeys } from "../api/query-keys";
 import { CheckoutValidationDto, CreateOrderPayload, OrderDto } from "@veyora/types";
 import { notifyApiError, notifyApiSuccess } from "@/lib/notifications";
 
@@ -18,8 +18,7 @@ export function useCheckout(shippingMethod: "standard" | "express" = "standard")
   const placeOrderMutation = useMutation({
     mutationFn: (payload: CreateOrderPayload) => checkoutApi.createOrder(payload),
     onSuccess: (order: OrderDto) => {
-      // Invalidate cart so bag becomes empty across UI
-      queryClient.invalidateQueries({ queryKey: cartKeys.current() });
+      // Do not clear/invalidate cart on pending order creation; cart clears after payment confirmation.
       queryClient.invalidateQueries({ queryKey: orderKeys.list() });
       notifyApiSuccess(order);
     },

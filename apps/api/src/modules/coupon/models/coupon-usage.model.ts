@@ -87,6 +87,14 @@ const couponUsageSchema = new Schema<ICouponUsage>(
   }
 );
 
+couponUsageSchema.index(
+  { couponId: 1, orderId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { orderId: { $type: "objectId" } },
+  }
+);
+
 export const CouponUsage: mongoose.Model<ICouponUsage> =
   (mongoose.models.CouponUsage as mongoose.Model<ICouponUsage>) ||
   mongoose.model<ICouponUsage>("CouponUsage", couponUsageSchema);

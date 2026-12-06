@@ -846,9 +846,14 @@ describe("Phase I — Checkout & Address System Integration Tests", () => {
       expect(mockStockMovements.length).toBe(1);
       expect(mockStockMovements[0].type).toBe("reservation");
 
-      // Verify cart was cleared
+      // Verify pricing snapshot was persisted on the order
+      expect(res.body.data.pricingSnapshot).toBeDefined();
+      expect(res.body.data.pricingSnapshot.currency).toBe("INR");
+      expect(res.body.data.pricingSnapshot.totalPayable).toBe(216);
+
+      // Verify cart is preserved while order is pending payment (cleared only on payment confirmation)
       const cart = mockCarts[0];
-      expect(cart.items.length).toBe(0);
+      expect(cart.items.length).toBe(1);
     });
 
     it("should provide idempotency: repeating identical request returns existing order without duplicate reservation", async () => {

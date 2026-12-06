@@ -1,5 +1,5 @@
 import mongoose, { Document, Schema, Types } from "mongoose";
-import { OrderStatus } from "@veyora/types";
+import { OrderStatus, PricingSnapshotDto } from "@veyora/types";
 
 export interface IOrderItem {
   id: string; // Item UUID
@@ -62,6 +62,7 @@ export interface IOrder extends Document {
   tax: number;
   total: number;
   couponCode?: string | null;
+  pricingSnapshot?: PricingSnapshotDto | null;
   status: OrderStatus;
   idempotencyKey?: string | null;
   customerNote?: string | null;
@@ -203,6 +204,10 @@ const orderSchema = new Schema<IOrder>(
       type: Number,
       required: true,
       min: 0,
+    },
+    pricingSnapshot: {
+      type: Schema.Types.Mixed,
+      default: null,
     },
     couponCode: {
       type: String,
