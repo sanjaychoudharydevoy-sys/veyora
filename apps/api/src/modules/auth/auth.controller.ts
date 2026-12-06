@@ -9,6 +9,13 @@ import {
   setRefreshTokenCookie,
   clearRefreshTokenCookie,
 } from "./config/auth-cookie.config";
+import {
+  GUEST_COOKIE_NAME,
+  clearGuestCookie,
+  verifySignedGuestToken,
+} from "./services/guest-session.service";
+import { tokenService } from "./services/token.service";
+import { cartService } from "../cart/services/cart.service";
 
 export { setRefreshTokenCookie, clearRefreshTokenCookie };
 const COOKIE_NAME = AUTH_COOKIE_NAME;
@@ -54,6 +61,13 @@ export class AuthController {
       const meta = getRequestMetadata(req);
       const { user, tokens } = await authService.verifyEmail(email, otp, meta);
 
+      const guestCookie = req.cookies?.[GUEST_COOKIE_NAME] as string | undefined;
+      const verifiedGuestId = verifySignedGuestToken(guestCookie);
+      if (verifiedGuestId) {
+        await cartService.mergeGuestCartToUser(user.id, verifiedGuestId);
+        clearGuestCookie(res);
+      }
+
       setRefreshTokenCookie(res, tokens.refreshToken);
 
       sendSuccess(res, {
@@ -94,6 +108,13 @@ export class AuthController {
     try {
       const meta = getRequestMetadata(req);
       const { user, tokens } = await authService.login(req.body, meta);
+
+      const guestCookie = req.cookies?.[GUEST_COOKIE_NAME] as string | undefined;
+      const verifiedGuestId = verifySignedGuestToken(guestCookie);
+      if (verifiedGuestId) {
+        await cartService.mergeGuestCartToUser(user.id, verifiedGuestId);
+        clearGuestCookie(res);
+      }
 
       setRefreshTokenCookie(res, tokens.refreshToken);
 
@@ -172,7 +193,19 @@ export class AuthController {
       const isAdmin = isAdminClient(req);
       const cookieName = isAdmin ? ADMIN_AUTH_COOKIE_NAME : COOKIE_NAME;
       const rawRefreshToken = req.cookies?.[cookieName] || req.body?.refreshToken;
-      await authService.logout(rawRefreshToken, req.sessionId);
+      let sessionId = req.sessionId;
+      if (!sessionId) {
+        const authHeader = req.headers.authorization;
+        if (authHeader && authHeader.startsWith("Bearer ")) {
+          try {
+            const payload = tokenService.verifyAccessToken(authHeader.substring(7).trim());
+            sessionId = payload.sessionId;
+          } catch {
+            // Ignore expired/invalid access token on logout
+          }
+        }
+      }
+      await authService.logout(rawRefreshToken, sessionId);
 
       clearRefreshTokenCookie(res, isAdmin);
 

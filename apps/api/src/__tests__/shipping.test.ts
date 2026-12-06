@@ -13,6 +13,8 @@ let mockMethods: any[] = [];
 
 const mockAdminSessionId = new mongoose.Types.ObjectId();
 const mockCustomerSessionId = new mongoose.Types.ObjectId();
+const mockOtherCustomerSessionId = new mongoose.Types.ObjectId();
+const mockLimitedStaffSessionId = new mongoose.Types.ObjectId();
 
 function mockQuery<T>(execFn: () => Promise<T> | T) {
   const queryObj: any = {
@@ -35,11 +37,33 @@ function mockQuery<T>(execFn: () => Promise<T> | T) {
 }
 
 // 1. Mock Session Model
+const mockShippingTokenUsers = new Map<string, { role: string; permissions: string[] }>();
+
+vi.mock("../modules/auth/models/user.model", () => ({
+  User: {
+    findById: vi.fn(async (id: any) => {
+      const entry = mockShippingTokenUsers.get(id?.toString());
+      return {
+        _id: id,
+        email: "shipping-test@veyora.luxury",
+        role: entry?.role || "customer",
+        permissions: entry?.permissions || [],
+        isActive: true,
+      };
+    }),
+  },
+}));
+
 vi.mock("../modules/auth/models/session.model", () => ({
   Session: {
     findById: vi.fn((id: any) => {
       const idStr = id?.toString ? id.toString() : String(id);
-      if (idStr === mockAdminSessionId.toString() || idStr === mockCustomerSessionId.toString()) {
+      if (
+        idStr === mockAdminSessionId.toString() ||
+        idStr === mockCustomerSessionId.toString() ||
+        idStr === mockOtherCustomerSessionId.toString() ||
+        idStr === mockLimitedStaffSessionId.toString()
+      ) {
         return Promise.resolve({
           _id: new mongoose.Types.ObjectId(idStr),
           isRevoked: false,
@@ -190,6 +214,9 @@ const app = createApp();
 describe("Phase O — Veyora Shipping & Order Fulfillment Integration Tests", () => {
   let adminToken: string;
   let customerToken: string;
+  let otherCustomerToken: string;
+  let limitedStaffToken: string;
+  let customerId: mongoose.Types.ObjectId;
   let orderId: mongoose.Types.ObjectId;
   let orderItemId: string;
 
@@ -200,10 +227,16 @@ describe("Phase O — Veyora Shipping & Order Fulfillment Integration Tests", ()
     mockMethods = [];
 
     const secret = env.JWT_ACCESS_SECRET;
+    customerId = new mongoose.Types.ObjectId();
 
+    const adminSub = new mongoose.Types.ObjectId().toString();
+    mockShippingTokenUsers.set(adminSub, {
+      role: "admin",
+      permissions: ["manage:shipping", "manage:orders"],
+    });
     adminToken = jwt.sign(
       {
-        sub: new mongoose.Types.ObjectId().toString(),
+        sub: adminSub,
         email: "logistics.manager@veyora.luxury",
         role: "admin",
         permissions: ["manage:shipping", "manage:orders"],
@@ -213,13 +246,46 @@ describe("Phase O — Veyora Shipping & Order Fulfillment Integration Tests", ()
       { expiresIn: "1h" }
     );
 
+    const limitedStaffSub = new mongoose.Types.ObjectId().toString();
+    mockShippingTokenUsers.set(limitedStaffSub, {
+      role: "admin",
+      permissions: ["customers:read"],
+    });
+    limitedStaffToken = jwt.sign(
+      {
+        sub: limitedStaffSub,
+        email: "support.staff@veyora.luxury",
+        role: "admin",
+        permissions: ["customers:read"],
+        sessionId: mockLimitedStaffSessionId.toString(),
+      },
+      secret,
+      { expiresIn: "1h" }
+    );
+
+    mockShippingTokenUsers.set(customerId.toString(), {
+      role: "customer",
+      permissions: [],
+    });
     customerToken = jwt.sign(
       {
-        sub: new mongoose.Types.ObjectId().toString(),
+        sub: customerId.toString(),
         email: "client@veyora.luxury",
         role: "customer",
         permissions: [],
         sessionId: mockCustomerSessionId.toString(),
+      },
+      secret,
+      { expiresIn: "1h" }
+    );
+
+    otherCustomerToken = jwt.sign(
+      {
+        sub: new mongoose.Types.ObjectId().toString(),
+        email: "other.client@veyora.luxury",
+        role: "customer",
+        permissions: [],
+        sessionId: mockOtherCustomerSessionId.toString(),
       },
       secret,
       { expiresIn: "1h" }
@@ -231,6 +297,7 @@ describe("Phase O — Veyora Shipping & Order Fulfillment Integration Tests", ()
     // Setup an initial mock Order
     const mockOrderDoc = {
       _id: orderId,
+      userId: customerId,
       orderNumber: "VEY-2026-99001",
       customerName: "Aarav Singhania",
       customerEmail: "aarav@singhania.in",
@@ -447,11 +514,23 @@ describe("Phase O — Veyora Shipping & Order Fulfillment Integration Tests", ()
       const order = mockOrders[0];
       expect(order.status).toBe("delivered");
 
-      // 4. Public tracking verification
+      // 4. Public tracking verification (minimal DTO, zero PII)
       const trackRes = await request(app).get(`/api/v1/shipping/track/${awb}`);
       expect(trackRes.status).toBe(200);
       expect(trackRes.body.data.status).toBe("delivered");
       expect(trackRes.body.data.trackingEvents.length).toBe(3);
+      expect(trackRes.body.data.shippingAddress).toBeUndefined();
+      expect(trackRes.body.data.destination).toEqual({
+        city: "Mumbai",
+        state: "Maharashtra",
+        country: "IN",
+      });
+      const serialized = JSON.stringify(trackRes.body.data);
+      expect(serialized).not.toContain("Aarav");
+      expect(serialized).not.toContain("Singhania");
+      expect(serialized).not.toContain("Altamount Road");
+      expect(serialized).not.toContain("+919876543210");
+      expect(serialized).not.toContain("aarav@singhania.in");
     });
   });
 
@@ -484,11 +563,41 @@ describe("Phase O — Veyora Shipping & Order Fulfillment Integration Tests", ()
       expect(res.status).toBe(401);
     });
 
-    it("should allow customer to view order shipments", async () => {
+    it("rejects unauthenticated access to order shipment details (401)", async () => {
       const res = await request(app).get(`/api/v1/shipping/orders/${orderId.toString()}`);
+      expect(res.status).toBe(401);
+    });
+
+    it("prevents Customer B from accessing Customer A's order shipments (403)", async () => {
+      const res = await request(app)
+        .get(`/api/v1/shipping/orders/${orderId.toString()}`)
+        .set("Authorization", `Bearer ${otherCustomerToken}`);
+      expect(res.status).toBe(403);
+    });
+
+    it("allows authorized customer to access their own order shipments (200)", async () => {
+      const res = await request(app)
+        .get(`/api/v1/shipping/orders/${orderId.toString()}`)
+        .set("Authorization", `Bearer ${customerToken}`);
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
       expect(Array.isArray(res.body.data)).toBe(true);
+    });
+
+    it("allows authorized admin with shipping:read to access order shipments (200)", async () => {
+      const res = await request(app)
+        .get(`/api/v1/shipping/orders/${orderId.toString()}`)
+        .set("Authorization", `Bearer ${adminToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(Array.isArray(res.body.data)).toBe(true);
+    });
+
+    it("denies unauthorized staff without shipping:read from accessing order shipments (403)", async () => {
+      const res = await request(app)
+        .get(`/api/v1/shipping/orders/${orderId.toString()}`)
+        .set("Authorization", `Bearer ${limitedStaffToken}`);
+      expect(res.status).toBe(403);
     });
   });
 });

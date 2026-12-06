@@ -1,0 +1,208 @@
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import crypto from "node:crypto";
+import { ApiPaymentCode } from "@veyora/types";
+
+const { mockOrdersCreate, mockPaymentsRefund, mockEnv } = vi.hoisted(() => ({
+  mockOrdersCreate: vi.fn(),
+  mockPaymentsRefund: vi.fn(),
+  mockEnv: {
+    NODE_ENV: "test",
+    PAYMENT_PROVIDER: "razorpay",
+    RAZORPAY_MODE: "test",
+    RAZORPAY_KEY_ID: "rzp_test_key_123",
+    RAZORPAY_KEY_SECRET: "rzp_test_secret_123",
+    RAZORPAY_WEBHOOK_SECRET: "rzp_webhook_secret_123",
+  },
+}));
+
+vi.mock("razorpay", () => ({
+  default: vi.fn().mockImplementation(() => ({
+    orders: {
+      create: mockOrdersCreate,
+    },
+    payments: {
+      refund: mockPaymentsRefund,
+    },
+  })),
+}));
+
+vi.mock("../config/env", () => ({
+  env: mockEnv,
+}));
+
+import { RazorpayPaymentProvider } from "../modules/payment/providers/razorpay.provider";
+
+describe("RazorpayPaymentProvider — P0 Security & Gateway Error Guardrails", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockEnv.NODE_ENV = "test";
+    mockEnv.RAZORPAY_MODE = "test";
+  });
+
+  it("creates a Razorpay order successfully when gateway responds", async () => {
+    mockOrdersCreate.mockResolvedValueOnce({
+      id: "order_real_999",
+      amount: 250000,
+      currency: "INR",
+      receipt: "VY-ORD-1001",
+    });
+
+    const provider = new RazorpayPaymentProvider();
+    const result = await provider.createPaymentOrder({
+      amountSubunits: 250000,
+      currency: "INR",
+      receipt: "VY-ORD-1001",
+    });
+
+    expect(result).toEqual({
+      gatewayOrderId: "order_real_999",
+      amountSubunits: 250000,
+      currency: "INR",
+      receipt: "VY-ORD-1001",
+    });
+  });
+
+  it("propagates normalized 502 error on Razorpay order API failure without fake order IDs", async () => {
+    mockOrdersCreate.mockRejectedValueOnce({
+      statusCode: 500,
+      error: { code: "SERVER_ERROR", description: "Gateway failure" },
+    });
+
+    const provider = new RazorpayPaymentProvider();
+    await expect(
+      provider.createPaymentOrder({
+        amountSubunits: 100000,
+        currency: "INR",
+        receipt: "VY-ORD-1002",
+      })
+    ).rejects.toMatchObject({
+      statusCode: 502,
+      code: ApiPaymentCode.PAYMENT_ORDER_CREATION_FAILED,
+    });
+  });
+
+  it("propagates normalized 502 error on Razorpay order timeout", async () => {
+    mockOrdersCreate.mockRejectedValueOnce(new Error("ETIMEDOUT"));
+
+    const provider = new RazorpayPaymentProvider();
+    await expect(
+      provider.createPaymentOrder({
+        amountSubunits: 100000,
+        currency: "INR",
+        receipt: "VY-ORD-1003",
+      })
+    ).rejects.toMatchObject({
+      statusCode: 502,
+      code: ApiPaymentCode.PAYMENT_ORDER_CREATION_FAILED,
+    });
+  });
+
+  it("processes a Razorpay refund successfully when gateway confirms", async () => {
+    mockPaymentsRefund.mockResolvedValueOnce({
+      id: "rfnd_real_777",
+      amount: 150000,
+      status: "processed",
+    });
+
+    const provider = new RazorpayPaymentProvider();
+    const result = await provider.initiateRefund({
+      paymentId: "pay_real_123",
+      amountSubunits: 150000,
+    });
+
+    expect(result).toEqual({
+      gatewayRefundId: "rfnd_real_777",
+      paymentId: "pay_real_123",
+      amountSubunits: 150000,
+      status: "processed",
+    });
+  });
+
+  it("propagates normalized 502 error on Razorpay refund failure without fake refund IDs", async () => {
+    mockPaymentsRefund.mockRejectedValueOnce({
+      statusCode: 400,
+      error: { code: "BAD_REQUEST_ERROR", description: "Refund failed" },
+    });
+
+    const provider = new RazorpayPaymentProvider();
+    await expect(
+      provider.initiateRefund({
+        paymentId: "pay_real_123",
+        amountSubunits: 150000,
+      })
+    ).rejects.toMatchObject({
+      statusCode: 502,
+      code: ApiPaymentCode.REFUND_CREATION_FAILED,
+    });
+  });
+
+  it("never generates fake order IDs in development or production when gateway fails", async () => {
+    for (const nodeEnv of ["development", "production"] as const) {
+      mockEnv.NODE_ENV = nodeEnv;
+      mockOrdersCreate.mockRejectedValueOnce(new Error("Gateway unreachable"));
+
+      const provider = new RazorpayPaymentProvider();
+      await expect(
+        provider.createPaymentOrder({
+          amountSubunits: 100000,
+          currency: "INR",
+          receipt: `VY-ORD-${nodeEnv}`,
+        })
+      ).rejects.toMatchObject({
+        statusCode: 502,
+        code: ApiPaymentCode.PAYMENT_ORDER_CREATION_FAILED,
+      });
+    }
+    expect(mockOrdersCreate).toHaveBeenCalledTimes(2);
+  });
+
+  it("never generates fake refund IDs in development or production when gateway fails", async () => {
+    for (const nodeEnv of ["development", "production"] as const) {
+      mockEnv.NODE_ENV = nodeEnv;
+      mockPaymentsRefund.mockRejectedValueOnce(new Error("Gateway unreachable"));
+
+      const provider = new RazorpayPaymentProvider();
+      await expect(
+        provider.initiateRefund({
+          paymentId: "pay_123",
+          amountSubunits: 50000,
+        })
+      ).rejects.toMatchObject({
+        statusCode: 502,
+        code: ApiPaymentCode.REFUND_CREATION_FAILED,
+      });
+    }
+    expect(mockPaymentsRefund).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects dev_simulated_ signature in all environments", () => {
+    for (const nodeEnv of ["development", "test", "production"] as const) {
+      mockEnv.NODE_ENV = nodeEnv;
+      const provider = new RazorpayPaymentProvider();
+      const isValid = provider.verifyPaymentSignature({
+        orderId: "order_123",
+        paymentId: "pay_456",
+        signature: "dev_simulated_order_123_pay_456",
+      });
+
+      expect(isValid).toBe(false);
+    }
+  });
+
+  it("verifies valid HMAC signature in production", () => {
+    mockEnv.NODE_ENV = "production";
+    const provider = new RazorpayPaymentProvider();
+    const signature = crypto
+      .createHmac("sha256", mockEnv.RAZORPAY_KEY_SECRET)
+      .update("order_123|pay_456")
+      .digest("hex");
+
+    expect(
+      provider.verifyPaymentSignature({
+        orderId: "order_123",
+        paymentId: "pay_456",
+        signature,
+      })
+    ).toBe(true);
+  });
+});

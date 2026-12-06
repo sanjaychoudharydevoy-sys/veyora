@@ -10,8 +10,11 @@ export interface ICouponUsage extends Document {
   customerEmail: string;
   discountAmount: number;
   orderTotal: number;
-  status: "applied" | "reverted";
-  appliedAt: Date;
+  status: "reserved" | "applied" | "reverted" | "expired";
+  reservedAt?: Date | null;
+  expiresAt?: Date | null;
+  nextAttemptAt?: Date | null;
+  appliedAt?: Date | null;
   revertedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -69,13 +72,27 @@ const couponUsageSchema = new Schema<ICouponUsage>(
     },
     status: {
       type: String,
-      enum: ["applied", "reverted"],
+      enum: ["reserved", "applied", "reverted", "expired"],
       default: "applied",
+      index: true,
+    },
+    reservedAt: {
+      type: Date,
+      default: null,
+    },
+    expiresAt: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+    nextAttemptAt: {
+      type: Date,
+      default: null,
       index: true,
     },
     appliedAt: {
       type: Date,
-      default: Date.now,
+      default: null,
     },
     revertedAt: {
       type: Date,
@@ -86,6 +103,15 @@ const couponUsageSchema = new Schema<ICouponUsage>(
     timestamps: true,
   }
 );
+
+couponUsageSchema.index(
+  { couponId: 1, orderId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { orderId: { $type: "objectId" } },
+  }
+);
+couponUsageSchema.index({ status: 1, expiresAt: 1, nextAttemptAt: 1 });
 
 export const CouponUsage: mongoose.Model<ICouponUsage> =
   (mongoose.models.CouponUsage as mongoose.Model<ICouponUsage>) ||

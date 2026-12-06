@@ -6,6 +6,7 @@ import jwt from "jsonwebtoken";
 import { createApp } from "../app";
 import { env } from "../config/env";
 import { hasPermission } from "../modules/rbac/permission-registry";
+import { User } from "../modules/auth/models/user.model";
 import { RoleService } from "../modules/rbac/services/role.service";
 import { StaffService } from "../modules/rbac/services/staff.service";
 import { AuditLogService } from "../modules/rbac/services/audit-log.service";
@@ -246,6 +247,7 @@ describe("Phase R — Veyora Administrative Authorization, Roles & Permissions",
   const superadminId = new mongoose.Types.ObjectId();
   const fullAdminId = new mongoose.Types.ObjectId();
   const limitedAdminId = new mongoose.Types.ObjectId();
+  const rbacCustomerId = new mongoose.Types.ObjectId();
 
   const roleService = new RoleService();
   const staffService = new StaffService();
@@ -308,9 +310,60 @@ describe("Phase R — Veyora Administrative Authorization, Roles & Permissions",
       { expiresIn: "1h" }
     );
 
+    const tokenUsers: Record<string, any> = {
+      [superadminId.toString()]: {
+        _id: superadminId,
+        email: "superadmin@veyora.luxury",
+        role: "superadmin",
+        permissions: ["*"],
+        isActive: true,
+      },
+      [fullAdminId.toString()]: {
+        _id: fullAdminId,
+        email: "security.director@veyora.luxury",
+        role: "admin",
+        permissions: [
+          "roles:read",
+          "roles:write",
+          "roles:delete",
+          "staff:read",
+          "staff:write",
+          "staff:delete",
+          "audit:read",
+          "products:read",
+          "products:write",
+          "orders:read",
+          "orders:write",
+          "coupons:read",
+          "coupons:write",
+        ],
+        isActive: true,
+      },
+      [limitedAdminId.toString()]: {
+        _id: limitedAdminId,
+        email: "catalog.editor@veyora.luxury",
+        role: "admin",
+        permissions: ["products:read", "products:write"],
+        isActive: true,
+      },
+      [rbacCustomerId.toString()]: {
+        _id: rbacCustomerId,
+        email: "patron@luxury.com",
+        role: "customer",
+        permissions: [],
+        isActive: true,
+      },
+    };
+
+    (User.findById as any).mockImplementation((id: any) => {
+      const idStr = id?.toString ? id.toString() : String(id);
+      const user = mockUsers.find((u) => u._id.toString() === idStr) || tokenUsers[idStr] || null;
+      return mockQuery(() => user);
+    });
+
     customerToken = jwt.sign(
       {
-        sub: new mongoose.Types.ObjectId().toString(),
+        sub: rbacCustomerId.toString(),
         email: "patron@luxury.com",
         role: "customer",
         permissions: [],

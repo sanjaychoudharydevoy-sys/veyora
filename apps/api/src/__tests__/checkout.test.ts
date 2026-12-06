@@ -2,7 +2,41 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import request from "supertest";
 import mongoose from "mongoose";
+import jwt from "jsonwebtoken";
 import { createApp } from "../app";
+import { env } from "../config/env";
+import { createSignedGuestToken } from "../modules/auth/services/guest-session.service";
+
+const mockUserASessionId = new mongoose.Types.ObjectId();
+const mockUserBSessionId = new mongoose.Types.ObjectId();
+
+vi.mock("../modules/auth/models/user.model", () => ({
+  User: {
+    findById: vi.fn(async (id: any) => ({
+      _id: id,
+      email: "checkout-test@veyora.test",
+      role: "customer",
+      permissions: [],
+      isActive: true,
+    })),
+  },
+}));
+
+vi.mock("../modules/auth/models/session.model", () => ({
+  Session: {
+    findById: vi.fn((id: any) => {
+      const idStr = id?.toString ? id.toString() : String(id);
+      if (idStr === mockUserASessionId.toString() || idStr === mockUserBSessionId.toString()) {
+        return Promise.resolve({
+          _id: new mongoose.Types.ObjectId(idStr),
+          isRevoked: false,
+          expiresAt: new Date(Date.now() + 1000 * 60 * 60),
+        });
+      }
+      return Promise.resolve(null);
+    }),
+  },
+}));
 
 // In-memory data store for tests
 let mockProducts: any[] = [];
@@ -18,6 +52,7 @@ function mockQuery<T>(execFn: () => Promise<T> | T) {
     sort: vi.fn(() => queryObj),
     skip: vi.fn(() => queryObj),
     limit: vi.fn(() => queryObj),
+    session: vi.fn(() => queryObj),
     then: (resolve: (val: T) => any, reject?: (err: any) => any) => {
       try {
         return Promise.resolve(execFn()).then(resolve, reject);
@@ -82,6 +117,32 @@ vi.mock("../modules/inventory/models/inventory.model", () => ({
         );
       })
     ),
+    findOneAndUpdate: vi.fn(async (filter: any, update: any) => {
+      const inv = mockInventory.find((item) => {
+        if (filter?._id && item._id.toString() !== filter._id.toString()) return false;
+        if (filter?.productId && item.productId.toString() !== filter.productId.toString()) {
+          return false;
+        }
+        if (filter?.variantId !== undefined) {
+          const vId = filter.variantId ? filter.variantId.toString() : null;
+          const invVId = item.variantId ? item.variantId.toString() : null;
+          if (vId !== invVId) return false;
+        }
+        if (filter?.$expr?.$gte) {
+          const requested = filter.$expr.$gte[1];
+          if (item.onHand - item.reserved < requested) return false;
+        }
+        if (filter?.reserved?.$gte !== undefined && item.reserved < filter.reserved.$gte) {
+          return false;
+        }
+        return true;
+      });
+      if (!inv) return null;
+      if (update?.$inc?.reserved !== undefined) {
+        inv.reserved += update.$inc.reserved;
+      }
+      return inv;
+    }),
   },
 }));
 
@@ -99,6 +160,15 @@ vi.mock("../modules/inventory/models/stock-movement.model", () => {
   };
 
   MockStockMovement.create = vi.fn(async (data: any) => {
+    if (Array.isArray(data)) {
+      const docs = data.map((d) => ({
+        ...d,
+        _id: new mongoose.Types.ObjectId(),
+        createdAt: new Date(),
+      }));
+      mockStockMovements.push(...docs);
+      return docs;
+    }
     const doc = { ...data, _id: new mongoose.Types.ObjectId(), createdAt: new Date() };
     mockStockMovements.push(doc);
     return doc;
@@ -317,7 +387,10 @@ vi.mock("../modules/checkout/models/order.model", () => {
 
 describe("Phase I — Checkout & Address System Integration Tests", () => {
   let app: any;
-  const guestHeader = { "x-guest-id": "atelier-patron-guest-888" };
+  const { guestId: checkoutGuestId, signedToken: checkoutGuestToken } = createSignedGuestToken(
+    "22222222-2222-4222-8222-222222222222"
+  );
+  const guestHeader = { "x-guest-id": checkoutGuestToken };
 
   let testProduct: any;
   let testInventory: any;
@@ -363,7 +436,7 @@ describe("Phase I — Checkout & Address System Integration Tests", () => {
     // Seed guest cart with 1 kurti ($200)
     mockCarts.push({
       _id: new mongoose.Types.ObjectId(),
-      guestId: "atelier-patron-guest-888",
+      guestId: checkoutGuestId,
       items: [
         {
           _id: new mongoose.Types.ObjectId(),
@@ -421,7 +494,7 @@ describe("Phase I — Checkout & Address System Integration Tests", () => {
     it("should list addresses for guest session with canonical envelope", async () => {
       mockAddresses.push({
         _id: new mongoose.Types.ObjectId(),
-        guestId: "atelier-patron-guest-888",
+        guestId: checkoutGuestId,
         firstName: "Ananya",
         lastName: "Roy",
         street: "74 Park Street",
@@ -446,7 +519,7 @@ describe("Phase I — Checkout & Address System Integration Tests", () => {
       const addrId = new mongoose.Types.ObjectId();
       const addrDoc = {
         _id: addrId,
-        guestId: "atelier-patron-guest-888",
+        guestId: checkoutGuestId,
         firstName: "Ananya",
         lastName: "Roy",
         street: "Old Street",
@@ -479,7 +552,7 @@ describe("Phase I — Checkout & Address System Integration Tests", () => {
       const addrId = new mongoose.Types.ObjectId();
       const addrDoc = {
         _id: addrId,
-        guestId: "atelier-patron-guest-888",
+        guestId: checkoutGuestId,
         firstName: "Ananya",
         lastName: "Roy",
         street: "Park Street",
@@ -549,7 +622,7 @@ describe("Phase I — Checkout & Address System Integration Tests", () => {
       const addrId = new mongoose.Types.ObjectId();
       const addrDoc = {
         _id: addrId,
-        guestId: "atelier-patron-guest-888",
+        guestId: checkoutGuestId,
         firstName: "Ananya",
         lastName: "Roy",
         street: "Park Street",
@@ -573,6 +646,153 @@ describe("Phase I — Checkout & Address System Integration Tests", () => {
       expect(res.body.code).toBe("CUSTOMER_ADDRESS_DELETED");
       expect(res.body.message).toBe("Address deleted successfully.");
       expect(mockAddresses.length).toBe(0);
+    });
+
+    describe("P0 Address Ownership & Guest IDOR Protection", () => {
+      const userAId = new mongoose.Types.ObjectId();
+      const userBId = new mongoose.Types.ObjectId();
+      const makeToken = (userId: mongoose.Types.ObjectId, sessionId: mongoose.Types.ObjectId) =>
+        jwt.sign(
+          {
+            sub: userId.toString(),
+            email: `${userId.toString()}@veyora.test`,
+            role: "customer",
+            permissions: [],
+            sessionId: sessionId.toString(),
+          },
+          env.JWT_ACCESS_SECRET
+        );
+
+      const makeAddr = (overrides: Record<string, any>) => ({
+        _id: new mongoose.Types.ObjectId(),
+        userId: null,
+        guestId: null,
+        firstName: "Aarav",
+        lastName: "Sharma",
+        street: "100 Heritage Lane",
+        city: "Jaipur",
+        state: "Rajasthan",
+        postalCode: "302001",
+        country: "India",
+        isDefault: false,
+        save: async function () {
+          return this;
+        },
+        ...overrides,
+      });
+
+      it("1. allows User A to update their own address", async () => {
+        const addr = makeAddr({ userId: userAId });
+        mockAddresses.push(addr);
+
+        const res = await request(app)
+          .put(`/api/v1/addresses/${addr._id.toString()}`)
+          .set("Authorization", `Bearer ${makeToken(userAId, mockUserASessionId)}`)
+          .send({ street: "200 Updated Lane" });
+
+        expect(res.status).toBe(200);
+        expect(res.body.data.street).toBe("200 Updated Lane");
+      });
+
+      it("2. prevents User A from updating User B's address", async () => {
+        const addr = makeAddr({ userId: userBId });
+        mockAddresses.push(addr);
+
+        const res = await request(app)
+          .put(`/api/v1/addresses/${addr._id.toString()}`)
+          .set("Authorization", `Bearer ${makeToken(userAId, mockUserASessionId)}`)
+          .send({ street: "Tampered Street" });
+
+        expect(res.status).toBe(400);
+        expect(res.body.code).toBe("CUSTOMER_ADDRESS_UNAUTHORIZED");
+      });
+
+      it("3. prevents authenticated user from updating a guest address", async () => {
+        const addr = makeAddr({ userId: null, guestId: "guest-victim-1" });
+        mockAddresses.push(addr);
+
+        const res = await request(app)
+          .put(`/api/v1/addresses/${addr._id.toString()}`)
+          .set("Authorization", `Bearer ${makeToken(userAId, mockUserASessionId)}`)
+          .send({ street: "Hijacked Guest Street" });
+
+        expect(res.status).toBe(400);
+        expect(res.body.code).toBe("CUSTOMER_ADDRESS_UNAUTHORIZED");
+        expect(addr.street).toBe("100 Heritage Lane");
+      });
+
+      it("4. prevents authenticated user from deleting a guest address", async () => {
+        const addr = makeAddr({ userId: null, guestId: "guest-victim-2" });
+        mockAddresses.push(addr);
+
+        const res = await request(app)
+          .delete(`/api/v1/addresses/${addr._id.toString()}`)
+          .set("Authorization", `Bearer ${makeToken(userAId, mockUserASessionId)}`);
+
+        expect(res.status).toBe(400);
+        expect(res.body.code).toBe("CUSTOMER_ADDRESS_UNAUTHORIZED");
+        expect(mockAddresses.length).toBe(1);
+      });
+
+      it("5. prevents Guest A from updating or deleting Guest B's address", async () => {
+        const addr = makeAddr({ userId: null, guestId: "guest-b" });
+        mockAddresses.push(addr);
+        const guestAToken = createSignedGuestToken(
+          "33333333-3333-4333-8333-333333333333"
+        ).signedToken;
+
+        const updateRes = await request(app)
+          .put(`/api/v1/addresses/${addr._id.toString()}`)
+          .set("x-guest-id", guestAToken)
+          .send({ street: "Tampered" });
+        expect(updateRes.status).toBe(400);
+        expect(updateRes.body.code).toBe("CUSTOMER_ADDRESS_UNAUTHORIZED");
+
+        const deleteRes = await request(app)
+          .delete(`/api/v1/addresses/${addr._id.toString()}`)
+          .set("x-guest-id", guestAToken);
+        expect(deleteRes.status).toBe(400);
+        expect(deleteRes.body.code).toBe("CUSTOMER_ADDRESS_UNAUTHORIZED");
+      });
+
+      it("6. prevents guest from updating or deleting an authenticated user's address", async () => {
+        const addr = makeAddr({ userId: userAId, guestId: null });
+        mockAddresses.push(addr);
+        const attackerToken = createSignedGuestToken(
+          "44444444-4444-4444-8444-444444444444"
+        ).signedToken;
+
+        const updateRes = await request(app)
+          .put(`/api/v1/addresses/${addr._id.toString()}`)
+          .set("x-guest-id", attackerToken)
+          .send({ street: "Tampered" });
+        expect(updateRes.status).toBe(400);
+        expect(updateRes.body.code).toBe("CUSTOMER_ADDRESS_UNAUTHORIZED");
+
+        const deleteRes = await request(app)
+          .delete(`/api/v1/addresses/${addr._id.toString()}`)
+          .set("x-guest-id", attackerToken);
+        expect(deleteRes.status).toBe(400);
+        expect(deleteRes.body.code).toBe("CUSTOMER_ADDRESS_UNAUTHORIZED");
+      });
+
+      it("7. allows valid guest to update and delete their own address", async () => {
+        const addr = makeAddr({ userId: null, guestId: checkoutGuestId });
+        mockAddresses.push(addr);
+
+        const updateRes = await request(app)
+          .put(`/api/v1/addresses/${addr._id.toString()}`)
+          .set(guestHeader)
+          .send({ street: "Guest Updated Street" });
+        expect(updateRes.status).toBe(200);
+        expect(updateRes.body.data.street).toBe("Guest Updated Street");
+
+        const deleteRes = await request(app)
+          .delete(`/api/v1/addresses/${addr._id.toString()}`)
+          .set(guestHeader);
+        expect(deleteRes.status).toBe(200);
+        expect(mockAddresses.length).toBe(0);
+      });
     });
   });
 
@@ -662,9 +882,14 @@ describe("Phase I — Checkout & Address System Integration Tests", () => {
       expect(mockStockMovements.length).toBe(1);
       expect(mockStockMovements[0].type).toBe("reservation");
 
-      // Verify cart was cleared
+      // Verify pricing snapshot was persisted on the order
+      expect(res.body.data.pricingSnapshot).toBeDefined();
+      expect(res.body.data.pricingSnapshot.currency).toBe("INR");
+      expect(res.body.data.pricingSnapshot.totalPayable).toBe(216);
+
+      // Verify cart is preserved while order is pending payment (cleared only on payment confirmation)
       const cart = mockCarts[0];
-      expect(cart.items.length).toBe(0);
+      expect(cart.items.length).toBe(1);
     });
 
     it("should provide idempotency: repeating identical request returns existing order without duplicate reservation", async () => {
@@ -753,7 +978,7 @@ describe("Phase I — Checkout & Address System Integration Tests", () => {
       mockOrders.push({
         _id: orderId,
         orderNumber: "VY-ORD-999999",
-        guestId: "atelier-patron-guest-888",
+        guestId: checkoutGuestId,
         customerEmail: "patron@haute-couture.com",
         customerName: "Ananya Roy",
         items: [],

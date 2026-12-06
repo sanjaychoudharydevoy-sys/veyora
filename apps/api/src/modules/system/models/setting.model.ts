@@ -5,6 +5,10 @@ export interface ISetting extends Document {
   storeName: string;
   currency: string;
   freeShippingThreshold: number;
+  standardShippingFee: number;
+  expressShippingFee: number;
+  taxRate: number;
+  taxInclusive: boolean;
   enableExpress: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -27,12 +31,34 @@ const settingSchema = new Schema<ISetting>(
     currency: {
       type: String,
       required: true,
-      default: "INR (₹)",
+      default: "INR",
     },
     freeShippingThreshold: {
       type: Number,
       required: true,
       default: 150,
+    },
+    standardShippingFee: {
+      type: Number,
+      required: true,
+      default: 15,
+    },
+    expressShippingFee: {
+      type: Number,
+      required: true,
+      default: 25,
+    },
+    taxRate: {
+      type: Number,
+      required: true,
+      default: 0.08,
+      min: 0,
+      max: 1,
+    },
+    taxInclusive: {
+      type: Boolean,
+      required: true,
+      default: false,
     },
     enableExpress: {
       type: Boolean,

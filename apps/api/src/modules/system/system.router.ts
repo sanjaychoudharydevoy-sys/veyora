@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { SystemController } from "./system.controller";
-import { requireAuth, requireRole } from "../../middleware/auth";
+import { requireAuth, requireRole, requirePermission } from "../../middleware/auth";
 import { validate } from "../../middleware/validate-request";
 import { updateSettingsSchema } from "@veyora/validators";
 
@@ -14,6 +14,7 @@ router.get(
   "/admin/settings",
   requireAuth,
   requireRole("admin", "superadmin"),
+  requirePermission("settings:read"),
   SystemController.getSettings
 );
 
@@ -21,6 +22,7 @@ router.put(
   "/admin/settings",
   requireAuth,
   requireRole("admin", "superadmin"),
+  requirePermission("settings:write"),
   validate({ body: updateSettingsSchema }),
   SystemController.updateSettings
 );

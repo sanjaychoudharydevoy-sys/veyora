@@ -6,22 +6,75 @@ import { Product, IProduct } from "../../catalog/models/product.model";
 import { Inventory } from "../../inventory/models/inventory.model";
 import { Coupon } from "../../coupon/models/coupon.model";
 import { couponService } from "../../coupon/services/coupon.service";
+import { pricingService } from "../../pricing/pricing.service";
 import { CartDto, CartItemDto, CartTotals, SyncCartItemPayload } from "@veyora/types";
 import { AddToCartInput } from "@veyora/validators";
 import { BadRequestError, ConflictError, NotFoundError } from "@veyora/utils";
 
-const FREE_SHIPPING_THRESHOLD = 150;
-const STANDARD_SHIPPING_FEE = 15;
-const ESTIMATED_TAX_RATE = 0.08;
-
-const ACTIVE_COUPONS: Record<string, number> = {
-  ATELIER10: 10,
-  VEYORA10: 10,
-  HAUTE15: 15,
-  FESTIVE20: 20,
-};
-
 export class CartService {
+  /**
+   * Idempotently merge a guest cart into an authenticated user's cart on login/verification.
+   * Uses an atomic claim on the guest cart to prevent concurrent duplication, and restores
+   * the guestId if persistence fails so the guest cart can be safely retried.
+   */
+  public async mergeGuestCartToUser(userId: string, guestId: string): Promise<void> {
+    if (!mongoose.Types.ObjectId.isValid(userId) || !guestId) {
+      return;
+    }
+
+    const claimToken = `merging:${guestId}`;
+    const claimedGuestCart = await Cart.findOneAndUpdate(
+      { guestId, userId: null },
+      { $set: { guestId: claimToken } },
+      { new: true }
+    );
+
+    if (!claimedGuestCart) {
+      return;
+    }
+
+    try {
+      const userObjId = new Types.ObjectId(userId);
+      const userCart = await Cart.findOne({ userId: userObjId });
+
+      if (!userCart) {
+        claimedGuestCart.userId = userObjId;
+        claimedGuestCart.guestId = null;
+        await claimedGuestCart.save();
+        return;
+      }
+
+      for (const guestItem of claimedGuestCart.items) {
+        const existingItem = userCart.items.find(
+          (item: ICartItem) =>
+            item.productId.toString() === guestItem.productId.toString() &&
+            (item.variantId ? item.variantId.toString() : null) ===
+              (guestItem.variantId ? guestItem.variantId.toString() : null)
+        );
+
+        if (existingItem) {
+          existingItem.quantity = Math.max(existingItem.quantity, guestItem.quantity);
+        } else {
+          userCart.items.push(guestItem);
+        }
+      }
+
+      if (!userCart.couponCode && claimedGuestCart.couponCode) {
+        userCart.couponCode = claimedGuestCart.couponCode;
+        userCart.discountPercent = claimedGuestCart.discountPercent;
+      }
+
+      await userCart.save();
+      await Cart.deleteOne({ _id: claimedGuestCart._id });
+    } catch (err) {
+      await Cart.updateOne(
+        { _id: claimedGuestCart._id, guestId: claimToken },
+        { $set: { guestId } }
+      ).catch(() => undefined);
+      throw err;
+    }
+  }
+
   /**
    * Find or create active cart for user or guest
    */
@@ -65,16 +118,22 @@ export class CartService {
    * Map cart document to full server-validated CartDto
    */
   public async toCartDto(cart: ICart): Promise<CartDto> {
+    const pricingConfig = await pricingService.getPricingConfig();
+
     if (!cart.items || cart.items.length === 0) {
+      const emptyPricing = pricingService.calculate({ items: [] }, pricingConfig);
       const emptyTotals: CartTotals = {
-        subtotal: 0,
-        discount: 0,
-        shipping: 0,
-        estimatedTax: 0,
-        total: 0,
+        subtotal: emptyPricing.subtotal,
+        discount: emptyPricing.discount,
+        shipping: emptyPricing.shippingCost,
+        estimatedTax: emptyPricing.tax,
+        total: emptyPricing.total,
         itemCount: 0,
-        freeShippingThreshold: FREE_SHIPPING_THRESHOLD,
-        amountToFreeShipping: FREE_SHIPPING_THRESHOLD,
+        freeShippingThreshold: emptyPricing.freeShippingThreshold,
+        amountToFreeShipping: emptyPricing.amountToFreeShipping,
+        currency: emptyPricing.currency,
+        taxRate: emptyPricing.taxRate,
+        taxInclusive: emptyPricing.taxInclusive,
       };
 
       return {
@@ -85,6 +144,7 @@ export class CartService {
         totals: emptyTotals,
         couponCode: cart.couponCode || undefined,
         discountPercent: cart.discountPercent || undefined,
+        warnings: [],
         createdAt: cart.createdAt.toISOString(),
         updatedAt: cart.updatedAt.toISOString(),
       };
@@ -108,12 +168,21 @@ export class CartService {
     }
 
     const itemsDto: CartItemDto[] = [];
-    let subtotal = 0;
+    const pricingLineItems: {
+      productId: string;
+      categoryId?: string;
+      unitPrice: number;
+      quantity: number;
+    }[] = [];
+    const warnings: string[] = [];
     let itemCount = 0;
 
     for (const item of cart.items) {
       const product = productMap.get(item.productId.toString());
       if (!product || product.status !== "active") {
+        warnings.push(
+          `${product ? product.title : item.sku} is no longer available and cannot be purchased.`
+        );
         itemsDto.push({
           id: item.id,
           productId: item.productId.toString(),
@@ -136,10 +205,32 @@ export class CartService {
         variant = product.variants.find(
           (v) => (v as any)._id?.toString() === item.variantId?.toString() || v.sku === item.sku
         );
+        if (!variant) {
+          warnings.push(`${product.title} (${item.sku}) selected variant is no longer available.`);
+          itemsDto.push({
+            id: item.id,
+            productId: product._id.toString(),
+            variantId: item.variantId.toString(),
+            sku: item.sku,
+            title: product.title,
+            slug: product.slug,
+            image: product.images?.[0]?.url,
+            price: item.addedPrice || 0,
+            quantity: item.quantity,
+            maxStock: 0,
+            isAvailable: false,
+          });
+          continue;
+        }
       }
 
       // Determine live server-side unit price
       const livePrice = variant ? variant.price : product.price;
+      if (typeof item.addedPrice === "number" && item.addedPrice !== livePrice) {
+        warnings.push(
+          `The price of "${product.title}" has changed from ₹${item.addedPrice} to ₹${livePrice}. Please review the updated total.`
+        );
+      }
 
       // Determine live available stock
       let availableStock = 0;
@@ -174,32 +265,68 @@ export class CartService {
       };
 
       itemsDto.push(itemDto);
-      subtotal += livePrice * item.quantity;
+      pricingLineItems.push({
+        productId: product._id.toString(),
+        categoryId: product.categoryId ? product.categoryId.toString() : undefined,
+        unitPrice: livePrice,
+        quantity: item.quantity,
+      });
       itemCount += item.quantity;
     }
 
-    // Totals calculation
-    const discountPercent = cart.discountPercent || 0;
-    const discount =
-      discountPercent > 0 ? Math.round(((subtotal * discountPercent) / 100) * 100) / 100 : 0;
-    const discountedSubtotal = Math.max(0, subtotal - discount);
-    const shipping =
-      discountedSubtotal >= FREE_SHIPPING_THRESHOLD || discountedSubtotal === 0
-        ? 0
-        : STANDARD_SHIPPING_FEE;
-    const estimatedTax = Math.round(discountedSubtotal * ESTIMATED_TAX_RATE * 100) / 100;
-    const total = Math.round((discountedSubtotal + shipping + estimatedTax) * 100) / 100;
-    const amountToFreeShipping = Math.max(0, FREE_SHIPPING_THRESHOLD - discountedSubtotal);
+    // Validate persisted coupon against live items & prices (falls back to cart.discountPercent only if Coupon model is unmocked)
+    let appliedCoupon: {
+      code: string;
+      discountType: "percentage" | "fixed";
+      discountAmount: number;
+    } | null = null;
+
+    if (cart.couponCode && pricingLineItems.length > 0) {
+      try {
+        const validation = await couponService.validateAndCalculateDiscount(
+          cart.couponCode,
+          undefined,
+          pricingLineItems.map((li) => ({
+            productId: li.productId,
+            categoryId: li.categoryId,
+            price: li.unitPrice,
+            quantity: li.quantity,
+          })),
+          cart.userId ? { userId: cart.userId.toString() } : undefined
+        );
+        appliedCoupon = {
+          code: validation.code,
+          discountType: validation.discountType,
+          discountAmount: validation.discountAmount,
+        };
+      } catch (couponErr: any) {
+        warnings.push(
+          couponErr?.message || `Coupon "${cart.couponCode}" is no longer eligible for this bag.`
+        );
+      }
+    }
+
+    const pricing = pricingService.calculate(
+      {
+        items: pricingLineItems,
+        shippingMethod: "standard",
+        coupon: appliedCoupon,
+      },
+      pricingConfig
+    );
 
     const totals: CartTotals = {
-      subtotal: Math.round(subtotal * 100) / 100,
-      discount,
-      shipping,
-      estimatedTax,
-      total,
+      subtotal: pricing.subtotal,
+      discount: pricing.discount,
+      shipping: pricing.shippingCost,
+      estimatedTax: pricing.tax,
+      total: pricing.total,
       itemCount,
-      freeShippingThreshold: FREE_SHIPPING_THRESHOLD,
-      amountToFreeShipping: Math.round(amountToFreeShipping * 100) / 100,
+      freeShippingThreshold: pricing.freeShippingThreshold,
+      amountToFreeShipping: pricing.amountToFreeShipping,
+      currency: pricing.currency,
+      taxRate: pricing.taxRate,
+      taxInclusive: pricing.taxInclusive,
     };
 
     return {
@@ -210,6 +337,7 @@ export class CartService {
       totals,
       couponCode: cart.couponCode || undefined,
       discountPercent: cart.discountPercent || undefined,
+      warnings,
       createdAt: cart.createdAt.toISOString(),
       updatedAt: cart.updatedAt.toISOString(),
     };
@@ -438,69 +566,62 @@ export class CartService {
     code: string
   ): Promise<CartDto> {
     const cleanCode = code.trim().toUpperCase();
+    const dbCoupon = await Coupon.findOne({ code: cleanCode });
 
-    // Check dynamic database coupon if database is connected
-    if (mongoose.connection.readyState === 1) {
-      const dbCoupon = await Coupon.findOne({ code: cleanCode });
-      if (dbCoupon) {
-        const cart = await this.getOrCreateCart(userId, guestId);
-        const items = cart.items.map((i) => ({
-          productId: i.productId.toString(),
-          price: i.addedPrice || 0,
-          quantity: i.quantity,
-        }));
-
-        let subtotal = 0;
-        for (const item of items) {
-          subtotal += item.price * item.quantity;
-        }
-
-        try {
-          const validation = await couponService.validateAndCalculateDiscount(
-            cleanCode,
-            subtotal,
-            items,
-            userId ? { userId } : undefined
-          );
-
-          if (!validation.isValid) {
-            throw new BadRequestError(
-              validation.message || "Invalid or ineligible promotional code.",
-              undefined,
-              "COUPON_INVALID"
-            );
-          }
-
-          cart.couponCode = cleanCode;
-          if (dbCoupon.discountType === "percentage") {
-            cart.discountPercent = dbCoupon.discountValue;
-          } else {
-            const eligSubtotal = validation.eligibleSubtotal || subtotal;
-            cart.discountPercent =
-              eligSubtotal > 0 ? Math.round((validation.discountAmount / eligSubtotal) * 100) : 0;
-          }
-          await cart.save();
-          return this.toCartDto(cart);
-        } catch (err: any) {
-          throw new BadRequestError(
-            err.message || "Invalid or ineligible promotional code.",
-            undefined,
-            "COUPON_INVALID"
-          );
-        }
-      }
-    }
-
-    // Fallback to static coupons for mock/test compatibility
-    const discountPercent = ACTIVE_COUPONS[cleanCode];
-
-    if (!discountPercent) {
+    if (!dbCoupon) {
       throw new BadRequestError("Invalid or expired coupon code.", undefined, "COUPON_INVALID");
     }
 
     const cart = await this.getOrCreateCart(userId, guestId);
+    if (!cart.items || cart.items.length === 0) {
+      throw new BadRequestError(
+        "Cannot apply a coupon to an empty shopping bag.",
+        undefined,
+        "CART_EMPTY"
+      );
+    }
+
+    const productIds = cart.items.map((i) => i.productId);
+    const products = await Product.find({ _id: { $in: productIds } });
+    const productMap = new Map<string, IProduct>();
+    for (const p of products) {
+      productMap.set(p._id.toString(), p);
+    }
+
+    const items = cart.items.map((i) => {
+      const product = productMap.get(i.productId.toString());
+      const variant =
+        product && i.variantId
+          ? product.variants.find(
+              (v) => (v as any)._id?.toString() === i.variantId?.toString() || v.sku === i.sku
+            )
+          : null;
+      const livePrice = variant ? variant.price : product ? product.price : i.addedPrice || 0;
+      return {
+        productId: i.productId.toString(),
+        categoryId: product?.categoryId ? product.categoryId.toString() : undefined,
+        price: livePrice,
+        quantity: i.quantity,
+      };
+    });
+
+    const validation = await couponService.validateAndCalculateDiscount(
+      cleanCode,
+      undefined,
+      items,
+      userId ? { userId } : undefined
+    );
+
+    if (!validation.isValid) {
+      throw new BadRequestError(
+        validation.message || "Invalid or ineligible promotional code.",
+        undefined,
+        "COUPON_INVALID"
+      );
+    }
+
     cart.couponCode = cleanCode;
-    cart.discountPercent = discountPercent;
+    cart.discountPercent = dbCoupon.discountType === "percentage" ? dbCoupon.discountValue : 0;
     await cart.save();
     return this.toCartDto(cart);
   }

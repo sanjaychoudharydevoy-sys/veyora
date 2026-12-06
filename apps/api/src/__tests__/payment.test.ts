@@ -4,6 +4,27 @@ import request from "supertest";
 import mongoose from "mongoose";
 import jwt from "jsonwebtoken";
 import crypto from "node:crypto";
+
+vi.mock("razorpay", () => ({
+  default: vi.fn().mockImplementation(() => ({
+    orders: {
+      create: vi.fn(async (opts: any) => ({
+        id: `order_mock_${Date.now()}`,
+        amount: opts.amount,
+        currency: opts.currency,
+        receipt: opts.receipt,
+      })),
+    },
+    payments: {
+      refund: vi.fn(async (_paymentId: string, opts: any) => ({
+        id: `rfnd_mock_${Date.now()}`,
+        amount: opts.amount,
+        status: "processed",
+      })),
+    },
+  })),
+}));
+
 import { createApp } from "../app";
 import { env } from "../config/env";
 
@@ -21,6 +42,7 @@ function mockQuery<T>(execFn: () => Promise<T> | T) {
     sort: vi.fn(() => queryObj),
     skip: vi.fn(() => queryObj),
     limit: vi.fn(() => queryObj),
+    session: vi.fn(() => queryObj),
     then: (resolve: (val: T) => any, reject?: (err: any) => any) => {
       try {
         return Promise.resolve(execFn()).then(resolve, reject);
@@ -34,6 +56,32 @@ function mockQuery<T>(execFn: () => Promise<T> | T) {
 }
 
 // 1. Mock Session model for Auth middleware
+const mockPaymentCustomerIds = new Set<string>();
+
+vi.mock("../modules/auth/models/user.model", () => ({
+  User: {
+    findById: vi.fn(async (id: any) => {
+      const idStr = id?.toString();
+      if (idStr && mockPaymentCustomerIds.has(idStr)) {
+        return {
+          _id: id,
+          email: "customer@veyora.test",
+          role: "customer",
+          permissions: [],
+          isActive: true,
+        };
+      }
+      return {
+        _id: id,
+        email: "finance@veyora.internal",
+        role: "admin",
+        permissions: ["manage:payments"],
+        isActive: true,
+      };
+    }),
+  },
+}));
+
 vi.mock("../modules/auth/models/session.model", () => ({
   Session: {
     findById: vi.fn((id: any) => {
@@ -204,6 +252,45 @@ vi.mock("../modules/payment/models/webhook-event.model", () => {
     })
   );
 
+  MockWebhookEventModel.findOneAndUpdate = vi.fn(async (filter: any, update: any) => {
+    const now = new Date();
+    const match = mockWebhookEvents.find((e) => {
+      if (filter._id && e._id.toString() !== filter._id.toString()) return false;
+      if (filter.eventId && e.eventId !== filter.eventId) return false;
+      if (filter.status && e.status !== filter.status) return false;
+      if (filter.$or) {
+        const orMatched = filter.$or.some((cond: any) => {
+          if (cond.status && e.status !== cond.status) return false;
+          if ("leaseExpiresAt" in cond) {
+            if (cond.leaseExpiresAt === null) {
+              return e.leaseExpiresAt == null;
+            }
+            if (cond.leaseExpiresAt?.$lte) {
+              return (
+                e.leaseExpiresAt != null &&
+                new Date(e.leaseExpiresAt) <= new Date(cond.leaseExpiresAt.$lte)
+              );
+            }
+          }
+          return true;
+        });
+        if (!orMatched) return false;
+      }
+      return true;
+    });
+    if (!match) return null;
+    if (update.$set) {
+      Object.assign(match, update.$set);
+    }
+    if (update.$inc) {
+      for (const [k, v] of Object.entries(update.$inc)) {
+        match[k] = (match[k] || 0) + (v as number);
+      }
+    }
+    match.updatedAt = now;
+    return match;
+  });
+
   return {
     WebhookEvent: MockWebhookEventModel,
   };
@@ -229,7 +316,10 @@ describe("Phase K — Veyora Payment Integration Tests", () => {
   const customerId = new mongoose.Types.ObjectId().toString();
   const customerToken = jwt.sign(
     {
-      sub: customerId,
+      sub: (() => {
+        mockPaymentCustomerIds.add(customerId);
+        return customerId;
+      })(),
       email: "ananya.patel@example.com",
       role: "customer",
       permissions: [],
@@ -626,6 +716,84 @@ describe("Phase K — Veyora Payment Integration Tests", () => {
 
       // Ensure no duplicate status history entries were added
       expect(testOrder.statusHistory.length).toBe(statusHistoryLength);
+    });
+
+    it("should reject an active processing webhook lease with HTTP 409", async () => {
+      const eventId = `evt_active_${crypto.randomBytes(6).toString("hex")}`;
+      mockWebhookEvents.push({
+        _id: new mongoose.Types.ObjectId(),
+        eventId,
+        provider: "razorpay",
+        eventType: "payment.captured",
+        status: "processing",
+        processingAt: new Date(),
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+        attemptCount: 1,
+      });
+
+      const rawBody = JSON.stringify({ id: eventId, event: "payment.captured", payload: {} });
+      const signature = crypto.createHmac("sha256", rzpWebhookSecret).update(rawBody).digest("hex");
+
+      const res = await request(app)
+        .post("/api/v1/payments/webhook/razorpay")
+        .set("x-razorpay-signature", signature)
+        .set("Content-Type", "application/json")
+        .send(rawBody);
+
+      expect(res.status).toBe(409);
+      expect(res.body.success).toBe(false);
+      expect(res.body.error?.code || res.body.code).toBe("WEBHOOK_IN_PROGRESS");
+    });
+
+    it("should persist failed status and return non-2xx HTTP 500 when webhook business processing fails", async () => {
+      const eventId = `evt_fail_${crypto.randomBytes(6).toString("hex")}`;
+      const rawBody = JSON.stringify({
+        id: eventId,
+        event: "payment.captured",
+        payload: {
+          payment: {
+            entity: {
+              id: gatewayPaymentId,
+              order_id: gatewayOrderId,
+              amount: 157500,
+            },
+          },
+        },
+      });
+      const signature = crypto.createHmac("sha256", rzpWebhookSecret).update(rawBody).digest("hex");
+
+      const failingOrderSave = vi.spyOn(
+        mockOrders.find((o) => o._id.toString() === testOrder._id.toString()),
+        "save"
+      );
+      failingOrderSave.mockRejectedValueOnce(new Error("Simulated DB failure during webhook"));
+
+      const res = await request(app)
+        .post("/api/v1/payments/webhook/razorpay")
+        .set("x-razorpay-signature", signature)
+        .set("Content-Type", "application/json")
+        .send(rawBody);
+
+      expect(res.status).toBe(500);
+      expect(res.body.success).toBe(false);
+      expect(res.body.error?.code || res.body.code).toBe("WEBHOOK_PROCESSING_FAILED");
+
+      const stored = mockWebhookEvents.find((e) => e.eventId === eventId);
+      expect(stored?.status).toBe("failed");
+      expect(stored?.error).toContain("Simulated DB failure");
+
+      // Retry after transient failure should succeed with HTTP 200
+      const retryRes = await request(app)
+        .post("/api/v1/payments/webhook/razorpay")
+        .set("x-razorpay-signature", signature)
+        .set("Content-Type", "application/json")
+        .send(rawBody);
+
+      expect(retryRes.status).toBe(200);
+      expect(retryRes.body.success).toBe(true);
+      expect(retryRes.body.code).toBe("PAYMENT_WEBHOOK_PROCESSED");
+      expect(stored?.status).toBe("processed");
+      expect(stored?.attemptCount).toBe(2);
     });
 
     it("should update payment status to failed on payment.failed webhook event", async () => {

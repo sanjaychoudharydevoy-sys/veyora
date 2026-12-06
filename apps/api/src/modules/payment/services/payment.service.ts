@@ -15,6 +15,7 @@ import {
   ApiOrderCode,
 } from "@veyora/types";
 import {
+  AppError,
   BadRequestError,
   ConflictError,
   NotFoundError,
@@ -22,11 +23,61 @@ import {
   logger,
 } from "@veyora/utils";
 import crypto from "node:crypto";
+import { env } from "../../../config/env";
 import { notificationService } from "../../notification/services/notification.service";
+import { couponService } from "../../coupon/services/coupon.service";
+import { CouponUsage } from "../../coupon/models/coupon-usage.model";
 import { emailService } from "../../email/email.service";
 import { eventPublisher } from "../../../infrastructure/events/event-publisher";
 
 export class PaymentService {
+  private static readonly WEBHOOK_LEASE_MS = 2 * 60 * 1000;
+
+  private async runInPaymentTransaction<T>(
+    operation: (session?: mongoose.ClientSession) => Promise<T>
+  ): Promise<T> {
+    const requiresTransaction = env.NODE_ENV === "production" || env.NODE_ENV === "staging";
+
+    if (mongoose.connection.readyState === 1 && typeof mongoose.startSession === "function") {
+      let mongoSession: mongoose.ClientSession | null = null;
+      try {
+        mongoSession = await mongoose.startSession();
+        let result!: T;
+        await mongoSession.withTransaction(async () => {
+          result = await operation(mongoSession!);
+        });
+        return result;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("Transaction numbers are only allowed on a replica set")) {
+          if (requiresTransaction) {
+            throw new AppError({
+              message: "MongoDB replica-set transactions are required for payment mutations.",
+              statusCode: 503,
+              code: "PAYMENT_TRANSACTION_UNAVAILABLE",
+              cause: err,
+            });
+          }
+          return operation(undefined);
+        }
+        throw err;
+      } finally {
+        if (mongoSession) {
+          await mongoSession.endSession();
+        }
+      }
+    }
+
+    if (requiresTransaction) {
+      throw new AppError({
+        message: "Database connection unavailable for transactional payment mutation.",
+        statusCode: 503,
+        code: "PAYMENT_TRANSACTION_UNAVAILABLE",
+      });
+    }
+
+    return operation(undefined);
+  }
   /**
    * 1. INITIATE PAYMENT ORDER
    */
@@ -88,6 +139,21 @@ export class PaymentService {
         undefined,
         ApiPaymentCode.PAYMENT_ALREADY_SETTLED
       );
+    }
+
+    if (mongoose.connection.readyState === 1 && order.couponCode) {
+      const activeReservation = await CouponUsage.findOne({
+        orderId: order._id,
+        couponCode: order.couponCode,
+        status: { $in: ["reserved", "applied"] },
+      });
+      if (!activeReservation) {
+        throw new ConflictError(
+          "Order coupon reservation is missing or expired. Please retry checkout.",
+          undefined,
+          "COUPON_RESERVATION_MISSING"
+        );
+      }
     }
 
     const providerInstance = PaymentProviderFactory.getProvider(provider);
@@ -243,26 +309,36 @@ export class PaymentService {
       );
     }
 
-    // Transition payment to successful
-    payment.status = "successful";
-    payment.gatewayPaymentId = payload.gatewayPaymentId;
-    payment.gatewaySignature = payload.gatewaySignature;
-    payment.error = null;
-    await payment.save();
+    await this.runInPaymentTransaction(async (session) => {
+      // Transition payment to successful
+      payment.status = "successful";
+      payment.gatewayPaymentId = payload.gatewayPaymentId;
+      payment.gatewaySignature = payload.gatewaySignature;
+      payment.error = null;
+      await payment.save({ session });
 
-    // Transition Order from pending -> confirmed if currently pending
-    if (order.status === "pending") {
-      order.status = "confirmed";
-      order.statusHistory.push({
-        fromStatus: "pending",
-        toStatus: "confirmed",
-        changedBy: userId || guestId || "system",
-        role: "customer",
-        reason: `Payment verified via ${payment.provider.toUpperCase()} (${payload.gatewayPaymentId})`,
-        timestamp: new Date(),
-      });
-      await order.save();
-    }
+      // Transition Order from pending -> confirmed if currently pending
+      if (order.status === "pending") {
+        order.status = "confirmed";
+        order.statusHistory.push({
+          fromStatus: "pending",
+          toStatus: "confirmed",
+          changedBy: userId || guestId || "system",
+          role: "customer",
+          reason: `Payment verified via ${payment.provider.toUpperCase()} (${payload.gatewayPaymentId})`,
+          timestamp: new Date(),
+        });
+        await order.save({ session });
+      }
+
+      if (order.couponCode) {
+        await couponService.finalizeCouponRedemption(
+          order.couponCode,
+          order._id.toString(),
+          session
+        );
+      }
+    });
 
     // Publish real-time notification & enqueue payment confirmation email
     try {
@@ -338,9 +414,18 @@ export class PaymentService {
 
     const eventType = eventPayload.event || "unknown";
 
-    // 3. Idempotency Check: reject duplicate processing
+    // 3. Atomic Idempotency, Processing Lease & Retry Claim:
+    // - "processed" / "ignored": ACK as duplicate
+    // - "processing" with active lease: reject concurrent duplicate worker with 409
+    // - "failed" or expired "processing" lease: atomically claim via conditional findOneAndUpdate
+    const now = new Date();
+    const leaseExpiresAt = new Date(now.getTime() + PaymentService.WEBHOOK_LEASE_MS);
+
     const existingEvent = await WebhookEvent.findOne({ eventId });
-    if (existingEvent) {
+    if (
+      existingEvent &&
+      (existingEvent.status === "processed" || existingEvent.status === "ignored")
+    ) {
       logger.info("WEBHOOK", "Webhook event already processed (idempotent ACK).", {
         eventId,
         eventType,
@@ -348,121 +433,270 @@ export class PaymentService {
       return { success: true, message: "Webhook already processed.", duplicate: true };
     }
 
-    // 4. Record Webhook Event
-    const webhookDoc = new WebhookEvent({
-      eventId,
-      provider,
-      eventType,
-      payload: eventPayload,
-      status: "processed",
-      processedAt: new Date(),
-    });
-    await webhookDoc.save();
+    let webhookDoc: any = await WebhookEvent.findOneAndUpdate(
+      {
+        eventId,
+        $or: [
+          { status: "failed" },
+          { status: "processing", leaseExpiresAt: { $lte: now } },
+          { status: "processing", leaseExpiresAt: null },
+        ],
+      },
+      {
+        $set: {
+          status: "processing",
+          error: null,
+          payload: eventPayload,
+          processingAt: now,
+          leaseExpiresAt,
+        },
+        $inc: { attemptCount: 1 },
+      },
+      { new: true }
+    );
 
-    // 5. Handle Provider Events
-    try {
-      if (eventType === "order.paid" || eventType === "payment.captured") {
-        const paymentEntity =
-          eventPayload.payload?.payment?.entity || eventPayload.payload?.order?.entity;
-        const gatewayOrderId = paymentEntity?.order_id || paymentEntity?.id;
-        const gatewayPaymentId = paymentEntity?.id;
-
-        if (gatewayOrderId) {
-          const payment = await Payment.findOne({ gatewayOrderId });
-          if (payment) {
-            payment.status = "successful";
-            if (gatewayPaymentId) payment.gatewayPaymentId = gatewayPaymentId;
-            await payment.save();
-
-            const order = await Order.findById(payment.orderId);
-            if (order && order.status === "pending") {
-              order.status = "confirmed";
-              order.statusHistory.push({
-                fromStatus: "pending",
-                toStatus: "confirmed",
-                changedBy: "webhook",
-                role: "system",
-                reason: `Payment confirmed via webhook (${eventType})`,
-                timestamp: new Date(),
-              });
-              await order.save();
-            }
-
-            if (order) {
-              void emailService
-                .sendPaymentConfirmation(
-                  payment._id.toString(),
-                  order.orderNumber,
-                  order.customerEmail,
-                  payment.amount,
-                  order.customerName
-                )
-                .catch(() => {});
-            }
-          }
-        }
-      } else if (eventType === "payment.failed") {
-        const paymentEntity = eventPayload.payload?.payment?.entity;
-        const gatewayOrderId = paymentEntity?.order_id;
-        if (gatewayOrderId) {
-          const payment = await Payment.findOne({ gatewayOrderId });
-          if (payment && payment.status === "pending") {
-            payment.status = "failed";
-            payment.error = {
-              code: paymentEntity?.error_code || "PAYMENT_FAILED",
-              description:
-                paymentEntity?.error_description || "Payment failed via gateway webhook.",
-              timestamp: new Date(),
-            };
-            await payment.save();
-          }
-        }
-      } else if (eventType === "refund.processed") {
-        const refundEntity = eventPayload.payload?.refund?.entity;
-        const gatewayPaymentId = refundEntity?.payment_id;
-        if (gatewayPaymentId) {
-          const payment = await Payment.findOne({ gatewayPaymentId });
-          if (payment) {
-            const refundAmount = Number(refundEntity.amount) / 100;
-            const existingRefund = payment.refunds.find(
-              (r) => r.gatewayRefundId === refundEntity.id
-            );
-            if (!existingRefund) {
-              payment.refunds.push({
-                refundId: `ref_${crypto.randomBytes(6).toString("hex")}`,
-                gatewayRefundId: refundEntity.id,
-                amount: refundAmount,
-                reason: refundEntity.notes?.reason || "Webhook refund processed",
-                status: "processed",
-                createdAt: new Date(),
-              });
-            }
-
-            const totalRefunded = payment.refunds.reduce((sum, r) => sum + r.amount, 0);
-            payment.status = totalRefunded >= payment.amount ? "refunded" : "partially_refunded";
-            await payment.save();
-
-            const order = await Order.findById(payment.orderId);
-            if (order) {
-              order.status = totalRefunded >= order.total ? "refunded" : "refund_pending";
-              order.statusHistory.push({
-                fromStatus: order.status,
-                toStatus: totalRefunded >= order.total ? "refunded" : "refund_pending",
-                changedBy: "webhook",
-                role: "system",
-                reason: `Refund of ₹${refundAmount} confirmed via gateway webhook.`,
-                timestamp: new Date(),
-              });
-              await order.save();
-            }
-          }
-        }
+    if (!webhookDoc) {
+      if (existingEvent) {
+        throw new ConflictError(
+          "Webhook event is currently being processed.",
+          undefined,
+          "WEBHOOK_IN_PROGRESS"
+        );
       }
+
+      try {
+        webhookDoc = new WebhookEvent({
+          eventId,
+          provider,
+          eventType,
+          payload: eventPayload,
+          status: "processing",
+          processingAt: now,
+          leaseExpiresAt,
+          attemptCount: 1,
+          processedAt: now,
+        });
+        await webhookDoc.save();
+      } catch (createErr: any) {
+        if (createErr?.code === 11000) {
+          const raced = await WebhookEvent.findOne({ eventId });
+          if (raced && (raced.status === "processed" || raced.status === "ignored")) {
+            return { success: true, message: "Webhook already processed.", duplicate: true };
+          }
+          throw new ConflictError(
+            "Webhook event is currently being processed.",
+            undefined,
+            "WEBHOOK_IN_PROGRESS"
+          );
+        }
+        throw createErr;
+      }
+    }
+
+    // 5. Handle Provider Events inside transaction; keep external notifications outside transaction
+    let confirmationEmailPayload: {
+      paymentId: string;
+      orderNumber: string;
+      customerEmail: string;
+      amount: number;
+      customerName: string;
+    } | null = null;
+
+    try {
+      await this.runInPaymentTransaction(async (session) => {
+        if (eventType === "order.paid" || eventType === "payment.captured") {
+          const paymentEntity =
+            eventPayload.payload?.payment?.entity || eventPayload.payload?.order?.entity;
+          const gatewayOrderId = paymentEntity?.order_id || paymentEntity?.id;
+          const gatewayPaymentId = paymentEntity?.id;
+
+          if (gatewayOrderId) {
+            const payment = await Payment.findOne({ gatewayOrderId }).session(session || null);
+            if (payment) {
+              payment.status = "successful";
+              if (gatewayPaymentId) payment.gatewayPaymentId = gatewayPaymentId;
+              await payment.save({ session });
+
+              const order = await Order.findById(payment.orderId).session(session || null);
+              if (order && order.status === "pending") {
+                order.status = "confirmed";
+                order.statusHistory.push({
+                  fromStatus: "pending",
+                  toStatus: "confirmed",
+                  changedBy: "webhook",
+                  role: "system",
+                  reason: `Payment confirmed via webhook (${eventType})`,
+                  timestamp: new Date(),
+                });
+                await order.save({ session });
+              }
+
+              if (order && order.couponCode && order.status === "confirmed") {
+                await couponService.finalizeCouponRedemption(
+                  order.couponCode,
+                  order._id.toString(),
+                  session
+                );
+              }
+
+              if (order) {
+                confirmationEmailPayload = {
+                  paymentId: payment._id.toString(),
+                  orderNumber: order.orderNumber,
+                  customerEmail: order.customerEmail,
+                  amount: payment.amount,
+                  customerName: order.customerName,
+                };
+              }
+            }
+          }
+        } else if (eventType === "payment.failed") {
+          const paymentEntity = eventPayload.payload?.payment?.entity;
+          const gatewayOrderId = paymentEntity?.order_id;
+          if (gatewayOrderId) {
+            const payment = await Payment.findOne({ gatewayOrderId }).session(session || null);
+            if (payment && payment.status === "pending") {
+              payment.status = "failed";
+              payment.error = {
+                code: paymentEntity?.error_code || "PAYMENT_FAILED",
+                description:
+                  paymentEntity?.error_description || "Payment failed via gateway webhook.",
+                timestamp: new Date(),
+              };
+              await payment.save({ session });
+
+              const order = await Order.findById(payment.orderId).session(session || null);
+              if (order && order.status === "pending" && order.couponCode) {
+                await couponService.releaseCouponReservation(
+                  order.couponCode,
+                  {
+                    orderId: order._id.toString(),
+                    customerEmail: order.customerEmail,
+                    reason: "payment_failed",
+                  },
+                  session
+                );
+              }
+            }
+          }
+        } else if (eventType === "refund.processed") {
+          const refundEntity = eventPayload.payload?.refund?.entity;
+          const gatewayPaymentId = refundEntity?.payment_id;
+          if (gatewayPaymentId) {
+            const payment = await Payment.findOne({ gatewayPaymentId }).session(session || null);
+            if (payment) {
+              const refundAmount = Number(refundEntity.amount) / 100;
+              const existingRefund = payment.refunds.find(
+                (r) => r.gatewayRefundId === refundEntity.id
+              );
+              if (!existingRefund) {
+                payment.refunds.push({
+                  refundId: `ref_${crypto.randomBytes(6).toString("hex")}`,
+                  gatewayRefundId: refundEntity.id,
+                  amount: refundAmount,
+                  reason: refundEntity.notes?.reason || "Webhook refund processed",
+                  status: "processed",
+                  createdAt: new Date(),
+                });
+              }
+
+              const totalRefunded = payment.refunds.reduce((sum, r) => sum + r.amount, 0);
+              payment.status = totalRefunded >= payment.amount ? "refunded" : "partially_refunded";
+              await payment.save({ session });
+
+              const order = await Order.findById(payment.orderId).session(session || null);
+              if (order) {
+                const previousOrderStatus = order.status;
+                const nextOrderStatus =
+                  totalRefunded >= order.total ? "refunded" : "refund_pending";
+                order.status = nextOrderStatus;
+                order.statusHistory.push({
+                  fromStatus: previousOrderStatus,
+                  toStatus: nextOrderStatus,
+                  changedBy: "webhook",
+                  role: "system",
+                  reason: `Refund of ₹${refundAmount} confirmed via gateway webhook.`,
+                  timestamp: new Date(),
+                });
+                await order.save({ session });
+
+                if (order.couponCode && nextOrderStatus === "refunded") {
+                  await couponService.releaseCouponReservation(
+                    order.couponCode,
+                    {
+                      orderId: order._id.toString(),
+                      customerEmail: order.customerEmail,
+                      reason: "cancelled",
+                    },
+                    session
+                  );
+                }
+              }
+            }
+          }
+        }
+      });
+
+      const completedAt = new Date();
+      await WebhookEvent.findOneAndUpdate(
+        { _id: webhookDoc._id, status: "processing" },
+        {
+          $set: {
+            status: "processed",
+            error: null,
+            processedAt: completedAt,
+            leaseExpiresAt: null,
+          },
+        },
+        { new: true }
+      );
     } catch (err: any) {
-      webhookDoc.status = "failed";
-      webhookDoc.error = err.message || "Failed processing webhook event.";
-      await webhookDoc.save();
+      const failedAt = new Date();
+      const errMessage = err?.message || "Failed processing webhook event.";
+      await WebhookEvent.findOneAndUpdate(
+        { _id: webhookDoc._id, status: "processing" },
+        {
+          $set: {
+            status: "failed",
+            error: errMessage,
+            lastErrorAt: failedAt,
+            processingAt: null,
+            leaseExpiresAt: null,
+          },
+        }
+      ).catch(() => undefined);
+
       logger.error("WEBHOOK", "Error processing webhook business logic.", { err, eventId });
+
+      if (err instanceof AppError) {
+        throw err;
+      }
+
+      throw new AppError({
+        message: "Webhook processing failed; please retry.",
+        statusCode: 500,
+        code: "WEBHOOK_PROCESSING_FAILED",
+        cause: err,
+      });
+    }
+
+    if (confirmationEmailPayload) {
+      const emailPayload = confirmationEmailPayload as {
+        paymentId: string;
+        orderNumber: string;
+        customerEmail: string;
+        amount: number;
+        customerName: string;
+      };
+      void emailService
+        .sendPaymentConfirmation(
+          emailPayload.paymentId,
+          emailPayload.orderNumber,
+          emailPayload.customerEmail,
+          emailPayload.amount,
+          emailPayload.customerName
+        )
+        .catch(() => {});
     }
 
     return { success: true, message: "Webhook processed successfully." };
@@ -554,31 +788,38 @@ export class PaymentService {
     });
 
     const refundId = `ref_${crypto.randomBytes(6).toString("hex")}`;
+    const refundStatus: "processed" | "pending" =
+      refundResult.status === "processed" ? "processed" : "pending";
     const refundRecord = {
       refundId,
       gatewayRefundId: refundResult.gatewayRefundId,
       amount: refundAmount,
       reason: reason || "Administrator initiated refund",
-      status: "processed" as const,
+      status: refundStatus,
       createdAt: new Date(),
     };
 
     payment.refunds.push(refundRecord);
     const newTotalRefunded = currentRefunded + refundAmount;
+    const previousOrderStatus = order.status;
 
-    if (newTotalRefunded >= payment.amount) {
-      payment.status = "refunded";
-      order.status = "refunded";
-    } else {
-      payment.status = "partially_refunded";
+    if (refundStatus === "processed") {
+      if (newTotalRefunded >= payment.amount) {
+        payment.status = "refunded";
+        order.status = "refunded";
+      } else {
+        payment.status = "partially_refunded";
+      }
+    } else if (newTotalRefunded >= payment.amount) {
+      order.status = "refund_pending";
     }
 
     order.statusHistory.push({
-      fromStatus: order.status,
+      fromStatus: previousOrderStatus,
       toStatus: order.status,
       changedBy: adminUser.email || adminUser.id,
       role: "admin",
-      reason: `Refund of ₹${refundAmount.toFixed(2)} processed (${reason || "Atelier return"})`,
+      reason: `Refund of ₹${refundAmount.toFixed(2)} ${refundStatus} (${reason || "Atelier return"})`,
       timestamp: new Date(),
     });
 

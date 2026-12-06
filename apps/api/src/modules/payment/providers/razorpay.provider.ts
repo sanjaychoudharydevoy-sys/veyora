@@ -8,8 +8,9 @@ import {
   CreateRefundParams,
   GatewayRefundResult,
 } from "./payment-provider.interface";
+import { ApiPaymentCode } from "@veyora/types";
 import { env } from "../../../config/env";
-import { logger } from "@veyora/utils";
+import { AppError, logger } from "@veyora/utils";
 
 export class RazorpayPaymentProvider implements IPaymentProvider {
   public readonly providerName = "razorpay";
@@ -28,50 +29,100 @@ export class RazorpayPaymentProvider implements IPaymentProvider {
     this.webhookSecret = webhookSecret;
 
     try {
-      this.razorpayClient = new Razorpay({
-        key_id: this.keyId,
-        key_secret: this.keySecret,
-      });
+      const hasValidConfig = Boolean(this.keyId && this.keySecret && this.webhookSecret);
+      if (hasValidConfig) {
+        this.razorpayClient = new Razorpay({
+          key_id: this.keyId,
+          key_secret: this.keySecret,
+        });
+      }
     } catch (err) {
-      logger.warn("RAZORPAY", "Could not initialize Razorpay SDK instance. Fallback active.", {
-        err,
+      logger.error("RAZORPAY", "Could not initialize Razorpay SDK instance.", {
+        errorMessage: err instanceof Error ? err.message : "Unknown initialization error",
       });
     }
   }
 
-  public async createPaymentOrder(params: CreateGatewayOrderParams): Promise<GatewayOrderResult> {
-    try {
-      if (this.razorpayClient) {
-        const order = await this.razorpayClient.orders.create({
-          amount: params.amountSubunits,
-          currency: params.currency,
-          receipt: params.receipt,
-          notes: params.notes,
-        });
-
-        return {
-          gatewayOrderId: order.id,
-          amountSubunits: Number(order.amount),
-          currency: order.currency,
-          receipt: order.receipt || params.receipt,
-        };
-      }
-    } catch (err) {
-      logger.error(
-        "RAZORPAY",
-        "Razorpay API error creating order; falling back to simulated order for test/dev.",
-        { err }
-      );
+  private extractGatewayErrorContext(err: unknown): Record<string, unknown> {
+    if (err instanceof Error) {
+      const anyErr = err as Error & {
+        statusCode?: number;
+        code?: string;
+        error?: { code?: string; description?: string; reason?: string };
+      };
+      return {
+        errorName: anyErr.name,
+        errorMessage: anyErr.message,
+        gatewayStatusCode: anyErr.statusCode,
+        gatewayErrorCode: anyErr.error?.code || anyErr.code,
+        gatewayErrorDescription: anyErr.error?.description,
+        gatewayErrorReason: anyErr.error?.reason,
+      };
     }
 
-    // Deterministic mock generation for offline/test environments
-    const mockGatewayOrderId = `order_${crypto.randomBytes(8).toString("hex")}`;
-    return {
-      gatewayOrderId: mockGatewayOrderId,
-      amountSubunits: params.amountSubunits,
-      currency: params.currency,
-      receipt: params.receipt,
-    };
+    if (typeof err === "object" && err !== null) {
+      const obj = err as {
+        statusCode?: number;
+        code?: string;
+        message?: string;
+        error?: { code?: string; description?: string; reason?: string };
+      };
+      return {
+        errorMessage: obj.message || "Non-Error gateway exception",
+        gatewayStatusCode: obj.statusCode,
+        gatewayErrorCode: obj.error?.code || obj.code,
+        gatewayErrorDescription: obj.error?.description,
+        gatewayErrorReason: obj.error?.reason,
+      };
+    }
+
+    return { errorMessage: "Unknown gateway error" };
+  }
+
+  public async createPaymentOrder(params: CreateGatewayOrderParams): Promise<GatewayOrderResult> {
+    if (!this.razorpayClient) {
+      logger.error("RAZORPAY", "Razorpay client is not initialized for order creation.", {
+        receipt: params.receipt,
+      });
+      throw new AppError({
+        message: "Payment gateway is unavailable. Please try again later.",
+        statusCode: 502,
+        code: ApiPaymentCode.PAYMENT_ORDER_CREATION_FAILED,
+      });
+    }
+
+    try {
+      const order = await this.razorpayClient.orders.create({
+        amount: params.amountSubunits,
+        currency: params.currency,
+        receipt: params.receipt,
+        notes: params.notes,
+      });
+
+      if (!order?.id) {
+        throw new Error("Razorpay returned an invalid order payload without id");
+      }
+
+      return {
+        gatewayOrderId: order.id,
+        amountSubunits: Number(order.amount),
+        currency: order.currency,
+        receipt: order.receipt || params.receipt,
+      };
+    } catch (err) {
+      logger.error("RAZORPAY", "Razorpay API error creating payment order.", {
+        receipt: params.receipt,
+        amountSubunits: params.amountSubunits,
+        currency: params.currency,
+        ...this.extractGatewayErrorContext(err),
+      });
+      throw new AppError({
+        message: "Unable to create payment order with gateway. Please try again.",
+        statusCode: 502,
+        code: ApiPaymentCode.PAYMENT_ORDER_CREATION_FAILED,
+        cause: err,
+      });
+    }
   }
 
   /**
@@ -83,11 +134,6 @@ export class RazorpayPaymentProvider implements IPaymentProvider {
     const { orderId, paymentId, signature } = params;
     if (!orderId || !paymentId || !signature) {
       return false;
-    }
-
-    // Allow dev simulated payment verification in development and test environments
-    if (env.NODE_ENV !== "production" && signature === `dev_simulated_${orderId}_${paymentId}`) {
-      return true;
     }
 
     try {
@@ -139,32 +185,47 @@ export class RazorpayPaymentProvider implements IPaymentProvider {
   }
 
   public async initiateRefund(params: CreateRefundParams): Promise<GatewayRefundResult> {
-    try {
-      if (this.razorpayClient) {
-        const refund = await this.razorpayClient.payments.refund(params.paymentId, {
-          amount: params.amountSubunits,
-          notes: params.notes,
-        });
-
-        return {
-          gatewayRefundId: refund.id,
-          paymentId: params.paymentId,
-          amountSubunits: Number(refund.amount || params.amountSubunits || 0),
-          status: refund.status || "processed",
-        };
-      }
-    } catch (err) {
-      logger.error("RAZORPAY", "Razorpay API error processing refund; simulating gateway refund.", {
-        err,
+    if (!this.razorpayClient) {
+      logger.error("RAZORPAY", "Razorpay client is not initialized for refund initiation.", {
+        paymentId: params.paymentId,
+      });
+      throw new AppError({
+        message: "Payment gateway is unavailable for refund processing.",
+        statusCode: 502,
+        code: ApiPaymentCode.REFUND_CREATION_FAILED,
       });
     }
 
-    // Offline / Test mock refund
-    return {
-      gatewayRefundId: `rfnd_${crypto.randomBytes(8).toString("hex")}`,
-      paymentId: params.paymentId,
-      amountSubunits: params.amountSubunits || 0,
-      status: "processed",
-    };
+    try {
+      const refund = await this.razorpayClient.payments.refund(params.paymentId, {
+        amount: params.amountSubunits,
+        notes: params.notes,
+      });
+
+      if (!refund?.id || refund.status === "failed") {
+        throw new Error(
+          `Razorpay refund returned invalid or failed status: ${refund?.status || "unknown"}`
+        );
+      }
+
+      return {
+        gatewayRefundId: refund.id,
+        paymentId: params.paymentId,
+        amountSubunits: Number(refund.amount ?? params.amountSubunits ?? 0),
+        status: refund.status || "pending",
+      };
+    } catch (err) {
+      logger.error("RAZORPAY", "Razorpay API error processing refund.", {
+        paymentId: params.paymentId,
+        amountSubunits: params.amountSubunits,
+        ...this.extractGatewayErrorContext(err),
+      });
+      throw new AppError({
+        message: "Unable to process refund with payment gateway. Please try again.",
+        statusCode: 502,
+        code: ApiPaymentCode.REFUND_CREATION_FAILED,
+        cause: err,
+      });
+    }
   }
 }

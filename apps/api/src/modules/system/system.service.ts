@@ -13,8 +13,12 @@ export class SystemService {
       setting = await Setting.create({
         key: "global_settings",
         storeName: "Veyora Fashion Atelier",
-        currency: "INR (₹)",
+        currency: "INR",
         freeShippingThreshold: 150,
+        standardShippingFee: 15,
+        expressShippingFee: 25,
+        taxRate: 0.08,
+        taxInclusive: false,
         enableExpress: true,
       });
     }
@@ -23,6 +27,10 @@ export class SystemService {
       storeName: setting.storeName,
       currency: setting.currency,
       freeShippingThreshold: setting.freeShippingThreshold,
+      standardShippingFee: setting.standardShippingFee ?? 15,
+      expressShippingFee: setting.expressShippingFee ?? 25,
+      taxRate: setting.taxRate ?? 0.08,
+      taxInclusive: Boolean(setting.taxInclusive),
       enableExpress: setting.enableExpress,
       updatedAt: setting.updatedAt.toISOString(),
     };
@@ -37,6 +45,18 @@ export class SystemService {
     setting.storeName = input.storeName;
     setting.currency = input.currency;
     setting.freeShippingThreshold = input.freeShippingThreshold;
+    if (typeof input.standardShippingFee === "number") {
+      setting.standardShippingFee = input.standardShippingFee;
+    }
+    if (typeof input.expressShippingFee === "number") {
+      setting.expressShippingFee = input.expressShippingFee;
+    }
+    if (typeof input.taxRate === "number") {
+      setting.taxRate = input.taxRate;
+    }
+    if (typeof input.taxInclusive === "boolean") {
+      setting.taxInclusive = input.taxInclusive;
+    }
     setting.enableExpress = input.enableExpress;
     await setting.save();
 
@@ -44,6 +64,10 @@ export class SystemService {
       storeName: setting.storeName,
       currency: setting.currency,
       freeShippingThreshold: setting.freeShippingThreshold,
+      standardShippingFee: setting.standardShippingFee,
+      expressShippingFee: setting.expressShippingFee,
+      taxRate: setting.taxRate,
+      taxInclusive: setting.taxInclusive,
       enableExpress: setting.enableExpress,
       updatedAt: setting.updatedAt.toISOString(),
     };

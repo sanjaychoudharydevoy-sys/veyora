@@ -1,0 +1,301 @@
+import mongoose from "mongoose";
+import { logger } from "@veyora/utils";
+
+export interface CouponExpirationSweepResult {
+  scanned: number;
+  released: number;
+  finalized: number;
+  deferred: number;
+  failed: number;
+}
+
+/**
+ * Cursor-paginated, transactional, payment-state-aware sweep for expired coupon reservations.
+ * - Uses MongoDB transactions so CouponUsage and Coupon counters commit or roll back atomically.
+ * - Excludes deferred records until `nextAttemptAt` so deferred records cannot starve later records.
+ * - Successful/confirmed payment -> finalize coupon usage.
+ * - Pending/processing payment or missing order -> defer with `nextAttemptAt`.
+ * - Cancelled order, definitively failed payment, or abandoned unpaid order -> release.
+ */
+export async function releaseExpiredCouponReservations(
+  now: Date = new Date(),
+  batchSize = 50,
+  dbOverride?: mongoose.mongo.Db,
+  options?: { maxPages?: number; deferMs?: number }
+): Promise<CouponExpirationSweepResult> {
+  const db = dbOverride || (mongoose.connection.readyState === 1 ? mongoose.connection.db : null);
+  if (!db) {
+    throw new Error("MongoDB is not connected in worker for coupon expiration sweep");
+  }
+
+  const usagesCol = db.collection("couponusages");
+  const couponsCol = db.collection("coupons");
+  const ordersCol = db.collection("orders");
+  const paymentsCol = db.collection("payments");
+
+  let scanned = 0;
+  let released = 0;
+  let finalized = 0;
+  let deferred = 0;
+  let failed = 0;
+  let lastId: unknown = null;
+  const maxPages = options?.maxPages ?? 20;
+  const deferMs = options?.deferMs ?? 5 * 60 * 1000;
+
+  const deferRecord = async (usageId: unknown): Promise<void> => {
+    if (typeof usagesCol.updateOne === "function") {
+      await usagesCol
+        .updateOne(
+          { _id: usageId as mongoose.Types.ObjectId, status: "reserved" },
+          { $set: { nextAttemptAt: new Date(now.getTime() + deferMs), updatedAt: now } }
+        )
+        .catch(() => undefined);
+    }
+  };
+
+  const runInTransaction = async (
+    operation: (session?: mongoose.ClientSession) => Promise<void>
+  ): Promise<void> => {
+    if (
+      !dbOverride &&
+      mongoose.connection.readyState === 1 &&
+      typeof mongoose.startSession === "function"
+    ) {
+      const session = await mongoose.startSession();
+      try {
+        await session.withTransaction(async () => {
+          await operation(session);
+        });
+      } finally {
+        await session.endSession();
+      }
+      return;
+    }
+
+    await operation(undefined);
+  };
+
+  for (let page = 0; page < maxPages; page++) {
+    const filter: Record<string, unknown> = {
+      status: "reserved",
+      expiresAt: { $lte: now },
+      $or: [
+        { nextAttemptAt: null },
+        { nextAttemptAt: { $lte: now } },
+        { nextAttemptAt: { $exists: false } },
+      ],
+    };
+    if (lastId) {
+      filter._id = { $gt: lastId };
+    }
+
+    const cursor = usagesCol.find(filter);
+    const sorted = typeof cursor.sort === "function" ? cursor.sort({ _id: 1 }) : cursor;
+    const expiredDocs = await sorted.limit(batchSize).toArray();
+
+    if (expiredDocs.length === 0) break;
+    scanned += expiredDocs.length;
+
+    for (const doc of expiredDocs) {
+      lastId = doc._id;
+      try {
+        if (!doc.orderId) {
+          await deferRecord(doc._id);
+          deferred += 1;
+          logger.error(
+            "COUPON_EXPIRATION_ALERT",
+            "Coupon reservation missing orderId; deferring.",
+            {
+              usageId: String(doc._id),
+              couponCode: doc.couponCode,
+            }
+          );
+          continue;
+        }
+
+        const [order, payments] = await Promise.all([
+          ordersCol.findOne({ _id: doc.orderId }),
+          typeof paymentsCol.find === "function"
+            ? paymentsCol.find({ orderId: doc.orderId }).toArray()
+            : paymentsCol
+                .findOne({ orderId: doc.orderId, status: "successful" })
+                .then((p) => (p ? [p] : [])),
+        ]);
+
+        if (!order) {
+          await deferRecord(doc._id);
+          deferred += 1;
+          logger.error(
+            "COUPON_EXPIRATION_ALERT",
+            "Order missing for expired coupon reservation; deferring.",
+            {
+              usageId: String(doc._id),
+              orderId: String(doc.orderId),
+              couponCode: doc.couponCode,
+            }
+          );
+          continue;
+        }
+
+        const patronId = String(doc.userId || doc.customerEmail || "").toLowerCase();
+        const hasSuccessfulPayment =
+          order.status === "confirmed" || payments.some((p) => p && p.status === "successful");
+
+        if (hasSuccessfulPayment) {
+          let didFinalize = false;
+          await runInTransaction(async (session) => {
+            const transitioned = session
+              ? await usagesCol.findOneAndUpdate(
+                  { _id: doc._id, status: "reserved" },
+                  {
+                    $set: {
+                      status: "applied",
+                      appliedAt: now,
+                      updatedAt: now,
+                      nextAttemptAt: null,
+                    },
+                  },
+                  { session }
+                )
+              : await usagesCol.findOneAndUpdate(
+                  { _id: doc._id, status: "reserved" },
+                  {
+                    $set: {
+                      status: "applied",
+                      appliedAt: now,
+                      updatedAt: now,
+                      nextAttemptAt: null,
+                    },
+                  }
+                );
+            if (!transitioned) return;
+
+            const couponUpdateOpts = session ? { session } : {};
+            await couponsCol.updateOne(
+              { _id: doc.couponId },
+              {
+                $inc: {
+                  usageCount: 1,
+                  reservedCount: -1,
+                  "analytics.totalDiscountGiven": Number(doc.discountAmount || 0),
+                  "analytics.totalRevenueGenerated": Number(doc.orderTotal || 0),
+                },
+                $set: { "analytics.lastUsedAt": now },
+              },
+              couponUpdateOpts
+            );
+
+            if (patronId) {
+              await couponsCol.updateOne(
+                { _id: doc.couponId, "customerUsage.customerIdOrEmail": patronId },
+                {
+                  $inc: {
+                    "customerUsage.$.usageCount": 1,
+                    "customerUsage.$.reservedCount": -1,
+                  },
+                  $set: { "customerUsage.$.lastUsedAt": now },
+                },
+                couponUpdateOpts
+              );
+            }
+            didFinalize = true;
+          });
+          if (didFinalize) finalized += 1;
+          continue;
+        }
+
+        const hasUncertainPayment = payments.some(
+          (p) => p && (p.status === "pending" || p.status === "processing")
+        );
+        if (order.status !== "cancelled" && hasUncertainPayment) {
+          await deferRecord(doc._id);
+          deferred += 1;
+          logger.warn(
+            "COUPON_EXPIRATION_DEFERRED",
+            "Deferring expired coupon reservation with pending/processing payment.",
+            {
+              orderId: String(doc.orderId),
+              couponCode: doc.couponCode,
+            }
+          );
+          continue;
+        }
+
+        const targetStatus = order.status === "cancelled" ? "reverted" : "expired";
+        let didRelease = false;
+        await runInTransaction(async (session) => {
+          const expiredTransition = session
+            ? await usagesCol.findOneAndUpdate(
+                { _id: doc._id, status: "reserved" },
+                {
+                  $set: {
+                    status: targetStatus,
+                    revertedAt: now,
+                    updatedAt: now,
+                    nextAttemptAt: null,
+                  },
+                },
+                { session }
+              )
+            : await usagesCol.findOneAndUpdate(
+                { _id: doc._id, status: "reserved" },
+                {
+                  $set: {
+                    status: targetStatus,
+                    revertedAt: now,
+                    updatedAt: now,
+                    nextAttemptAt: null,
+                  },
+                }
+              );
+          if (!expiredTransition) return;
+
+          const releaseOpts = session ? { session } : {};
+          await couponsCol.updateOne(
+            { _id: doc.couponId },
+            { $inc: { reservedCount: -1 } },
+            releaseOpts
+          );
+          if (patronId) {
+            await couponsCol.updateOne(
+              {
+                _id: doc.couponId,
+                "customerUsage.customerIdOrEmail": patronId,
+              },
+              { $inc: { "customerUsage.$.reservedCount": -1 } },
+              releaseOpts
+            );
+          }
+          didRelease = true;
+        });
+        if (didRelease) released += 1;
+      } catch (err) {
+        failed += 1;
+        await deferRecord(doc._id);
+        logger.error("COUPON_EXPIRATION_ERROR", "Worker coupon expiration transaction failed.", {
+          usageId: String(doc._id),
+          couponCode: doc.couponCode,
+          err,
+        });
+      }
+    }
+
+    if (expiredDocs.length < batchSize) break;
+  }
+
+  logger.info("COUPON_EXPIRATION_SWEEP", "Completed coupon reservation expiration sweep", {
+    scanned,
+    released,
+    finalized,
+    deferred,
+    failed,
+  });
+
+  return {
+    scanned,
+    released,
+    finalized,
+    deferred,
+    failed,
+  };
+}

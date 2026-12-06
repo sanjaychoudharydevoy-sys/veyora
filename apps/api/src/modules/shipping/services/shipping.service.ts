@@ -8,6 +8,7 @@ import { Order } from "../../checkout/models/order.model";
 import { providerRegistry } from "../providers/provider-registry";
 import {
   ShipmentDto,
+  PublicShipmentTrackingDto,
   ShipmentStatus,
   CalculateShippingPayload,
   CalculateShippingResult,
@@ -21,10 +22,17 @@ import {
   CreateShippingMethodPayload,
   ApiShippingCode,
 } from "@veyora/types";
-import { BadRequestError, NotFoundError, ConflictError } from "@veyora/utils";
+import {
+  BadRequestError,
+  NotFoundError,
+  ConflictError,
+  ForbiddenError,
+  UnauthorizedError,
+} from "@veyora/utils";
 import { notificationService } from "../../notification/services/notification.service";
 import { emailService } from "../../email/email.service";
 import { eventPublisher } from "../../../infrastructure/events/event-publisher";
+import { hasPermission } from "../../rbac/permission-registry";
 
 export class ShippingService {
   /**
@@ -562,12 +570,57 @@ export class ShippingService {
   }
 
   /**
-   * Get all shipments for a specific order
+   * Get minimal public tracking details by ID or Tracking Number (no PII)
    */
-  public async getShipmentsByOrderId(orderId: string): Promise<ShipmentDto[]> {
+  public async getPublicTracking(identifier: string): Promise<PublicShipmentTrackingDto> {
+    const shipment = await this.findShipmentByIdOrTracking(identifier);
+    if (!shipment) {
+      throw new NotFoundError(
+        `Shipment not found with identifier: ${identifier}`,
+        undefined,
+        ApiShippingCode.SHIPMENT_NOT_FOUND
+      );
+    }
+    return this.toPublicTrackingDto(shipment);
+  }
+
+  /**
+   * Get all shipments for a specific order (requires authenticated owner or authorized admin)
+   */
+  public async getShipmentsByOrderId(
+    orderId: string,
+    actor?: { id: string; role: string; permissions?: string[] }
+  ): Promise<ShipmentDto[]> {
+    if (!actor) {
+      throw new UnauthorizedError("Authentication is required to view order shipments.");
+    }
+
     if (!Types.ObjectId.isValid(orderId)) {
       throw new BadRequestError(`Invalid order ID format: ${orderId}`);
     }
+
+    const order = await Order.findById(orderId);
+    if (!order) {
+      throw new NotFoundError(
+        `Order not found with ID: ${orderId}`,
+        undefined,
+        ApiShippingCode.SHIPMENT_ORDER_NOT_FOUND
+      );
+    }
+
+    const isSuperAdmin = actor.role === "superadmin";
+    const isAuthorizedAdmin =
+      actor.role === "admin" && hasPermission(actor.permissions || [], "shipping:read");
+    const isOrderOwner = Boolean(order.userId && order.userId.toString() === actor.id);
+
+    if (!isSuperAdmin && !isAuthorizedAdmin && !isOrderOwner) {
+      throw new ForbiddenError(
+        "You are not authorized to view shipments for this order.",
+        undefined,
+        "FORBIDDEN"
+      );
+    }
+
     const shipments: IShipmentDoc[] = await ShipmentModel.find({ orderId }).sort({ createdAt: -1 });
     return shipments.map((s: IShipmentDoc) => this.toShipmentDto(s));
   }
@@ -736,6 +789,38 @@ export class ShippingService {
       isActive: method.isActive,
       createdAt: method.createdAt.toISOString(),
       updatedAt: method.updatedAt.toISOString(),
+    };
+  }
+
+  public toPublicTrackingDto(doc: IShipmentDoc): PublicShipmentTrackingDto {
+    return {
+      shipmentNumber: doc.shipmentNumber,
+      orderNumber: doc.orderNumber,
+      trackingNumber: doc.trackingNumber,
+      carrier: doc.carrier,
+      carrierName: doc.carrierName,
+      shippingMethod: doc.shippingMethod,
+      status: doc.status as ShipmentStatus,
+      trackingUrl: doc.trackingUrl,
+      trackingEvents: (doc.trackingEvents || []).map((e) => ({
+        id: e.id,
+        status: e.status,
+        location: e.location,
+        description: e.description,
+        timestamp: e.timestamp?.toISOString?.() || new Date().toISOString(),
+      })),
+      shippedAt: doc.shippedAt ? doc.shippedAt.toISOString() : undefined,
+      deliveredAt: doc.deliveredAt ? doc.deliveredAt.toISOString() : undefined,
+      estimatedDeliveryAt: doc.estimatedDeliveryAt
+        ? doc.estimatedDeliveryAt.toISOString()
+        : undefined,
+      destination: doc.shippingAddress
+        ? {
+            city: doc.shippingAddress.city,
+            state: doc.shippingAddress.state,
+            country: doc.shippingAddress.country,
+          }
+        : undefined,
     };
   }
 

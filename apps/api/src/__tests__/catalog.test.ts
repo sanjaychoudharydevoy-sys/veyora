@@ -447,6 +447,23 @@ vi.mock("../modules/catalog/models/product.model", () => ({
 
 // Mock Session model for Auth
 const mockSessionId = new mongoose.Types.ObjectId();
+const mockTokenUsers = new Map<string, { role: string; permissions: string[] }>();
+
+vi.mock("../modules/auth/models/user.model", () => ({
+  User: {
+    findById: vi.fn(async (id: any) => {
+      const entry = mockTokenUsers.get(id?.toString());
+      return {
+        _id: id,
+        email: "catalog-test@veyora.test",
+        role: entry?.role || "admin",
+        permissions: entry?.permissions || ["*"],
+        isActive: true,
+      };
+    }),
+  },
+}));
+
 vi.mock("../modules/auth/models/session.model", () => ({
   Session: {
     findById: vi.fn(async (id: any) => {
@@ -463,9 +480,28 @@ vi.mock("../modules/auth/models/session.model", () => ({
 }));
 
 function createTestToken(role: "customer" | "admin" | "superadmin" = "admin"): string {
+  const sub = new mongoose.Types.ObjectId().toString();
+  mockTokenUsers.set(sub, {
+    role,
+    permissions:
+      role === "customer"
+        ? []
+        : [
+            "products:read",
+            "products:write",
+            "products:delete",
+            "categories:read",
+            "categories:write",
+            "categories:delete",
+            "collections:read",
+            "collections:write",
+            "brands:read",
+            "brands:write",
+          ],
+  });
   return jwt.sign(
     {
-      sub: new mongoose.Types.ObjectId().toString(),
+      sub,
       email: `${role}@veyora.test`,
       role,
       permissions: role === "superadmin" ? ["*"] : role === "admin" ? ["catalog:manage"] : [],

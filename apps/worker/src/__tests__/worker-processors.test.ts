@@ -59,7 +59,7 @@ describe("Worker Background Job Processors", () => {
         event: "catalog-sync",
         tags: ["tag:catalog", "tag:category:men"],
         storefrontUrl: "http://localhost:3000",
-        secret: "test_secret_123",
+        secret: "test_secret_123456",
         maxRetries: 1,
       });
 
@@ -74,7 +74,7 @@ describe("Worker Background Job Processors", () => {
       expect(calledOptions.method).toBe("POST");
       expect(calledOptions.headers).toMatchObject({
         "Content-Type": "application/json",
-        "x-internal-cache-secret": "test_secret_123",
+        "x-internal-cache-secret": "test_secret_123456",
       });
 
       expect(calledOptions.body).toBeDefined();
@@ -106,7 +106,7 @@ describe("Worker Background Job Processors", () => {
         event: "product-stock-update",
         tags: ["tag:products"],
         storefrontUrl: "http://localhost:3000",
-        secret: "test_secret_123",
+        secret: "test_secret_123456",
         maxRetries: 2,
       });
 
@@ -127,13 +127,35 @@ describe("Worker Background Job Processors", () => {
         event: "order-completed",
         tags: ["tag:orders"],
         storefrontUrl: "http://localhost:3000",
-        secret: "test_secret_123",
+        secret: "test_secret_123456",
         maxRetries: 2,
       });
 
       expect(result.success).toBe(false);
       expect(result.error).toContain("ECONNREFUSED");
       expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it("fails closed without network call when INTERNAL_CACHE_SECRET is missing", async () => {
+      vi.stubEnv("INTERNAL_CACHE_SECRET", "");
+      vi.stubEnv("INTERNAL_REVALIDATION_SECRET", "");
+      const mockFetch = vi.fn();
+      global.fetch = mockFetch;
+
+      try {
+        const result = await triggerStorefrontRevalidation({
+          event: "order-completed",
+          tags: ["tag:orders"],
+          storefrontUrl: "http://localhost:3000",
+          maxRetries: 1,
+        });
+
+        expect(result.success).toBe(false);
+        expect(result.error).toContain("INTERNAL_CACHE_SECRET");
+        expect(mockFetch).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
   });
 

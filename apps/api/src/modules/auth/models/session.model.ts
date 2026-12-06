@@ -7,6 +7,8 @@ export interface ISession extends Document {
   userAgent?: string;
   ipAddress?: string;
   isRevoked: boolean;
+  replacedBySessionId?: Types.ObjectId | null;
+  rotatedAt?: Date | null;
   expiresAt: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -42,6 +44,15 @@ const sessionSchema = new Schema<ISession>(
       type: Boolean,
       default: false,
       index: true,
+    },
+    replacedBySessionId: {
+      type: Schema.Types.ObjectId,
+      ref: "Session",
+      default: null,
+    },
+    rotatedAt: {
+      type: Date,
+      default: null,
     },
     expiresAt: {
       type: Date,

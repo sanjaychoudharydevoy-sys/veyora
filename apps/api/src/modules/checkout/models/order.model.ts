@@ -1,5 +1,5 @@
 import mongoose, { Document, Schema, Types } from "mongoose";
-import { OrderStatus } from "@veyora/types";
+import { OrderStatus, PricingSnapshotDto } from "@veyora/types";
 
 export interface IOrderItem {
   id: string; // Item UUID
@@ -62,8 +62,11 @@ export interface IOrder extends Document {
   tax: number;
   total: number;
   couponCode?: string | null;
+  pricingSnapshot?: PricingSnapshotDto | null;
   status: OrderStatus;
+  ownerKey?: string | null;
   idempotencyKey?: string | null;
+  requestFingerprint?: string | null;
   customerNote?: string | null;
   statusHistory: IOrderStatusHistory[];
   tracking?: IOrderTracking;
@@ -204,6 +207,10 @@ const orderSchema = new Schema<IOrder>(
       required: true,
       min: 0,
     },
+    pricingSnapshot: {
+      type: Schema.Types.Mixed,
+      default: null,
+    },
     couponCode: {
       type: String,
       default: null,
@@ -242,11 +249,19 @@ const orderSchema = new Schema<IOrder>(
       type: Date,
       default: null,
     },
+    ownerKey: {
+      type: String,
+      default: null,
+      index: true,
+    },
     idempotencyKey: {
       type: String,
       default: null,
-      sparse: true,
-      index: true,
+      trim: true,
+    },
+    requestFingerprint: {
+      type: String,
+      default: null,
     },
     customerNote: {
       type: String,
@@ -264,5 +279,12 @@ orderSchema.index({ customerEmail: 1, createdAt: -1 });
 orderSchema.index({ status: 1, createdAt: -1 });
 orderSchema.index({ userId: 1, createdAt: -1 });
 orderSchema.index({ guestId: 1, createdAt: -1 });
+orderSchema.index(
+  { ownerKey: 1, idempotencyKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { idempotencyKey: { $type: "string" } },
+  }
+);
 
 export const Order = mongoose.model<IOrder>("Order", orderSchema);

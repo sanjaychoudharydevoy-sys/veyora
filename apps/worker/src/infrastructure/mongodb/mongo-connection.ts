@@ -24,6 +24,7 @@ export async function connectMongo(): Promise<void> {
     logger.error("WORKER_DATABASE", "MongoDB connection failed in worker", {
       error: error instanceof Error ? error.message : String(error),
     });
+    throw error;
   }
 }
 

@@ -92,9 +92,70 @@ jobs:
       - name: Run package and application tests
         run: npm run test
 
+  replica-set-integration:
+    name: MongoDB Replica-Set & Redis Integration Tests
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Start MongoDB 7 single-node replica set
+        run: |
+          docker run -d --name mongo-rs -p 27017:27017 mongo:7 --replSet rs0 --bind_ip_all
+          for i in $(seq 1 30); do
+            if docker exec mongo-rs mongosh --quiet --eval "db.runCommand({ ping: 1 }).ok" | grep -q 1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec mongo-rs mongosh --quiet --eval 'rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "127.0.0.1:27017" }] })'
+          for i in $(seq 1 30); do
+            if docker exec mongo-rs mongosh --quiet --eval "rs.isMaster().ismaster" | grep -q true; then
+              break
+            fi
+            sleep 1
+          done
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: "npm"
+
+      - name: Align npm with packageManager
+        run: npm install --global npm@11.21.0
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared packages
+        run: npm run build:packages
+
+      - name: Run real MongoDB replica-set & Redis integration suites
+        env:
+          RUN_REAL_INFRA_TESTS: "true"
+          MONGODB_URI: "mongodb://127.0.0.1:27017/veyora_ci_test?replicaSet=rs0"
+          REDIS_URL: "redis://127.0.0.1:6379"
+          RAZORPAY_KEY_ID: "rzp_test_ci_integration_12345"
+          RAZORPAY_KEY_SECRET: "ci_razorpay_secret_12345678"
+          RAZORPAY_WEBHOOK_SECRET: "ci_webhook_secret_12345678"
+        run: |
+          npm run test --workspace=@veyora/api -- src/__tests__/coupon-idempotency.integration.test.ts src/__tests__/distributed-refresh.integration.test.ts
+          npm run test --workspace=@veyora/worker -- src/__tests__/coupon-expiration.integration.test.ts
+
   build:
     name: Production Monorepo Build
-    needs: [quality-gate, typecheck, test-suite]
+    needs: [quality-gate, typecheck, test-suite, replica-set-integration]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

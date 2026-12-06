@@ -25,11 +25,24 @@ export async function triggerStorefrontRevalidation(
       process.env.STOREFRONT_URL ||
       process.env.NEXT_PUBLIC_SITE_URL ||
       "http://localhost:3000",
-    secret = process.env.INTERNAL_CACHE_SECRET ||
-      process.env.INTERNAL_REVALIDATION_SECRET ||
-      "veyora_internal_revalidation_secret_dev",
+    secret = process.env.INTERNAL_CACHE_SECRET || process.env.INTERNAL_REVALIDATION_SECRET,
     maxRetries = 3,
   } = options;
+
+  if (
+    !secret ||
+    secret.trim().length < 16 ||
+    secret === "veyora_internal_revalidation_secret_dev"
+  ) {
+    logger.warn(
+      "CACHE_INVALIDATION",
+      `Skipping storefront cache revalidation for event '${event}': INTERNAL_CACHE_SECRET is missing or invalid.`
+    );
+    return {
+      success: false,
+      error: "INTERNAL_CACHE_SECRET is not configured",
+    };
+  }
 
   const endpoint = `${storefrontUrl.replace(/\/+$/, "")}/api/internal/cache/revalidate`;
   const payload = {
@@ -52,6 +65,10 @@ export async function triggerStorefrontRevalidation(
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(5000),
       });
+
+      if (!response) {
+        throw new Error("Storefront cache revalidation failed: empty HTTP response");
+      }
 
       if (!response.ok) {
         const errorText = await response.text();

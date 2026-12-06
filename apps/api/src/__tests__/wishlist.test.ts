@@ -108,6 +108,18 @@ vi.mock("../modules/wishlist/models/wishlist.model", () => {
 
 // Mock Session model for Auth
 const mockSessionId = new mongoose.Types.ObjectId();
+vi.mock("../modules/auth/models/user.model", () => ({
+  User: {
+    findById: vi.fn(async (id: any) => ({
+      _id: id,
+      email: "wishlist-test@veyora.test",
+      role: "customer",
+      permissions: [],
+      isActive: true,
+    })),
+  },
+}));
+
 vi.mock("../modules/auth/models/session.model", () => ({
   Session: {
     findById: vi.fn(async (id: any) => {

@@ -21,6 +21,7 @@ function mockQuery<T>(execFn: () => Promise<T> | T) {
     sort: vi.fn(() => queryObj),
     skip: vi.fn(() => queryObj),
     limit: vi.fn(() => queryObj),
+    session: vi.fn(() => queryObj),
     then: (resolve: (val: T) => any, reject?: (err: any) => any) => {
       try {
         return Promise.resolve(execFn()).then(resolve, reject);
@@ -34,6 +35,32 @@ function mockQuery<T>(execFn: () => Promise<T> | T) {
 }
 
 // Mock Session model for Auth
+const mockOrderCustomerIds = new Set<string>();
+
+vi.mock("../modules/auth/models/user.model", () => ({
+  User: {
+    findById: vi.fn(async (id: any) => {
+      const idStr = id?.toString();
+      if (idStr && mockOrderCustomerIds.has(idStr)) {
+        return {
+          _id: id,
+          email: "customer@veyora.test",
+          role: "customer",
+          permissions: [],
+          isActive: true,
+        };
+      }
+      return {
+        _id: id,
+        email: "admin@veyora.internal",
+        role: "admin",
+        permissions: ["manage:orders"],
+        isActive: true,
+      };
+    }),
+  },
+}));
+
 vi.mock("../modules/auth/models/session.model", () => ({
   Session: {
     findById: vi.fn((id: any) => {
@@ -173,6 +200,23 @@ vi.mock("../modules/inventory/models/inventory.model", () => ({
         );
       })
     ),
+    findOneAndUpdate: vi.fn(async (filter: any, update: any) => {
+      const inv = mockInventory.find((item) => {
+        if (filter?._id && item._id.toString() !== filter._id.toString()) return false;
+        if (filter?.productId && item.productId.toString() !== filter.productId.toString()) {
+          return false;
+        }
+        if (filter?.reserved?.$gte !== undefined && item.reserved < filter.reserved.$gte) {
+          return false;
+        }
+        return true;
+      });
+      if (!inv) return null;
+      if (update?.$inc?.reserved !== undefined) {
+        inv.reserved += update.$inc.reserved;
+      }
+      return inv;
+    }),
   },
 }));
 
@@ -180,6 +224,10 @@ vi.mock("../modules/inventory/models/inventory.model", () => ({
 vi.mock("../modules/inventory/models/stock-movement.model", () => ({
   StockMovement: {
     create: vi.fn(async (data: any) => {
+      if (Array.isArray(data)) {
+        mockStockMovements.push(...data);
+        return data;
+      }
       mockStockMovements.push(data);
       return data;
     }),
@@ -216,7 +264,10 @@ describe("Phase J — Order Management & Lifecycle State Machine Integration Tes
   const customerId = new mongoose.Types.ObjectId().toString();
   const customerToken = jwt.sign(
     {
-      sub: customerId,
+      sub: (() => {
+        mockOrderCustomerIds.add(customerId);
+        return customerId;
+      })(),
       email: "priya.sharma@example.com",
       role: "customer",
       permissions: [],
@@ -448,7 +499,7 @@ describe("Phase J — Order Management & Lifecycle State Machine Integration Tes
       // Verify stock reservation was released back
       expect(testInventory.reserved).toBe(0);
       expect(mockStockMovements.length).toBe(1);
-      expect(mockStockMovements[0].type).toBe("release");
+      expect(mockStockMovements[0].type).toBe("reservation_release");
     });
 
     it("should forbid customer from cancelling an order once shipped", async () => {

@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import mongoose, { Types } from "mongoose";
 import { Address, IAddress } from "../models/address.model";
 import { Order, IOrder, IOrderItem } from "../models/order.model";
@@ -8,6 +8,8 @@ import { Product, IProduct } from "../../catalog/models/product.model";
 import { Inventory } from "../../inventory/models/inventory.model";
 import { StockMovement } from "../../inventory/models/stock-movement.model";
 import { couponService } from "../../coupon/services/coupon.service";
+import { CouponUsage } from "../../coupon/models/coupon-usage.model";
+import { pricingService } from "../../pricing/pricing.service";
 import { notificationService } from "../../notification/services/notification.service";
 import { emailService } from "../../email/email.service";
 import { eventPublisher } from "../../../infrastructure/events/event-publisher";
@@ -25,12 +27,8 @@ import {
   ApiOrderCode,
 } from "@veyora/types";
 import { CreateOrderCheckoutInput } from "@veyora/validators";
-import { BadRequestError, ConflictError, NotFoundError } from "@veyora/utils";
-
-const FREE_SHIPPING_THRESHOLD = 150;
-const STANDARD_SHIPPING_FEE = 15;
-const EXPRESS_SHIPPING_FEE = 25;
-const ESTIMATED_TAX_RATE = 0.08;
+import { AppError, BadRequestError, ConflictError, NotFoundError, logger } from "@veyora/utils";
+import { env } from "../../../config/env";
 
 /**
  * Strict Order Lifecycle State Machine
@@ -47,6 +45,63 @@ export const VALID_STATUS_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
 };
 
 export class CheckoutService {
+  private async runInCheckoutTransaction<T>(
+    operation: (session?: mongoose.ClientSession) => Promise<T>,
+    onTransactionMode?: (usedTransaction: boolean) => void
+  ): Promise<{ result: T; usedTransaction: boolean }> {
+    const requiresTransaction = env.NODE_ENV === "production" || env.NODE_ENV === "staging";
+
+    if (mongoose.connection.readyState === 1 && typeof mongoose.startSession === "function") {
+      let txSession: mongoose.ClientSession | null = null;
+      try {
+        txSession = await mongoose.startSession();
+        let result!: T;
+        await txSession.withTransaction(async () => {
+          onTransactionMode?.(true);
+          result = await operation(txSession!);
+        });
+        return { result, usedTransaction: true };
+      } catch (txErr) {
+        const msg = txErr instanceof Error ? txErr.message : String(txErr);
+        if (msg.includes("Transaction numbers are only allowed on a replica set")) {
+          if (requiresTransaction) {
+            throw new AppError({
+              message:
+                "MongoDB replica-set transactions are required for checkout financial writes.",
+              statusCode: 503,
+              code: "CHECKOUT_TRANSACTION_UNAVAILABLE",
+              cause: txErr,
+            });
+          }
+          logger.warn(
+            "CHECKOUT",
+            "MongoDB standalone topology detected in non-deployed environment; running checkout without multi-document transaction."
+          );
+          onTransactionMode?.(false);
+          const result = await operation(undefined);
+          return { result, usedTransaction: false };
+        }
+        throw txErr;
+      } finally {
+        if (txSession) {
+          await txSession.endSession();
+        }
+      }
+    }
+
+    if (requiresTransaction) {
+      throw new AppError({
+        message: "Database connection unavailable for transactional checkout.",
+        statusCode: 503,
+        code: "CHECKOUT_TRANSACTION_UNAVAILABLE",
+      });
+    }
+
+    onTransactionMode?.(false);
+    const result = await operation(undefined);
+    return { result, usedTransaction: false };
+  }
+
   public toAddressDto(doc: IAddress): AddressDto {
     return {
       id: doc._id.toString(),
@@ -121,6 +176,7 @@ export class CheckoutService {
       tax: doc.tax,
       total: doc.total,
       couponCode: doc.couponCode || undefined,
+      pricingSnapshot: doc.pricingSnapshot || undefined,
       status: doc.status,
       idempotencyKey: doc.idempotencyKey || undefined,
       customerNote: doc.customerNote || undefined,
@@ -239,19 +295,7 @@ export class CheckoutService {
       throw new NotFoundError("Address not found.", undefined, "CUSTOMER_ADDRESS_NOT_FOUND");
     }
 
-    if (userId && address.userId && address.userId.toString() !== userId) {
-      throw new BadRequestError(
-        "You are not authorized to edit this address.",
-        undefined,
-        "CUSTOMER_ADDRESS_UNAUTHORIZED"
-      );
-    } else if (!userId && guestId && address.guestId !== guestId) {
-      throw new BadRequestError(
-        "You are not authorized to edit this address.",
-        undefined,
-        "CUSTOMER_ADDRESS_UNAUTHORIZED"
-      );
-    }
+    this.assertAddressOwnership(address, userId, guestId, "edit");
 
     if (payload.isDefault) {
       const filter: Record<string, any> = {};
@@ -282,21 +326,28 @@ export class CheckoutService {
       throw new NotFoundError("Address not found.", undefined, "CUSTOMER_ADDRESS_NOT_FOUND");
     }
 
-    if (userId && address.userId && address.userId.toString() !== userId) {
+    this.assertAddressOwnership(address, userId, guestId, "delete");
+
+    await Address.deleteOne({ _id: address._id });
+  }
+
+  private assertAddressOwnership(
+    address: { userId?: Types.ObjectId | null; guestId?: string | null },
+    userId: string | undefined,
+    guestId: string | undefined,
+    action: "edit" | "delete"
+  ): void {
+    const isOwner = userId
+      ? Boolean(address.userId && address.userId.toString() === userId)
+      : Boolean(guestId && !address.userId && address.guestId === guestId);
+
+    if (!isOwner) {
       throw new BadRequestError(
-        "You are not authorized to delete this address.",
-        undefined,
-        "CUSTOMER_ADDRESS_UNAUTHORIZED"
-      );
-    } else if (!userId && guestId && address.guestId !== guestId) {
-      throw new BadRequestError(
-        "You are not authorized to delete this address.",
+        `You are not authorized to ${action} this address.`,
         undefined,
         "CUSTOMER_ADDRESS_UNAUTHORIZED"
       );
     }
-
-    await Address.deleteOne({ _id: address._id });
   }
 
   public async setDefaultAddress(
@@ -317,7 +368,7 @@ export class CheckoutService {
     shippingMethod: "standard" | "express" = "standard"
   ): Promise<CheckoutValidationDto> {
     const cart = await cartService.getCart(userId, guestId);
-    const warnings: string[] = [];
+    const warnings: string[] = [...(cart.warnings || [])];
 
     let isValid = cart.items.length > 0;
 
@@ -333,40 +384,81 @@ export class CheckoutService {
       }
     }
 
-    // Shipping options foundation
-    const discountedSubtotal = Math.max(0, cart.totals.subtotal - cart.totals.discount);
-    const standardCost = discountedSubtotal >= FREE_SHIPPING_THRESHOLD ? 0 : STANDARD_SHIPPING_FEE;
+    const pricingConfig = await pricingService.getPricingConfig();
+    const standardPricing = pricingService.calculate(
+      {
+        items: cart.items.map((i) => ({
+          productId: i.productId,
+          unitPrice: i.price,
+          quantity: i.quantity,
+        })),
+        shippingMethod: "standard",
+        coupon:
+          cart.totals.discount > 0
+            ? {
+                code: cart.couponCode || "APPLIED",
+                discountType: "fixed",
+                discountAmount: cart.totals.discount,
+              }
+            : null,
+      },
+      pricingConfig
+    );
+
+    const activePricing =
+      shippingMethod === "express" && pricingConfig.enableExpress
+        ? pricingService.calculate(
+            {
+              items: cart.items.map((i) => ({
+                productId: i.productId,
+                unitPrice: i.price,
+                quantity: i.quantity,
+              })),
+              shippingMethod: "express",
+              coupon:
+                cart.totals.discount > 0
+                  ? {
+                      code: cart.couponCode || "APPLIED",
+                      discountType: "fixed",
+                      discountAmount: cart.totals.discount,
+                    }
+                  : null,
+            },
+            pricingConfig
+          )
+        : standardPricing;
 
     const shippingOptions: ShippingMethodOption[] = [
       {
         id: "standard",
-        name: "Standard Insured Dispatch",
+        name: "Standard Delivery",
         description:
-          discountedSubtotal >= FREE_SHIPPING_THRESHOLD
-            ? "Complimentary express courier service"
-            : "Direct courier service with tracking",
-        price: standardCost,
-        estimatedDays: "3-5 business days",
-      },
-      {
-        id: "express",
-        name: "White Glove Priority Courier",
-        description: "Priority handling with climate-controlled guaranteed express delivery",
-        price: EXPRESS_SHIPPING_FEE,
-        estimatedDays: "1-2 business days",
+          standardPricing.shippingCost === 0
+            ? "Complimentary standard shipping"
+            : "Standard shipping",
+        price: standardPricing.shippingCost,
+        estimatedDays: "",
       },
     ];
 
-    // Recalculate totals according to chosen shipping method
-    const activeShippingCost = shippingMethod === "express" ? EXPRESS_SHIPPING_FEE : standardCost;
-    const tax = Math.round(discountedSubtotal * ESTIMATED_TAX_RATE * 100) / 100;
-    const total = Math.round((discountedSubtotal + activeShippingCost + tax) * 100) / 100;
+    if (pricingConfig.enableExpress) {
+      shippingOptions.push({
+        id: "express",
+        name: "Express Delivery",
+        description: "Priority express shipping",
+        price: pricingConfig.expressShippingFee,
+        estimatedDays: "",
+      });
+    }
 
     const adjustedTotals = {
       ...cart.totals,
-      shipping: activeShippingCost,
-      estimatedTax: tax,
-      total,
+      shipping: activePricing.shippingCost,
+      estimatedTax: activePricing.tax,
+      total: activePricing.total,
+      currency: activePricing.currency,
+      taxRate: activePricing.taxRate,
+      taxInclusive: activePricing.taxInclusive,
     };
 
     return {
@@ -387,16 +479,63 @@ export class CheckoutService {
     guestId: string | undefined,
     input: CreateOrderCheckoutInput
   ): Promise<OrderDto> {
-    // 1. Idempotency Check: prevent duplicate orders if client retries or double-submits
-    if (input.idempotencyKey) {
-      const existingOrder = await Order.findOne({ idempotencyKey: input.idempotencyKey.trim() });
+    const ownerKey =
+      userId && mongoose.Types.ObjectId.isValid(userId)
+        ? `user:${userId}`
+        : guestId
+          ? `guest:${guestId}`
+          : null;
+    const cleanIdempotencyKey = input.idempotencyKey ? input.idempotencyKey.trim() : null;
+
+    // 1. Load authoritative server cart and compute canonical request fingerprint
+    const cartDoc = await cartService.getOrCreateCart(userId, guestId);
+
+    // 2. Scoped Idempotency Check (preliminary fast-path)
+    if (cleanIdempotencyKey && ownerKey) {
+      const existingOrder = await Order.findOne({
+        ownerKey,
+        idempotencyKey: cleanIdempotencyKey,
+      });
       if (existingOrder) {
+        if (cartDoc.items && cartDoc.items.length > 0) {
+          const incomingFingerprint = this.buildCheckoutFingerprint(ownerKey, input, cartDoc);
+          if (
+            existingOrder.requestFingerprint &&
+            existingOrder.requestFingerprint !== incomingFingerprint
+          ) {
+            throw new ConflictError(
+              "Idempotency key has already been used with different checkout parameters.",
+              undefined,
+              "CHECKOUT_IDEMPOTENCY_CONFLICT"
+            );
+          }
+        }
+        if (
+          mongoose.connection.readyState === 1 &&
+          existingOrder.status === "pending" &&
+          existingOrder.couponCode
+        ) {
+          const existingUsage = await CouponUsage.findOne({
+            orderId: existingOrder._id,
+            couponCode: existingOrder.couponCode,
+            status: { $in: ["reserved", "applied"] },
+          });
+          if (!existingUsage) {
+            await couponService.reserveCouponUsage(existingOrder.couponCode, {
+              orderId: existingOrder._id.toString(),
+              orderNumber: existingOrder.orderNumber,
+              userId: existingOrder.userId?.toString(),
+              customerEmail: existingOrder.customerEmail,
+              discountAmount: existingOrder.discount,
+              orderTotal: existingOrder.subtotal,
+            });
+          }
+        }
         return this.toOrderDto(existingOrder);
       }
     }
 
-    // 2. Cart verification: cannot checkout an empty cart
-    const cartDoc = await cartService.getOrCreateCart(userId, guestId);
+    // 3. Cart verification: cannot checkout an empty cart
     if (!cartDoc.items || cartDoc.items.length === 0) {
       throw new BadRequestError(
         "Cannot place order with an empty shopping bag.",
@@ -414,7 +553,21 @@ export class CheckoutService {
     }
 
     const orderItems: IOrderItem[] = [];
-    let subtotal = 0;
+    const pricingLineItems: {
+      productId: string;
+      categoryId?: string;
+      unitPrice: number;
+      quantity: number;
+    }[] = [];
+    const pendingStockReservations: {
+      productId: Types.ObjectId;
+      variantId: Types.ObjectId | null;
+      title: string;
+      sku: string;
+      quantity: number;
+      trackQuantity: boolean;
+      hasInventoryDoc: boolean;
+    }[] = [];
 
     for (const item of cartDoc.items) {
       const product = productMap.get(item.productId.toString());
@@ -478,8 +631,13 @@ export class CheckoutService {
         }
       }
 
-      const itemSubtotal = livePrice * item.quantity;
-      subtotal += itemSubtotal;
+      const itemSubtotal = Math.round(livePrice * item.quantity * 100) / 100;
+      pricingLineItems.push({
+        productId: product._id.toString(),
+        categoryId: product.categoryId ? product.categoryId.toString() : undefined,
+        unitPrice: livePrice,
+        quantity: item.quantity,
+      });
 
       orderItems.push({
         id: randomUUID(),
@@ -495,55 +653,62 @@ export class CheckoutService {
         size: variant?.size || "",
       });
 
-      // 4. Reserve stock in Inventory and log StockMovement
+      // 4. Queue atomic stock reservation to execute inside the checkout transaction
       if (product.trackQuantity) {
-        if (inventoryDoc) {
-          const prevReserved = inventoryDoc.reserved;
-          inventoryDoc.reserved += item.quantity;
-          await inventoryDoc.save();
-
-          // Log movement
-          await StockMovement.create({
-            inventoryId: inventoryDoc._id,
-            productId: product._id,
-            variantId: inventoryDoc.variantId || null,
-            sku: inventoryDoc.sku,
-            type: "reservation",
-            quantity: item.quantity,
-            previousOnHand: inventoryDoc.onHand,
-            newOnHand: inventoryDoc.onHand,
-            previousReserved: prevReserved,
-            newReserved: inventoryDoc.reserved,
-            reason: `Customer Order Checkout (${input.customerEmail})`,
-            userId:
-              userId && mongoose.Types.ObjectId.isValid(userId) ? new Types.ObjectId(userId) : null,
-            userName: input.customerName,
-          });
-        } else {
-          // Adjust stock on Product model if separate inventory doc not present
-          product.stock = Math.max(0, product.stock - item.quantity);
-          if (variant) {
-            variant.stock = Math.max(0, variant.stock - item.quantity);
-          }
-          await product.save();
-        }
+        pendingStockReservations.push({
+          productId: product._id,
+          variantId: variant && (variant as any)._id ? (variant as any)._id : null,
+          title: product.title,
+          sku: variant ? variant.sku : product.sku,
+          quantity: item.quantity,
+          trackQuantity: true,
+          hasInventoryDoc: Boolean(inventoryDoc),
+        });
       }
     }
 
-    // 5. Calculate Discount, Shipping, Tax, Total
-    const discountPercent = cartDoc.discountPercent || 0;
-    const discount = Math.round(((subtotal * discountPercent) / 100) * 100) / 100;
-    const discountedSubtotal = Math.max(0, subtotal - discount);
+    // 5. Re-validate coupon against live items and calculate canonical pricing via PricingService
+    // Legacy discountPercent without a persisted couponCode is intentionally ignored.
+    const pricingConfig = await pricingService.getPricingConfig();
+    let couponInfo: {
+      code: string;
+      discountType: "percentage" | "fixed";
+      discountAmount: number;
+    } | null = null;
 
-    let shippingCost = 0;
-    if (input.shippingMethod === "express") {
-      shippingCost = EXPRESS_SHIPPING_FEE;
-    } else {
-      shippingCost = discountedSubtotal >= FREE_SHIPPING_THRESHOLD ? 0 : STANDARD_SHIPPING_FEE;
+    if (cartDoc.couponCode) {
+      const couponValidation = await couponService.validateAndCalculateDiscount(
+        cartDoc.couponCode,
+        undefined,
+        pricingLineItems.map((li) => ({
+          productId: li.productId,
+          categoryId: li.categoryId,
+          price: li.unitPrice,
+          quantity: li.quantity,
+        })),
+        { userId, email: input.customerEmail }
+      );
+      couponInfo = {
+        code: couponValidation.code,
+        discountType: couponValidation.discountType,
+        discountAmount: couponValidation.discountAmount,
+      };
     }
 
-    const tax = Math.round(discountedSubtotal * ESTIMATED_TAX_RATE * 100) / 100;
-    const total = Math.round((discountedSubtotal + shippingCost + tax) * 100) / 100;
+    const pricing = pricingService.calculate(
+      {
+        items: pricingLineItems,
+        shippingMethod: input.shippingMethod,
+        coupon: couponInfo,
+      },
+      pricingConfig
+    );
+
+    const subtotal = pricing.subtotal;
+    const discount = pricing.discount;
+    const shippingCost = pricing.shippingCost;
+    const tax = pricing.tax;
+    const total = pricing.total;
 
     // 6. Generate Human-Friendly Order Number
     const randomDigits = Math.floor(100000 + Math.random() * 900000);
@@ -596,10 +761,13 @@ export class CheckoutService {
       },
     ];
 
+    const requestFingerprint = this.buildCheckoutFingerprint(ownerKey, input, cartDoc);
+
     const order = new Order({
       orderNumber,
       userId: userId && mongoose.Types.ObjectId.isValid(userId) ? new Types.ObjectId(userId) : null,
       guestId: !userId && guestId ? guestId : null,
+      ownerKey,
       customerEmail: input.customerEmail.toLowerCase().trim(),
       customerName: input.customerName.trim(),
       items: orderItems,
@@ -612,36 +780,192 @@ export class CheckoutService {
       tax,
       total,
       couponCode: cartDoc.couponCode || null,
+      pricingSnapshot: pricing.snapshot,
       status: "pending",
       statusHistory: initialHistory,
       tracking: {},
-      idempotencyKey: input.idempotencyKey ? input.idempotencyKey.trim() : null,
+      idempotencyKey: cleanIdempotencyKey,
+      requestFingerprint,
       customerNote: input.customerNote || null,
     });
 
-    await order.save();
+    const persistCheckoutTransaction = async (session?: mongoose.ClientSession): Promise<void> => {
+      for (const stockItem of pendingStockReservations) {
+        if (!stockItem.trackQuantity) continue;
 
-    // 8. Record Coupon Usage if coupon applied
-    if (mongoose.connection.readyState === 1 && cartDoc.couponCode) {
-      try {
-        await couponService.recordCouponUsage(cartDoc.couponCode, {
-          orderId: order._id.toString(),
-          orderNumber: order.orderNumber,
-          userId,
-          customerEmail: input.customerEmail,
-          discountAmount: discount,
-          orderTotal: subtotal,
-        });
-      } catch (couponUsageErr) {
-        console.warn(
-          `[Checkout] Failed to record coupon usage for ${cartDoc.couponCode}:`,
-          couponUsageErr
+        if (stockItem.hasInventoryDoc) {
+          const updatedInv = await Inventory.findOneAndUpdate(
+            {
+              productId: stockItem.productId,
+              variantId: stockItem.variantId ?? null,
+              $expr: {
+                $gte: [{ $subtract: ["$onHand", "$reserved"] }, stockItem.quantity],
+              },
+            },
+            { $inc: { reserved: stockItem.quantity } },
+            { new: true, session }
+          );
+
+          if (!updatedInv) {
+            throw new ConflictError(
+              `Insufficient stock for "${stockItem.title}" (${stockItem.sku}).`,
+              undefined,
+              ApiCheckoutCode.CHECKOUT_INSUFFICIENT_STOCK
+            );
+          }
+
+          const newReserved = updatedInv.reserved;
+          const prevReserved = Math.max(0, newReserved - stockItem.quantity);
+          await StockMovement.create(
+            [
+              {
+                inventoryId: updatedInv._id,
+                productId: stockItem.productId,
+                variantId: updatedInv.variantId || null,
+                sku: updatedInv.sku,
+                type: "reservation",
+                quantity: stockItem.quantity,
+                previousOnHand: updatedInv.onHand,
+                newOnHand: updatedInv.onHand,
+                previousReserved: prevReserved,
+                newReserved,
+                reason: `Customer Order Checkout (${input.customerEmail})`,
+                userId:
+                  userId && mongoose.Types.ObjectId.isValid(userId)
+                    ? new Types.ObjectId(userId)
+                    : null,
+                userName: input.customerName,
+              },
+            ],
+            { session }
+          );
+        } else {
+          const updatedProduct = stockItem.variantId
+            ? await Product.findOneAndUpdate(
+                {
+                  _id: stockItem.productId,
+                  variants: {
+                    $elemMatch: {
+                      _id: stockItem.variantId,
+                      stock: { $gte: stockItem.quantity },
+                    },
+                  },
+                },
+                {
+                  $inc: {
+                    stock: -stockItem.quantity,
+                    "variants.$.stock": -stockItem.quantity,
+                  },
+                },
+                { new: true, session }
+              )
+            : await Product.findOneAndUpdate(
+                {
+                  _id: stockItem.productId,
+                  stock: { $gte: stockItem.quantity },
+                },
+                { $inc: { stock: -stockItem.quantity } },
+                { new: true, session }
+              );
+
+          if (!updatedProduct) {
+            throw new ConflictError(
+              `Insufficient stock for "${stockItem.title}" (${stockItem.sku}).`,
+              undefined,
+              ApiCheckoutCode.CHECKOUT_INSUFFICIENT_STOCK
+            );
+          }
+        }
+      }
+
+      await order.save({ session });
+      if (mongoose.connection.readyState === 1 && cartDoc.couponCode) {
+        await couponService.reserveCouponUsage(
+          cartDoc.couponCode,
+          {
+            orderId: order._id.toString(),
+            orderNumber: order.orderNumber,
+            userId,
+            customerEmail: input.customerEmail,
+            discountAmount: discount,
+            orderTotal: subtotal,
+          },
+          session
         );
       }
+    };
+
+    let committedWithTransaction = false;
+    try {
+      const txResult = await this.runInCheckoutTransaction(persistCheckoutTransaction, (usedTx) => {
+        committedWithTransaction = usedTx;
+      });
+      committedWithTransaction = txResult.usedTransaction;
+    } catch (saveErr: any) {
+      // Only run compensating cleanup if we executed outside a MongoDB transaction
+      // (a failed transaction already rolled back inventory, movements, order, and coupon).
+      if (!committedWithTransaction) {
+        const msg = saveErr instanceof Error ? saveErr.message : String(saveErr);
+        const isTxUnavailable =
+          saveErr?.code === "CHECKOUT_TRANSACTION_UNAVAILABLE" ||
+          msg.includes("Transaction numbers are only allowed on a replica set");
+        if (!isTxUnavailable) {
+          await this.releaseOrderStock(
+            order,
+            "Order/coupon reservation failure rollback",
+            userId || guestId || "system"
+          ).catch(() => undefined);
+          await Order.deleteOne({ _id: order._id }).catch(() => undefined);
+        }
+      }
+
+      // Handle concurrent duplicate-key race on { ownerKey, idempotencyKey }
+      if (saveErr?.code === 11000 && cleanIdempotencyKey && ownerKey) {
+        const racedOrder = await Order.findOne({
+          ownerKey,
+          idempotencyKey: cleanIdempotencyKey,
+        });
+        if (racedOrder) {
+          if (
+            racedOrder.requestFingerprint &&
+            racedOrder.requestFingerprint !== requestFingerprint
+          ) {
+            throw new ConflictError(
+              "Idempotency key has already been used with different checkout parameters.",
+              undefined,
+              "CHECKOUT_IDEMPOTENCY_CONFLICT"
+            );
+          }
+          if (
+            mongoose.connection.readyState === 1 &&
+            racedOrder.status === "pending" &&
+            racedOrder.couponCode
+          ) {
+            const existingUsage = await CouponUsage.findOne({
+              orderId: racedOrder._id,
+              couponCode: racedOrder.couponCode,
+              status: { $in: ["reserved", "applied"] },
+            });
+            if (!existingUsage) {
+              await couponService.reserveCouponUsage(racedOrder.couponCode, {
+                orderId: racedOrder._id.toString(),
+                orderNumber: racedOrder.orderNumber,
+                userId: racedOrder.userId?.toString(),
+                customerEmail: racedOrder.customerEmail,
+                discountAmount: racedOrder.discount,
+                orderTotal: racedOrder.subtotal,
+              });
+            }
+          }
+          return this.toOrderDto(racedOrder);
+        }
+      }
+
+      throw saveErr;
     }
 
-    // 9. Clear Active Shopping Cart
-    await cartService.clearCart(userId, guestId);
+    // 9. Cart is intentionally preserved while order is pending payment;
+    //    it is cleared only after authoritative payment confirmation.
 
     // 10. Real-time Notification & Background Jobs
     try {
@@ -830,59 +1154,67 @@ export class CheckoutService {
       );
     }
 
-    // Cancellation releases reserved inventory
-    if (newStatus === "cancelled") {
-      await this.releaseOrderStock(order, options?.reason || "Admin cancelled order", adminUser.id);
-      order.cancelReason = options?.reason || "Cancelled by administrator";
-      order.cancelledAt = new Date();
-    }
-
-    // Shipped sets tracking telemetry
-    if (newStatus === "shipped") {
-      if (!order.tracking) {
-        order.tracking = {};
+    await this.runInCheckoutTransaction(async (session) => {
+      // Cancellation releases reserved inventory
+      if (newStatus === "cancelled") {
+        await this.releaseOrderStock(
+          order,
+          options?.reason || "Admin cancelled order",
+          adminUser.id,
+          session
+        );
+        order.cancelReason = options?.reason || "Cancelled by administrator";
+        order.cancelledAt = new Date();
       }
-      if (options?.carrier) order.tracking.carrier = options.carrier;
-      if (options?.trackingNumber) order.tracking.trackingNumber = options.trackingNumber;
-      if (options?.trackingUrl) order.tracking.trackingUrl = options.trackingUrl;
-      if (options?.estimatedDeliveryDate)
-        order.tracking.estimatedDeliveryDate = options.estimatedDeliveryDate;
-      order.tracking.shippedAt = new Date();
-    }
 
-    // Delivered
-    if (newStatus === "delivered") {
-      if (!order.tracking) order.tracking = {};
-      order.tracking.deliveredAt = new Date();
-    }
+      // Shipped sets tracking telemetry
+      if (newStatus === "shipped") {
+        if (!order.tracking) {
+          order.tracking = {};
+        }
+        if (options?.carrier) order.tracking.carrier = options.carrier;
+        if (options?.trackingNumber) order.tracking.trackingNumber = options.trackingNumber;
+        if (options?.trackingUrl) order.tracking.trackingUrl = options.trackingUrl;
+        if (options?.estimatedDeliveryDate)
+          order.tracking.estimatedDeliveryDate = options.estimatedDeliveryDate;
+        order.tracking.shippedAt = new Date();
+      }
 
-    order.status = newStatus;
-    order.statusHistory.push({
-      fromStatus: currentStatus,
-      toStatus: newStatus,
-      changedBy: adminUser.email || adminUser.id,
-      role: adminUser.role || "admin",
-      reason: options?.reason || `Status updated to ${newStatus}`,
-      timestamp: new Date(),
+      // Delivered
+      if (newStatus === "delivered") {
+        if (!order.tracking) order.tracking = {};
+        order.tracking.deliveredAt = new Date();
+      }
+
+      order.status = newStatus;
+      order.statusHistory.push({
+        fromStatus: currentStatus,
+        toStatus: newStatus,
+        changedBy: adminUser.email || adminUser.id,
+        role: adminUser.role || "admin",
+        reason: options?.reason || `Status updated to ${newStatus}`,
+        timestamp: new Date(),
+      });
+
+      await order.save({ session });
+
+      // Release/revert coupon reservation or redemption consistently on cancellation or refund
+      if (
+        mongoose.connection.readyState === 1 &&
+        (newStatus === "refunded" || newStatus === "cancelled") &&
+        order.couponCode
+      ) {
+        await couponService.releaseCouponReservation(
+          order.couponCode,
+          {
+            orderId: order._id.toString(),
+            customerEmail: order.customerEmail,
+            reason: "cancelled",
+          },
+          session
+        );
+      }
     });
-
-    await order.save();
-
-    // Revert coupon redemption if refunded or cancelled
-    if (
-      mongoose.connection.readyState === 1 &&
-      (newStatus === "refunded" || newStatus === "cancelled") &&
-      order.couponCode
-    ) {
-      try {
-        await couponService.revertCouponUsage(order.couponCode, {
-          orderId: order._id.toString(),
-          customerEmail: order.customerEmail,
-        });
-      } catch (err) {
-        console.warn(`[Checkout] Failed to revert coupon usage for ${order.couponCode}:`, err);
-      }
-    }
 
     return this.toOrderDto(order);
   }
@@ -947,21 +1279,41 @@ export class CheckoutService {
     }
 
     const previousStatus = order.status;
-    await this.releaseOrderStock(order, reason || "Order cancelled", userId || guestId || "user");
+    await this.runInCheckoutTransaction(async (session) => {
+      await this.releaseOrderStock(
+        order,
+        reason || "Order cancelled",
+        userId || guestId || "user",
+        session
+      );
 
-    order.status = "cancelled";
-    order.cancelReason = reason || (isAdmin ? "Cancelled by administrator" : "Cancelled by patron");
-    order.cancelledAt = new Date();
-    order.statusHistory.push({
-      fromStatus: previousStatus,
-      toStatus: "cancelled",
-      changedBy: userId || guestId || (isAdmin ? "administrator" : "patron"),
-      role: isAdmin ? "admin" : "customer",
-      reason: reason || "Order cancelled",
-      timestamp: new Date(),
+      if (mongoose.connection.readyState === 1 && order.couponCode) {
+        await couponService.releaseCouponReservation(
+          order.couponCode,
+          {
+            orderId: order._id.toString(),
+            customerEmail: order.customerEmail,
+            reason: "cancelled",
+          },
+          session
+        );
+      }
+
+      order.status = "cancelled";
+      order.cancelReason =
+        reason || (isAdmin ? "Cancelled by administrator" : "Cancelled by patron");
+      order.cancelledAt = new Date();
+      order.statusHistory.push({
+        fromStatus: previousStatus,
+        toStatus: "cancelled",
+        changedBy: userId || guestId || (isAdmin ? "administrator" : "patron"),
+        role: isAdmin ? "admin" : "customer",
+        reason: reason || "Order cancelled",
+        timestamp: new Date(),
+      });
+
+      await order.save({ session });
     });
-
-    await order.save();
 
     // Notify customer and publish real-time cancellation
     try {
@@ -997,25 +1349,70 @@ export class CheckoutService {
       // Non-critical background event
     }
 
-    // Revert coupon redemption if applicable
-    if (mongoose.connection.readyState === 1 && order.couponCode) {
-      try {
-        await couponService.revertCouponUsage(order.couponCode, {
-          orderId: order._id.toString(),
-          customerEmail: order.customerEmail,
-        });
-      } catch (err) {
-        console.warn(`[Checkout] Failed to revert coupon usage for ${order.couponCode}:`, err);
-      }
-    }
-
     return this.toOrderDto(order);
+  }
+
+  private buildCheckoutFingerprint(
+    ownerKey: string | null,
+    input: CreateOrderCheckoutInput,
+    cartDoc?: {
+      items?: { productId: any; variantId?: any; quantity: number }[];
+      couponCode?: string | null;
+    }
+  ): string {
+    const normalizedItems = (cartDoc?.items || [])
+      .map((i) => ({
+        productId: i.productId.toString(),
+        variantId: i.variantId ? i.variantId.toString() : null,
+        quantity: i.quantity,
+      }))
+      .sort((a, b) =>
+        `${a.productId}:${a.variantId || ""}`.localeCompare(`${b.productId}:${b.variantId || ""}`)
+      );
+
+    const normalized = {
+      ownerKey: ownerKey || null,
+      customerEmail: input.customerEmail.toLowerCase().trim(),
+      customerName: input.customerName.trim(),
+      shippingMethod: input.shippingMethod,
+      couponCode: cartDoc?.couponCode ? cartDoc.couponCode.trim().toUpperCase() : null,
+      customerNote: input.customerNote ? input.customerNote.trim() : null,
+      items: normalizedItems,
+      shippingAddress: {
+        firstName: (input.shippingAddress.firstName || "").trim(),
+        lastName: (input.shippingAddress.lastName || "").trim(),
+        street: input.shippingAddress.street.trim(),
+        apartment: (input.shippingAddress.apartment || "").trim(),
+        city: input.shippingAddress.city.trim(),
+        state: input.shippingAddress.state.trim(),
+        postalCode: input.shippingAddress.postalCode.trim(),
+        country: input.shippingAddress.country.trim(),
+        phone: (input.shippingAddress.phone || "").trim(),
+      },
+      billingAddress:
+        input.sameAsShipping || !input.billingAddress
+          ? { sameAsShipping: true }
+          : {
+              sameAsShipping: false,
+              firstName: (input.billingAddress.firstName || "").trim(),
+              lastName: (input.billingAddress.lastName || "").trim(),
+              street: input.billingAddress.street.trim(),
+              apartment: (input.billingAddress.apartment || "").trim(),
+              city: input.billingAddress.city.trim(),
+              state: input.billingAddress.state.trim(),
+              postalCode: input.billingAddress.postalCode.trim(),
+              country: input.billingAddress.country.trim(),
+              phone: (input.billingAddress.phone || "").trim(),
+            },
+    };
+    return createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
   }
 
   private async releaseOrderStock(
     order: IOrder,
     reason: string,
-    performerId: string
+    performerId: string,
+    session?: mongoose.ClientSession
   ): Promise<void> {
     for (const item of order.items) {
       const invQuery: Record<string, any> = { productId: item.productId };
@@ -1025,41 +1422,51 @@ export class CheckoutService {
         invQuery.variantId = null;
       }
 
-      const inventoryDoc = await Inventory.findOne(invQuery);
+      const inventoryDoc = await Inventory.findOne(invQuery).session(session || null);
       if (inventoryDoc) {
-        const prevReserved = inventoryDoc.reserved;
-        inventoryDoc.reserved = Math.max(0, inventoryDoc.reserved - item.quantity);
-        await inventoryDoc.save();
-
-        await StockMovement.create({
-          inventoryId: inventoryDoc._id,
-          productId: item.productId,
-          variantId: inventoryDoc.variantId || null,
-          sku: item.sku,
-          type: "release",
-          quantity: item.quantity,
-          previousOnHand: inventoryDoc.onHand,
-          newOnHand: inventoryDoc.onHand,
-          previousReserved: prevReserved,
-          newReserved: inventoryDoc.reserved,
-          reason: `Order Cancellation (${order.orderNumber}): ${reason}`,
-          userId: mongoose.Types.ObjectId.isValid(performerId)
-            ? new Types.ObjectId(performerId)
-            : null,
-          userName: order.customerName,
-        });
+        const updatedInv = await Inventory.findOneAndUpdate(
+          { _id: inventoryDoc._id, reserved: { $gte: item.quantity } },
+          { $inc: { reserved: -item.quantity } },
+          { new: true, session }
+        );
+        if (updatedInv) {
+          await StockMovement.create(
+            [
+              {
+                inventoryId: updatedInv._id,
+                productId: item.productId,
+                variantId: updatedInv.variantId || null,
+                sku: item.sku,
+                type: "reservation_release",
+                quantity: item.quantity,
+                previousOnHand: updatedInv.onHand,
+                newOnHand: updatedInv.onHand,
+                previousReserved: updatedInv.reserved + item.quantity,
+                newReserved: updatedInv.reserved,
+                reason: `Order Cancellation (${order.orderNumber}): ${reason}`,
+                userId: mongoose.Types.ObjectId.isValid(performerId)
+                  ? new Types.ObjectId(performerId)
+                  : null,
+                userName: order.customerName,
+              },
+            ],
+            { session }
+          );
+        }
       } else {
         // Fallback: restore product or variant stock if separate inventory record not present
-        const product = await Product.findById(item.productId);
-        if (product) {
-          product.stock += item.quantity;
-          if (item.variantId && product.variants) {
-            const v = product.variants.find(
-              (vObj: any) => vObj._id?.toString() === item.variantId?.toString()
-            );
-            if (v) v.stock += item.quantity;
-          }
-          await product.save();
+        if (item.variantId) {
+          await Product.findOneAndUpdate(
+            { _id: item.productId, "variants._id": item.variantId },
+            { $inc: { stock: item.quantity, "variants.$.stock": item.quantity } },
+            { session }
+          );
+        } else {
+          await Product.findOneAndUpdate(
+            { _id: item.productId },
+            { $inc: { stock: item.quantity } },
+            { session }
+          );
         }
       }
     }

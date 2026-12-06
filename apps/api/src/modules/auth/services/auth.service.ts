@@ -1,6 +1,12 @@
 import crypto from "crypto";
+import mongoose from "mongoose";
 import { User, IUser } from "../models/user.model";
-import { Session } from "../models/session.model";
+import { Session, ISession } from "../models/session.model";
+import {
+  IRefreshCoordinator,
+  CachedRotationResult,
+  defaultRefreshCoordinator,
+} from "./refresh-coordinator.service";
 import { passwordService } from "./password.service";
 import { tokenService } from "./token.service";
 import { otpService } from "./otp.service";
@@ -24,6 +30,10 @@ export interface RequestMetadata {
 }
 
 export class AuthService {
+  constructor(
+    private readonly refreshCoordinator: IRefreshCoordinator = defaultRefreshCoordinator
+  ) {}
+
   private toAuthUser(user: IUser): AuthUser {
     return {
       id: user._id.toString(),
@@ -314,8 +324,209 @@ export class AuthService {
     };
   }
 
+  private static readonly CONCURRENT_ROTATION_WINDOW_MS = 5000;
+  private static readonly REFRESH_LOCK_TTL_MS = 5000;
+  private static readonly REFRESH_POLL_INTERVAL_MS = 40;
+  private static readonly REFRESH_POLL_TIMEOUT_MS = 3000;
+
+  private async withAuthDbGuard<T>(operation: () => Promise<T>): Promise<T> {
+    try {
+      return await operation();
+    } catch (err) {
+      if (err instanceof AppError) {
+        throw err;
+      }
+      throw new AppError({
+        message: "Authentication persistence service is unavailable.",
+        statusCode: 503,
+        code: "AUTH_INFRASTRUCTURE_UNAVAILABLE",
+        cause: err,
+      });
+    }
+  }
+
+  private async verifyCachedRotationActive(
+    cached: CachedRotationResult
+  ): Promise<CachedRotationResult | null> {
+    const targetSession = await this.withAuthDbGuard(() => Session.findById(cached.newSessionId));
+    if (
+      !targetSession ||
+      targetSession.isRevoked ||
+      targetSession.expiresAt.getTime() < Date.now()
+    ) {
+      return null;
+    }
+
+    const activeUser = await this.withAuthDbGuard(() => User.findById(targetSession.userId));
+    if (!activeUser || !activeUser.isActive) {
+      return null;
+    }
+
+    return cached;
+  }
+
+  private async persistAtomicSessionReplacement(
+    session: ISession,
+    user: IUser,
+    hashedToken: string,
+    meta?: RequestMetadata
+  ): Promise<CachedRotationResult> {
+    const now = new Date();
+    const expiresAt = new Date(Date.now() + env.JWT_REFRESH_EXPIRES_IN_DAYS * 24 * 60 * 60 * 1000);
+
+    const runWithCompensatingRollback = async (): Promise<CachedRotationResult> => {
+      const newSession = await Session.create({
+        userId: user._id,
+        refreshTokenHash: "pending",
+        familyId: session.familyId,
+        userAgent: meta?.userAgent || session.userAgent,
+        ipAddress: meta?.ipAddress || session.ipAddress,
+        isRevoked: false,
+        expiresAt,
+      });
+
+      const tokens = tokenService.generateTokens(user, newSession._id.toString(), session.familyId);
+      try {
+        newSession.refreshTokenHash = tokenService.hashToken(tokens.refreshToken);
+        await newSession.save();
+      } catch (err) {
+        logger.warn(
+          { sessionId: newSession._id.toString(), familyId: session.familyId },
+          "Compensating cleanup: removing uncommitted replacement session after write failure."
+        );
+        await Session.deleteOne({ _id: newSession._id }).catch(() => undefined);
+        throw err;
+      }
+
+      const claimed = await Session.findOneAndUpdate(
+        {
+          _id: session._id,
+          refreshTokenHash: hashedToken,
+          isRevoked: false,
+          expiresAt: { $gt: now },
+        },
+        {
+          $set: {
+            isRevoked: true,
+            replacedBySessionId: newSession._id,
+            rotatedAt: now,
+          },
+        },
+        { new: true }
+      );
+
+      if (!claimed) {
+        logger.warn(
+          {
+            oldSessionId: session._id.toString(),
+            newSessionId: newSession._id.toString(),
+            familyId: session.familyId,
+          },
+          "Compensating cleanup: removing replacement session after CAS conflict."
+        );
+        await Session.deleteOne({ _id: newSession._id }).catch(() => undefined);
+        throw new ConflictError(
+          "Session state changed concurrently during rotation.",
+          undefined,
+          "SESSION_ROTATION_CONFLICT"
+        );
+      }
+
+      return {
+        user: this.toAuthUser(user),
+        tokens,
+        newSessionId: newSession._id.toString(),
+      };
+    };
+
+    if (mongoose.connection.readyState === 1 && typeof mongoose.startSession === "function") {
+      const mongoSession = await mongoose.startSession();
+      try {
+        let txResult: CachedRotationResult | null = null;
+        await mongoSession.withTransaction(async () => {
+          const claimed = await Session.findOneAndUpdate(
+            {
+              _id: session._id,
+              refreshTokenHash: hashedToken,
+              isRevoked: false,
+              expiresAt: { $gt: now },
+            },
+            { $set: { isRevoked: true, rotatedAt: now } },
+            { new: true, session: mongoSession }
+          );
+
+          if (!claimed) {
+            throw new ConflictError(
+              "Session state changed concurrently during rotation.",
+              undefined,
+              "SESSION_ROTATION_CONFLICT"
+            );
+          }
+
+          const [newSession] = await Session.create(
+            [
+              {
+                userId: user._id,
+                refreshTokenHash: "pending",
+                familyId: session.familyId,
+                userAgent: meta?.userAgent || session.userAgent,
+                ipAddress: meta?.ipAddress || session.ipAddress,
+                isRevoked: false,
+                expiresAt,
+              },
+            ],
+            { session: mongoSession }
+          );
+
+          if (!newSession) {
+            throw new Error("Failed to create replacement session in transaction.");
+          }
+
+          const tokens = tokenService.generateTokens(
+            user,
+            newSession._id.toString(),
+            session.familyId
+          );
+          newSession.refreshTokenHash = tokenService.hashToken(tokens.refreshToken);
+          await newSession.save({ session: mongoSession });
+
+          await Session.updateOne(
+            { _id: session._id },
+            { $set: { replacedBySessionId: newSession._id } },
+            { session: mongoSession }
+          );
+
+          txResult = {
+            user: this.toAuthUser(user),
+            tokens,
+            newSessionId: newSession._id.toString(),
+          };
+        });
+
+        if (!txResult) {
+          throw new Error("Transaction completed without rotation result.");
+        }
+        return txResult;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("Transaction numbers are only allowed on a replica set")) {
+          logger.warn(
+            { sessionId: session._id.toString(), familyId: session.familyId },
+            "MongoDB standalone topology detected; using compensating rollback for session rotation."
+          );
+          return runWithCompensatingRollback();
+        }
+        throw err;
+      } finally {
+        await mongoSession.endSession();
+      }
+    }
+
+    return runWithCompensatingRollback();
+  }
+
   /**
-   * Refresh access token with Refresh Token Rotation and Family Reuse Detection
+   * Refresh access token with Distributed Redis Coordination, Transactional Session Replacement, and Replay Detection
    */
   async refreshTokens(
     rawRefreshToken: string,
@@ -337,63 +548,62 @@ export class AuthService {
     }
 
     const hashedToken = tokenService.hashToken(rawRefreshToken);
-    const session = await Session.findOne({ refreshTokenHash: hashedToken });
 
-    if (!session) {
-      // Token reuse detection! A token with valid signature but unknown hash was submitted.
-      // If any sessions exist in this token family, revoke all of them immediately.
-      logger.warn(
-        { familyId: payload.familyId, sub: payload.sub },
-        "Security Alert: Refresh token reuse detected. Revoking entire token family."
-      );
-      await Session.updateMany({ familyId: payload.familyId }, { isRevoked: true });
-      throw new UnauthorizedError(
-        "Security alert: Refresh token reuse detected. All sessions have been revoked. Please log in again.",
-        undefined,
-        "SESSION_REVOKED"
-      );
+    // 1. Check short-lived encrypted idempotent result for concurrent multi-tab / multi-instance retries
+    const fastCached = await this.refreshCoordinator.getIdempotentResult(hashedToken);
+    if (fastCached) {
+      const verified = await this.verifyCachedRotationActive(fastCached);
+      if (verified) {
+        return { user: verified.user, tokens: verified.tokens };
+      }
+      await this.refreshCoordinator.deleteIdempotentResult(hashedToken);
     }
 
-    if (session.isRevoked) {
-      // Check for concurrent refresh race condition within a 15-second grace window
-      const gracePeriodMs = 15000;
-      const isWithinGrace =
-        session.updatedAt && Date.now() - session.updatedAt.getTime() < gracePeriodMs;
+    // 2. Acquire distributed lock across API instances
+    const ownerId = crypto.randomUUID();
+    const lockAcquired = await this.refreshCoordinator.acquireLock(
+      hashedToken,
+      ownerId,
+      AuthService.REFRESH_LOCK_TTL_MS
+    );
 
-      if (isWithinGrace) {
-        const activeSession = await Session.findOne({
-          familyId: session.familyId,
-          isRevoked: false,
-          expiresAt: { $gt: new Date() },
-        });
-
-        if (activeSession) {
-          const user = await User.findById(activeSession.userId);
-          if (user && user.isActive) {
-            logger.info(
-              { sessionId: session._id.toString(), familyId: session.familyId },
-              "Concurrent refresh handled within rotation grace period."
-            );
-            const tokens = tokenService.generateTokens(
-              user,
-              activeSession._id.toString(),
-              activeSession.familyId
-            );
-            activeSession.refreshTokenHash = tokenService.hashToken(tokens.refreshToken);
-            await activeSession.save();
-            return {
-              user: this.toAuthUser(user),
-              tokens,
-            };
+    if (!lockAcquired) {
+      const deadline = Date.now() + AuthService.REFRESH_POLL_TIMEOUT_MS;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, AuthService.REFRESH_POLL_INTERVAL_MS));
+        const polled = await this.refreshCoordinator.getIdempotentResult(hashedToken);
+        if (polled) {
+          const verified = await this.verifyCachedRotationActive(polled);
+          if (verified) {
+            return { user: verified.user, tokens: verified.tokens };
           }
+          await this.refreshCoordinator.deleteIdempotentResult(hashedToken);
+          break;
         }
       }
 
-      logger.warn(
-        { sessionId: session._id.toString(), familyId: session.familyId },
-        "Attempt to use an already revoked session token. Revoking entire token family."
+      const postWaitSession = await this.withAuthDbGuard(() =>
+        Session.findOne({ refreshTokenHash: hashedToken })
       );
-      await Session.updateMany({ familyId: session.familyId }, { isRevoked: true });
+      if (!postWaitSession) {
+        await this.withAuthDbGuard(() =>
+          Session.updateMany({ familyId: payload.familyId }, { isRevoked: true })
+        );
+        throw new UnauthorizedError(
+          "Security alert: Refresh token reuse detected. All sessions have been revoked. Please log in again.",
+          undefined,
+          "SESSION_REVOKED"
+        );
+      }
+      if (!postWaitSession.isRevoked) {
+        throw new AppError({
+          message: "Concurrent session refresh is temporarily busy. Please retry.",
+          statusCode: 503,
+          code: "REFRESH_IN_PROGRESS",
+        });
+      }
+
+      await Session.updateMany({ familyId: postWaitSession.familyId }, { isRevoked: true });
       throw new UnauthorizedError(
         "Session has been revoked. Please log in again.",
         undefined,
@@ -401,55 +611,105 @@ export class AuthService {
       );
     }
 
-    if (session.expiresAt.getTime() < Date.now()) {
-      session.isRevoked = true;
-      await session.save();
-      throw new UnauthorizedError(
-        "Session expired. Please log in again.",
-        undefined,
-        "SESSION_EXPIRED"
+    try {
+      const cachedAfterLock = await this.refreshCoordinator.getIdempotentResult(hashedToken);
+      if (cachedAfterLock) {
+        const verified = await this.verifyCachedRotationActive(cachedAfterLock);
+        if (verified) {
+          return { user: verified.user, tokens: verified.tokens };
+        }
+        await this.refreshCoordinator.deleteIdempotentResult(hashedToken);
+      }
+
+      const session = await this.withAuthDbGuard(() =>
+        Session.findOne({ refreshTokenHash: hashedToken })
       );
-    }
 
-    const user = await User.findById(session.userId);
-    if (!user || !user.isActive) {
-      session.isRevoked = true;
-      await session.save();
-      throw new UnauthorizedError(
-        "User account is inactive or not found.",
-        undefined,
-        "ACCOUNT_INACTIVE"
+      if (!session) {
+        logger.warn(
+          { familyId: payload.familyId, sub: payload.sub },
+          "Security Alert: Refresh token reuse detected. Revoking entire token family."
+        );
+        await this.withAuthDbGuard(() =>
+          Session.updateMany({ familyId: payload.familyId }, { isRevoked: true })
+        );
+        throw new UnauthorizedError(
+          "Security alert: Refresh token reuse detected. All sessions have been revoked. Please log in again.",
+          undefined,
+          "SESSION_REVOKED"
+        );
+      }
+
+      if (session.isRevoked) {
+        logger.warn(
+          { sessionId: session._id.toString(), familyId: session.familyId },
+          "Attempt to use an already revoked session token. Revoking entire token family."
+        );
+        await this.withAuthDbGuard(() =>
+          Session.updateMany({ familyId: session.familyId }, { isRevoked: true })
+        );
+        throw new UnauthorizedError(
+          "Session has been revoked. Please log in again.",
+          undefined,
+          "SESSION_REVOKED"
+        );
+      }
+
+      if (session.expiresAt.getTime() < Date.now()) {
+        session.isRevoked = true;
+        await this.withAuthDbGuard(() => session.save());
+        throw new UnauthorizedError(
+          "Session expired. Please log in again.",
+          undefined,
+          "SESSION_EXPIRED"
+        );
+      }
+
+      const user = await this.withAuthDbGuard(() => User.findById(session.userId));
+      if (!user || !user.isActive) {
+        await this.withAuthDbGuard(() =>
+          Session.updateMany({ userId: session.userId }, { isRevoked: true })
+        );
+        throw new UnauthorizedError(
+          "User account is inactive or not found.",
+          undefined,
+          "ACCOUNT_INACTIVE"
+        );
+      }
+
+      const rotationResult = await this.withAuthDbGuard(() =>
+        this.persistAtomicSessionReplacement(session, user, hashedToken, meta)
       );
+
+      try {
+        await this.refreshCoordinator.setIdempotentResult(
+          hashedToken,
+          rotationResult,
+          AuthService.CONCURRENT_ROTATION_WINDOW_MS
+        );
+      } catch (cacheErr) {
+        logger.warn(
+          {
+            userId: user._id.toString(),
+            familyId: session.familyId,
+            error: cacheErr instanceof Error ? cacheErr.message : String(cacheErr),
+          },
+          "Session rotated in MongoDB, but failed to store short-lived idempotent result in Redis."
+        );
+      }
+
+      logger.debug(
+        { userId: user._id.toString(), familyId: session.familyId },
+        "Tokens rotated successfully."
+      );
+
+      return {
+        user: rotationResult.user,
+        tokens: rotationResult.tokens,
+      };
+    } finally {
+      await this.refreshCoordinator.releaseLock(hashedToken, ownerId);
     }
-
-    // ROTATION: Revoke the used session and issue a new one in the same family
-    session.isRevoked = true;
-    await session.save();
-
-    const expiresAt = new Date(Date.now() + env.JWT_REFRESH_EXPIRES_IN_DAYS * 24 * 60 * 60 * 1000);
-    const newSession = await Session.create({
-      userId: user._id,
-      refreshTokenHash: "pending",
-      familyId: session.familyId,
-      userAgent: meta?.userAgent || session.userAgent,
-      ipAddress: meta?.ipAddress || session.ipAddress,
-      isRevoked: false,
-      expiresAt,
-    });
-
-    const tokens = tokenService.generateTokens(user, newSession._id.toString(), session.familyId);
-    newSession.refreshTokenHash = tokenService.hashToken(tokens.refreshToken);
-    await newSession.save();
-
-    logger.debug(
-      { userId: user._id.toString(), familyId: session.familyId },
-      "Tokens rotated successfully."
-    );
-
-    return {
-      user: this.toAuthUser(user),
-      tokens,
-    };
   }
 
   /**

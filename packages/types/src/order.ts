@@ -46,6 +46,21 @@ export interface OrderItemDto {
   size?: string;
 }
 
+export interface PricingSnapshotDto {
+  currency: string;
+  itemsSubtotal: number;
+  couponDiscount: number;
+  couponCode?: string;
+  couponDiscountType?: "percentage" | "fixed";
+  shippingCost: number;
+  freeShippingThreshold: number;
+  taxRate: number;
+  taxInclusive: boolean;
+  taxAmount: number;
+  totalPayable: number;
+  computedAt: string;
+}
+
 export interface OrderDto {
   id: string;
   orderNumber: string;
@@ -63,6 +78,7 @@ export interface OrderDto {
   tax: number;
   total: number;
   couponCode?: string;
+  pricingSnapshot?: PricingSnapshotDto;
   status: OrderStatus;
   idempotencyKey?: string;
   customerNote?: string;

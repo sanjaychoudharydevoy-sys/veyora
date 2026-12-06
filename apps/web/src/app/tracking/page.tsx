@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { shippingApi } from "@/lib/api/shipping-api";
-import { ShipmentDto, ShipmentStatus } from "@veyora/types";
+import { PublicShipmentTrackingDto, ShipmentStatus } from "@veyora/types";
 import {
   Search,
   Truck,
@@ -80,7 +80,7 @@ export default function TrackingPage() {
     data: shipment,
     isLoading,
     isError,
-  } = useQuery<ShipmentDto>({
+  } = useQuery<PublicShipmentTrackingDto>({
     queryKey: ["public-tracking", activeTrackingNumber],
     queryFn: () => shippingApi.trackShipment(activeTrackingNumber),
     enabled: Boolean(activeTrackingNumber.trim()),
@@ -260,16 +260,23 @@ export default function TrackingPage() {
           </div>
 
           {/* Destination */}
-          <div className="p-4 rounded-2xl bg-muted/20 border border-border/60 text-xs">
-            <span className="font-bold text-foreground flex items-center gap-1.5 mb-1">
-              <MapPin className="h-3.5 w-3.5 text-primary" />
-              <span>Destination</span>
-            </span>
-            <p className="text-muted-foreground">
-              {shipment.shippingAddress.city}, {shipment.shippingAddress.state}{" "}
-              {shipment.shippingAddress.postalCode}, {shipment.shippingAddress.country}
-            </p>
-          </div>
+          {shipment.destination && (
+            <div className="p-4 rounded-2xl bg-muted/20 border border-border/60 text-xs">
+              <span className="font-bold text-foreground flex items-center gap-1.5 mb-1">
+                <MapPin className="h-3.5 w-3.5 text-primary" />
+                <span>Destination</span>
+              </span>
+              <p className="text-muted-foreground">
+                {[
+                  shipment.destination.city,
+                  shipment.destination.state,
+                  shipment.destination.country,
+                ]
+                  .filter(Boolean)
+                  .join(", ")}
+              </p>
+            </div>
+          )}
         </div>
       )}
     </Container>

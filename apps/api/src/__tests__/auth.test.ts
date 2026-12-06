@@ -7,6 +7,51 @@ import { passwordService } from "../modules/auth/services/password.service";
 import { tokenService } from "../modules/auth/services/token.service";
 import { otpService } from "../modules/auth/services/otp.service";
 
+vi.mock("../database/redis", () => {
+  const store = new Map<string, { value: string; expiresAt: number }>();
+  const mockClient = {
+    status: "ready",
+    set: vi.fn(async (key: string, value: string, ...args: unknown[]) => {
+      const pxIdx = args.indexOf("PX");
+      const ttl = pxIdx >= 0 ? Number(args[pxIdx + 1]) : 60000;
+      const nx = args.includes("NX");
+      const existing = store.get(key);
+      if (nx && existing && existing.expiresAt > Date.now()) {
+        return null;
+      }
+      store.set(key, { value, expiresAt: Date.now() + ttl });
+      return "OK";
+    }),
+    get: vi.fn(async (key: string) => {
+      const entry = store.get(key);
+      if (!entry || entry.expiresAt <= Date.now()) {
+        store.delete(key);
+        return null;
+      }
+      return entry.value;
+    }),
+    del: vi.fn(async (key: string) => {
+      return store.delete(key) ? 1 : 0;
+    }),
+    eval: vi.fn(async (_script: string, _numKeys: number, key: string, ownerId: string) => {
+      const entry = store.get(key);
+      if (entry && entry.value === ownerId) {
+        store.delete(key);
+        return 1;
+      }
+      return 0;
+    }),
+  };
+  return {
+    RedisService: {
+      getClient: () => mockClient,
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+      checkHealth: vi.fn(async () => ({ connected: true, status: "ready" })),
+    },
+  };
+});
+
 // In-memory data storage for integration tests
 interface MockUserDoc {
   _id: mongoose.Types.ObjectId;
@@ -152,6 +197,28 @@ vi.mock("../modules/auth/models/session.model", () => ({
       const idStr = id?.toString();
       return mockSessions.find((s) => s._id.toString() === idStr) || null;
     }),
+    findOneAndUpdate: vi.fn(
+      async (
+        filter: { _id?: unknown; refreshTokenHash?: string; isRevoked?: boolean },
+        update: { $set?: { isRevoked?: boolean } }
+      ) => {
+        const idStr = filter._id?.toString();
+        const found = mockSessions.find((s) => {
+          if (idStr && s._id.toString() !== idStr) return false;
+          if (filter.refreshTokenHash && s.refreshTokenHash !== filter.refreshTokenHash) {
+            return false;
+          }
+          if (filter.isRevoked !== undefined && s.isRevoked !== filter.isRevoked) return false;
+          if (s.expiresAt.getTime() <= Date.now()) return false;
+          return true;
+        });
+        if (!found) return null;
+        if (update.$set?.isRevoked !== undefined) {
+          found.isRevoked = update.$set.isRevoked;
+        }
+        return found;
+      }
+    ),
     find: vi.fn((query: { userId?: unknown; isRevoked?: boolean }) => {
       const userIdStr = query.userId?.toString();
       const filtered = mockSessions.filter((s) => {

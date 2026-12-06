@@ -436,9 +436,15 @@ describe("Centralized Zod Validation Suite", () => {
 
   describe("Environment Schemas", () => {
     it("apiEnvSchema and webEnvSchema validate configurations", () => {
-      const apiConfig = apiEnvSchema.parse({});
+      const apiConfig = apiEnvSchema.parse({
+        RAZORPAY_KEY_ID: "rzp_test_dev_custom_12345",
+        RAZORPAY_KEY_SECRET: "dev_custom_secret_12345",
+        RAZORPAY_WEBHOOK_SECRET: "dev_custom_webhook_12345",
+      });
       expect(apiConfig.PORT).toBe(4000);
       expect(apiConfig.NODE_ENV).toBe("development");
+      expect(apiConfig.PAYMENT_PROVIDER).toBe("razorpay");
+      expect(apiConfig.RAZORPAY_MODE).toBe("test");
 
       const webConfig = webEnvSchema.parse({
         NEXT_PUBLIC_API_URL: "https://api.veyora.com/api/v1",
@@ -469,9 +475,10 @@ describe("Centralized Zod Validation Suite", () => {
       // Passes when custom production secrets provided
       const prodValid = {
         NODE_ENV: "production",
+        RAZORPAY_MODE: "live",
         JWT_ACCESS_SECRET: "a_very_strong_custom_production_jwt_access_secret_123",
         JWT_REFRESH_SECRET: "a_very_strong_custom_production_jwt_refresh_secret_123",
-        COOKIE_SECRET: "a_very_strong_cookie_secret_123",
+        COOKIE_SECRET: "a_very_strong_cookie_secret_1234567890",
         CORS_ORIGIN: "https://veyora.luxury,https://admin.veyora.luxury",
         RAZORPAY_KEY_ID: "rzp_live_production_key",
         RAZORPAY_KEY_SECRET: "production_razorpay_secret",

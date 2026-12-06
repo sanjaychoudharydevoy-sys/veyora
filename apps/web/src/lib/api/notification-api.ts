@@ -9,47 +9,36 @@ import {
 
 export const notificationApi = {
   listNotifications: async (query?: NotificationListQuery): Promise<PaginatedNotificationsDto> => {
-    try {
-      const response = await apiClient.request<any>("/notifications", {
-        method: "GET",
-        raw: true,
-        params: query as Record<string, string | number | boolean | undefined | null>,
-      });
+    const response = await apiClient.request<any>("/notifications", {
+      method: "GET",
+      raw: true,
+      params: query as Record<string, string | number | boolean | undefined | null>,
+    });
 
-      const rawItems: NotificationDto[] = Array.isArray(response?.data)
-        ? response.data
-        : Array.isArray(response?.data?.items)
-          ? response.data.items
-          : [];
+    const rawItems: NotificationDto[] = Array.isArray(response?.data)
+      ? response.data
+      : Array.isArray(response?.data?.items)
+        ? response.data.items
+        : [];
 
-      const pagination = response?.pagination || response?.meta || {};
-      const total = Number(pagination.total) || rawItems.length;
-      const unreadCount =
-        typeof pagination.unreadCount === "number"
-          ? pagination.unreadCount
-          : rawItems.filter((n) => !n.isRead).length;
-      const page = Number(pagination.page) || Number(query?.page) || 1;
-      const limit = Number(pagination.limit) || Number(query?.limit) || 20;
-      const totalPages = Number(pagination.totalPages) || Math.max(1, Math.ceil(total / limit));
+    const pagination = response?.pagination || response?.meta || {};
+    const total = Number(pagination.total) || rawItems.length;
+    const unreadCount =
+      typeof pagination.unreadCount === "number"
+        ? pagination.unreadCount
+        : rawItems.filter((n) => !n.isRead).length;
+    const page = Number(pagination.page) || Number(query?.page) || 1;
+    const limit = Number(pagination.limit) || Number(query?.limit) || 20;
+    const totalPages = Number(pagination.totalPages) || Math.max(1, Math.ceil(total / limit));
 
-      return {
-        items: rawItems,
-        total,
-        unreadCount,
-        page,
-        limit,
-        totalPages,
-      };
-    } catch {
-      return {
-        items: [],
-        total: 0,
-        unreadCount: 0,
-        page: 1,
-        limit: 20,
-        totalPages: 1,
-      };
-    }
+    return {
+      items: rawItems,
+      total,
+      unreadCount,
+      page,
+      limit,
+      totalPages,
+    };
   },
 
   getUnreadCount: (): Promise<UnreadCountDto> =>
