@@ -8,6 +8,7 @@ export interface IPaymentRefund {
   amount: number;
   reason?: string;
   status: RefundStatus;
+  error?: string | null;
   createdAt: Date;
 }
 
@@ -46,8 +47,12 @@ const paymentRefundSchema = new Schema<IPaymentRefund>(
     reason: { type: String, default: null, trim: true },
     status: {
       type: String,
-      enum: ["intent", "pending", "processed", "failed"],
+      enum: ["intent", "pending", "processed", "failed", "ambiguous"],
       default: "processed",
+    },
+    error: {
+      type: String,
+      default: null,
     },
     createdAt: { type: Date, default: Date.now },
   },

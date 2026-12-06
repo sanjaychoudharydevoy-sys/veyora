@@ -134,6 +134,7 @@ export function OrdersListClient() {
   const [orderToRefund, setOrderToRefund] = React.useState<OrderDto | null>(null);
   const [refundAmount, setRefundAmount] = React.useState("");
   const [refundReason, setRefundReason] = React.useState("");
+  const [refundIdempotencyKey, setRefundIdempotencyKey] = React.useState("");
 
   // Debounce search
   React.useEffect(() => {
@@ -212,11 +213,13 @@ export function OrdersListClient() {
       orderId,
       amount,
       reason,
+      idempotencyKey,
     }: {
       orderId: string;
       amount?: number;
       reason?: string;
-    }) => adminPaymentApi.refundPayment(orderId, { amount, reason }),
+      idempotencyKey: string;
+    }) => adminPaymentApi.refundPayment(orderId, { amount, reason, idempotencyKey }),
     onSuccess: (refund) => {
       queryClient.invalidateQueries({ queryKey: adminOrderKeys.all });
       queryClient.invalidateQueries({ queryKey: adminOrderKeys.unfulfilled() });
@@ -238,17 +241,21 @@ export function OrdersListClient() {
     setOrderToRefund(order);
     setRefundAmount(order.total.toFixed(2));
     setRefundReason("");
+    setRefundIdempotencyKey(
+      `rfnd_${typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID().replace(/-/g, "") : `${Date.now()}_${Math.random().toString(36).slice(2, 12)}`}`
+    );
     setRefundModalOpen(true);
   };
 
   const handleSaveRefund = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!orderToRefund) return;
+    if (!orderToRefund || !refundIdempotencyKey) return;
     const num = Number(refundAmount);
     refundMutation.mutate({
       orderId: orderToRefund.id,
       amount: !isNaN(num) && num > 0 ? num : undefined,
       reason: refundReason || undefined,
+      idempotencyKey: refundIdempotencyKey,
     });
   };
 

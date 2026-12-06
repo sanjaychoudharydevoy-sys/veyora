@@ -187,7 +187,17 @@ vi.mock("../modules/payment/models/payment.model", () => {
     mockQuery(() => {
       return (
         mockPayments.find((p) => {
-          if (filter?.orderId && p.orderId.toString() !== filter.orderId.toString()) return false;
+          if (filter?.orderId) {
+            if (filter.orderId.$ne) {
+              if (p.orderId.toString() === filter.orderId.$ne.toString()) return false;
+            } else if (p.orderId.toString() !== filter.orderId.toString()) {
+              return false;
+            }
+          }
+          if (filter?.["refunds.idempotencyKey"]) {
+            const key = filter["refunds.idempotencyKey"];
+            if (!(p.refunds || []).some((r: any) => r.idempotencyKey === key)) return false;
+          }
           if (filter?.gatewayOrderId && p.gatewayOrderId !== filter.gatewayOrderId) return false;
           if (filter?.gatewayPaymentId && p.gatewayPaymentId !== filter.gatewayPaymentId)
             return false;
@@ -886,6 +896,7 @@ describe("Phase K — Veyora Payment Integration Tests", () => {
       const res = await request(app)
         .post(`/api/v1/admin/payments/${testOrder._id.toString()}/refund`)
         .set("Authorization", `Bearer ${adminToken}`)
+        .set("X-Idempotency-Key", "rfnd_full_test_key_001")
         .send({
           reason: "Garment damaged during atelier fitting inspection",
         });
@@ -910,6 +921,7 @@ describe("Phase K — Veyora Payment Integration Tests", () => {
       const res = await request(app)
         .post(`/api/v1/admin/payments/${testOrder._id.toString()}/refund`)
         .set("Authorization", `Bearer ${adminToken}`)
+        .set("X-Idempotency-Key", "rfnd_partial_test_key_001")
         .send({
           amount: 500,
           reason: "Courtesy goodwill credit for delayed delivery",
@@ -938,6 +950,7 @@ describe("Phase K — Veyora Payment Integration Tests", () => {
       const res = await request(app)
         .post(`/api/v1/admin/payments/${testOrder._id.toString()}/refund`)
         .set("Authorization", `Bearer ${adminToken}`)
+        .set("X-Idempotency-Key", "rfnd_excess_test_key_001")
         .send({
           amount: 100,
         });
@@ -946,6 +959,23 @@ describe("Phase K — Veyora Payment Integration Tests", () => {
       expect(res.body.success).toBe(false);
       expect(res.body.code).toBe("REFUND_ALREADY_PROCESSED");
       expect(res.body.message).toContain("already been fully refunded");
+    });
+
+    it("should reject missing or malformed refund idempotency key with 400", async () => {
+      const missingRes = await request(app)
+        .post(`/api/v1/admin/payments/${testOrder._id.toString()}/refund`)
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({ amount: 200, reason: "Missing key" });
+      expect(missingRes.status).toBe(400);
+      expect(missingRes.body.code).toBe("REFUND_IDEMPOTENCY_KEY_INVALID");
+
+      const shortRes = await request(app)
+        .post(`/api/v1/admin/payments/${testOrder._id.toString()}/refund`)
+        .set("Authorization", `Bearer ${adminToken}`)
+        .set("X-Idempotency-Key", "short")
+        .send({ amount: 200, reason: "Too short" });
+      expect(shortRes.status).toBe(400);
+      expect(shortRes.body.code).toBe("REFUND_IDEMPOTENCY_KEY_INVALID");
     });
 
     it("should reject customer attempts to access admin refund endpoint with 403 Forbidden", async () => {

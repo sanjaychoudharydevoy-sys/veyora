@@ -2,6 +2,8 @@
 import { Request, Response, NextFunction } from "express";
 import { paymentService } from "../services/payment.service";
 import { ApiPaymentCode } from "@veyora/types";
+import { BadRequestError, ConflictError } from "@veyora/utils";
+import { refundIdempotencyKeySchema } from "@veyora/validators";
 import { sendSuccess } from "../../../utils/response";
 
 export class PaymentController {
@@ -117,9 +119,28 @@ export class PaymentController {
     try {
       const orderId = req.params.orderId || req.body.orderId;
       const { amount, reason } = req.body;
-      const idempotencyKey =
-        (req.headers["x-idempotency-key"] as string | undefined)?.trim() ||
-        (typeof req.body.idempotencyKey === "string" ? req.body.idempotencyKey.trim() : undefined);
+      const headerKey = (req.headers["x-idempotency-key"] as string | undefined)?.trim();
+      const bodyKey =
+        typeof req.body.idempotencyKey === "string" ? req.body.idempotencyKey.trim() : undefined;
+
+      if (headerKey && bodyKey && headerKey !== bodyKey) {
+        throw new ConflictError(
+          "Conflicting refund idempotency keys provided in header and body.",
+          undefined,
+          "REFUND_IDEMPOTENCY_CONFLICT"
+        );
+      }
+
+      const rawIdempotencyKey = headerKey || bodyKey;
+      const parsedKey = refundIdempotencyKeySchema.safeParse(rawIdempotencyKey);
+      if (!parsedKey.success) {
+        throw new BadRequestError(
+          "A valid refund idempotency key (minimum 10 characters: letters, numbers, hyphens, underscores) is required.",
+          undefined,
+          "REFUND_IDEMPOTENCY_KEY_INVALID"
+        );
+      }
+
       const adminUser = {
         id: req.user?.id || "admin",
         email: req.user?.email,
@@ -130,7 +151,7 @@ export class PaymentController {
         amount,
         reason,
         adminUser,
-        idempotencyKey
+        parsedKey.data
       );
 
       sendSuccess(res, {

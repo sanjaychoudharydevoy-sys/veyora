@@ -69,4 +69,73 @@ describe("Worker Coupon Reservation Expiration Sweep", () => {
     expect(usagesCol.findOneAndUpdate).toHaveBeenCalledTimes(2);
     expect(couponsCol.updateOne).toHaveBeenCalled();
   });
+
+  it("handles worker deferRecord DB failure and zero matchedCount without swallowing errors", async () => {
+    const pendingOrderId = new mongoose.Types.ObjectId();
+    const cancelledOrderId = new mongoose.Types.ObjectId();
+    const couponId = new mongoose.Types.ObjectId();
+
+    const usagesCol = {
+      find: vi.fn().mockReturnValue({
+        sort: vi.fn().mockReturnValue({
+          limit: vi.fn().mockResolvedValue([
+            {
+              _id: new mongoose.Types.ObjectId(),
+              couponId,
+              couponCode: "WRK-DEF",
+              orderId: pendingOrderId,
+              customerEmail: "pend@veyora.test",
+              discountAmount: 50,
+              orderTotal: 500,
+              status: "reserved",
+              deferCount: 0,
+            },
+            {
+              _id: new mongoose.Types.ObjectId(),
+              couponId,
+              couponCode: "WRK-DEF",
+              orderId: cancelledOrderId,
+              customerEmail: "can@veyora.test",
+              discountAmount: 50,
+              orderTotal: 500,
+              status: "reserved",
+              deferCount: 0,
+            },
+          ]),
+        }),
+      }),
+      updateOne: vi.fn().mockRejectedValueOnce(new Error("DB unavailable during defer")),
+      findOneAndUpdate: vi.fn().mockResolvedValue({ ok: 1 }),
+    };
+    const couponsCol = { updateOne: vi.fn().mockResolvedValue({ modifiedCount: 1 }) };
+    const ordersCol = {
+      findOne: vi.fn(async ({ _id }: { _id: mongoose.Types.ObjectId }) =>
+        _id.equals(cancelledOrderId) ? { _id, status: "cancelled" } : { _id, status: "pending" }
+      ),
+    };
+    const paymentsCol = {
+      find: vi.fn(({ orderId }: { orderId: mongoose.Types.ObjectId }) => ({
+        toArray: vi
+          .fn()
+          .mockResolvedValue(orderId.equals(pendingOrderId) ? [{ status: "pending" }] : []),
+      })),
+    };
+    const fakeDb = {
+      collection: (name: string) => {
+        if (name === "couponusages") return usagesCol;
+        if (name === "coupons") return couponsCol;
+        if (name === "orders") return ordersCol;
+        return paymentsCol;
+      },
+    } as unknown as mongoose.mongo.Db;
+
+    // 1. updateOne throws -> failed === 1, deferred === 0, cancelled record still released
+    const errRes = await releaseExpiredCouponReservations(new Date(), 50, fakeDb);
+    expect(errRes).toEqual({ scanned: 2, released: 1, finalized: 0, deferred: 0, failed: 1 });
+
+    // 2. updateOne returns matchedCount: 0 (concurrent transition) -> failed === 0
+    usagesCol.updateOne = vi.fn().mockResolvedValueOnce({ matchedCount: 0, modifiedCount: 0 });
+    const concRes = await releaseExpiredCouponReservations(new Date(), 50, fakeDb);
+    expect(concRes).toEqual({ scanned: 2, released: 1, finalized: 0, deferred: 1, failed: 0 });
+  });
 });

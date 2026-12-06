@@ -205,4 +205,57 @@ describe("RazorpayPaymentProvider — P0 Security & Gateway Error Guardrails", (
       })
     ).toBe(true);
   });
+
+  it("sends X-Refund-Idempotency as an HTTP header (not in JSON body) and preserves receipt/notes", async () => {
+    const provider = new RazorpayPaymentProvider();
+    const rqPost = vi.fn().mockResolvedValueOnce({
+      data: {
+        id: "rfnd_hdr_123",
+        amount: 50000,
+        status: "processed",
+      },
+    });
+    const fetchMultipleRefund = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Gateway timeout on lookup"));
+
+    (provider as unknown as { razorpayClient: unknown }).razorpayClient = {
+      api: { rq: { post: rqPost } },
+      payments: {
+        refund: mockPaymentsRefund,
+        fetchMultipleRefund,
+      },
+    };
+
+    const res = await provider.initiateRefund({
+      paymentId: "pay_hdr_123",
+      amountSubunits: 50000,
+      receipt: "ref_stable_123",
+      idempotencyKey: "rfnd_idem_key_012345",
+      notes: { refundId: "ref_stable_123", orderId: "ord_1" },
+    });
+
+    expect(res.gatewayRefundId).toBe("rfnd_hdr_123");
+    expect(rqPost).toHaveBeenCalledTimes(1);
+    const [url, body, config] = rqPost.mock.calls[0]!;
+    expect(url).toBe("/v1/payments/pay_hdr_123/refund");
+    expect(body).toEqual({
+      amount: 50000,
+      receipt: "ref_stable_123",
+      notes: { refundId: "ref_stable_123", orderId: "ord_1" },
+    });
+    expect(body).not.toHaveProperty("idempotencyKey");
+    expect(body).not.toHaveProperty("X-Refund-Idempotency");
+    expect(config).toEqual({
+      headers: {
+        "X-Refund-Idempotency": "rfnd_idem_key_012345",
+      },
+    });
+
+    // fetchRefunds must propagate errors instead of returning []
+    await expect(provider.fetchRefunds("pay_hdr_123")).rejects.toMatchObject({
+      statusCode: 503,
+      code: ApiPaymentCode.REFUND_CREATION_FAILED,
+    });
+  });
 });

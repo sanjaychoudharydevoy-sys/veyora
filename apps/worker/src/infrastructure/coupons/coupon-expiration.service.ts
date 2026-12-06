@@ -42,14 +42,56 @@ export async function releaseExpiredCouponReservations(
   const maxPages = options?.maxPages ?? 20;
   const deferMs = options?.deferMs ?? 5 * 60 * 1000;
 
-  const deferRecord = async (usageId: unknown): Promise<void> => {
-    if (typeof usagesCol.updateOne === "function") {
-      await usagesCol
-        .updateOne(
-          { _id: usageId as mongoose.Types.ObjectId, status: "reserved" },
-          { $set: { nextAttemptAt: new Date(now.getTime() + deferMs), updatedAt: now } }
-        )
-        .catch(() => undefined);
+  const deferRecord = async (doc: Record<string, unknown>): Promise<"deferred" | "failed"> => {
+    if (typeof usagesCol.updateOne !== "function") {
+      return "deferred";
+    }
+    try {
+      const res = await usagesCol.updateOne(
+        { _id: doc._id as mongoose.Types.ObjectId, status: "reserved" },
+        {
+          $set: { nextAttemptAt: new Date(now.getTime() + deferMs), updatedAt: now },
+          $inc: { deferCount: 1 },
+        }
+      );
+      if (res && typeof res.matchedCount === "number" && res.matchedCount === 0) {
+        logger.info(
+          "COUPON_EXPIRATION_DEFER_SKIPPED",
+          "Worker coupon reservation transitioned concurrently before deferral.",
+          {
+            usageId: String(doc._id),
+            orderId: doc.orderId ? String(doc.orderId) : undefined,
+            couponCode: doc.couponCode,
+          }
+        );
+        return "deferred";
+      }
+      const nextDeferCount = Number(doc.deferCount || 0) + 1;
+      if (nextDeferCount >= 10) {
+        logger.error(
+          "COUPON_EXPIRATION_REPEATED_DEFER",
+          "Worker coupon reservation has been deferred repeatedly; manual inspection recommended.",
+          {
+            usageId: String(doc._id),
+            orderId: doc.orderId ? String(doc.orderId) : undefined,
+            couponCode: doc.couponCode,
+            deferCount: nextDeferCount,
+          }
+        );
+      }
+      return "deferred";
+    } catch (deferErr) {
+      logger.error(
+        "COUPON_EXPIRATION_DEFER_FAILED",
+        "Worker failed to persist deferral nextAttemptAt for coupon reservation.",
+        {
+          usageId: String(doc._id),
+          orderId: doc.orderId ? String(doc.orderId) : undefined,
+          couponCode: doc.couponCode,
+          err: deferErr,
+        }
+      );
+      return "failed";
     }
   };
 
@@ -101,8 +143,12 @@ export async function releaseExpiredCouponReservations(
       lastId = doc._id;
       try {
         if (!doc.orderId) {
-          await deferRecord(doc._id);
-          deferred += 1;
+          const deferOutcome = await deferRecord(doc);
+          if (deferOutcome === "deferred") {
+            deferred += 1;
+          } else {
+            failed += 1;
+          }
           logger.error(
             "COUPON_EXPIRATION_ALERT",
             "Coupon reservation missing orderId; deferring.",
@@ -268,14 +314,19 @@ export async function releaseExpiredCouponReservations(
         } else if (outcome === "released") {
           released += 1;
         } else if (outcome === "deferred") {
-          await deferRecord(doc._id);
-          deferred += 1;
+          const deferOutcome = await deferRecord(doc);
+          if (deferOutcome === "deferred") {
+            deferred += 1;
+          } else {
+            failed += 1;
+          }
         }
       } catch (err) {
         failed += 1;
-        await deferRecord(doc._id);
+        await deferRecord(doc);
         logger.error("COUPON_EXPIRATION_ERROR", "Worker coupon expiration transaction failed.", {
           usageId: String(doc._id),
+          orderId: doc.orderId ? String(doc.orderId) : undefined,
           couponCode: doc.couponCode,
           err,
         });

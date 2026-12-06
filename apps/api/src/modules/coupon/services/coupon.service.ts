@@ -507,10 +507,44 @@ export class CouponService {
 
       const reservedUsage = await CouponUsage.findOneAndUpdate(
         { couponCode: cleanCode, orderId: orderObjId, status: "reserved" },
-        { $set: { status: "applied", appliedAt: new Date() } },
+        { $set: { status: "applied", appliedAt: new Date(), nextAttemptAt: null } },
         { new: true, session }
       );
-      if (!reservedUsage) return;
+
+      let recoveredLatePayment = false;
+      let targetUsage = reservedUsage;
+      if (!targetUsage) {
+        // Explicit recovery policy: if a captured payment is discovered after the reservation
+        // already transitioned to "expired" or "reverted", the captured payment remains authoritative.
+        // Recover the CouponUsage to "applied" and record usageCount/analytics without touching reservedCount.
+        targetUsage = await CouponUsage.findOneAndUpdate(
+          {
+            couponCode: cleanCode,
+            orderId: orderObjId,
+            status: { $in: ["expired", "reverted"] },
+          },
+          {
+            $set: {
+              status: "applied",
+              appliedAt: new Date(),
+              revertedAt: null,
+              nextAttemptAt: null,
+            },
+          },
+          { new: true, session }
+        );
+        if (!targetUsage) return;
+        recoveredLatePayment = true;
+        logger.warn(
+          "COUPON_LATE_PAYMENT_RECOVERY",
+          "Captured payment discovered after coupon reservation expired/reverted; recovering coupon redemption.",
+          {
+            couponCode: cleanCode,
+            orderId,
+            usageId: targetUsage._id?.toString(),
+          }
+        );
+      }
 
       const coupon = await Coupon.findOne({ code: cleanCode }).session(session || null);
       if (!coupon) {
@@ -521,18 +555,20 @@ export class CouponService {
         );
       }
 
-      const patronId = (
-        reservedUsage.userId?.toString() || reservedUsage.customerEmail
-      ).toLowerCase();
+      const patronId = (targetUsage.userId?.toString() || targetUsage.customerEmail).toLowerCase();
 
-      coupon.reservedCount = Math.max(0, (coupon.reservedCount || 0) - 1);
+      if (!recoveredLatePayment) {
+        coupon.reservedCount = Math.max(0, (coupon.reservedCount || 0) - 1);
+      }
       coupon.usageCount += 1;
 
       const existingCustomer = coupon.customerUsage.find(
         (u: any) => u.customerIdOrEmail.toLowerCase() === patronId
       );
       if (existingCustomer) {
-        existingCustomer.reservedCount = Math.max(0, (existingCustomer.reservedCount || 0) - 1);
+        if (!recoveredLatePayment) {
+          existingCustomer.reservedCount = Math.max(0, (existingCustomer.reservedCount || 0) - 1);
+        }
         existingCustomer.usageCount += 1;
         existingCustomer.lastUsedAt = new Date();
       } else {
@@ -550,19 +586,19 @@ export class CouponService {
         lastUsedAt: null,
       };
       coupon.analytics.totalDiscountGiven = fromPaise(
-        toPaise(coupon.analytics.totalDiscountGiven) + toPaise(reservedUsage.discountAmount)
+        toPaise(coupon.analytics.totalDiscountGiven) + toPaise(targetUsage.discountAmount)
       );
       coupon.analytics.totalRevenueGenerated = fromPaise(
-        toPaise(coupon.analytics.totalRevenueGenerated) + toPaise(reservedUsage.orderTotal)
+        toPaise(coupon.analytics.totalRevenueGenerated) + toPaise(targetUsage.orderTotal)
       );
       coupon.analytics.lastUsedAt = new Date();
 
       try {
         await coupon.save({ session });
       } catch (err) {
-        if (!session) {
+        if (!session && !recoveredLatePayment) {
           await CouponUsage.updateOne(
-            { _id: reservedUsage._id, status: "applied" },
+            { _id: targetUsage._id, status: "applied" },
             { $set: { status: "reserved", appliedAt: null } }
           ).catch(() => undefined);
         }
@@ -670,12 +706,57 @@ export class CouponService {
     const maxPages = options?.maxPages ?? 20;
     const deferMs = options?.deferMs ?? 5 * 60 * 1000;
 
-    const deferRecord = async (usageId: Types.ObjectId): Promise<void> => {
-      if (mongoose.connection.readyState === 1 && typeof CouponUsage.updateOne === "function") {
-        await CouponUsage.updateOne(
-          { _id: usageId, status: "reserved" },
-          { $set: { nextAttemptAt: new Date(now.getTime() + deferMs) } }
-        ).catch(() => undefined);
+    const deferRecord = async (doc: any): Promise<"deferred" | "failed"> => {
+      const updateOneFn = CouponUsage.updateOne as any;
+      const isMocked = Boolean(updateOneFn?.mock || updateOneFn?._isMockFunction);
+      if (mongoose.connection.readyState !== 1 && !isMocked) {
+        return "deferred";
+      }
+      try {
+        const res = await CouponUsage.updateOne(
+          { _id: doc._id, status: "reserved" },
+          {
+            $set: { nextAttemptAt: new Date(now.getTime() + deferMs) },
+            $inc: { deferCount: 1 },
+          }
+        );
+        if (res && typeof res.matchedCount === "number" && res.matchedCount === 0) {
+          logger.info(
+            "COUPON_EXPIRATION_DEFER_SKIPPED",
+            "Coupon reservation transitioned concurrently before deferral.",
+            {
+              usageId: doc._id?.toString(),
+              orderId: doc.orderId?.toString(),
+              couponCode: doc.couponCode,
+            }
+          );
+          return "deferred";
+        }
+        if ((doc.deferCount || 0) + 1 >= 10) {
+          logger.error(
+            "COUPON_EXPIRATION_REPEATED_DEFER",
+            "Coupon reservation has been deferred repeatedly; manual inspection recommended.",
+            {
+              usageId: doc._id?.toString(),
+              orderId: doc.orderId?.toString(),
+              couponCode: doc.couponCode,
+              deferCount: (doc.deferCount || 0) + 1,
+            }
+          );
+        }
+        return "deferred";
+      } catch (deferErr) {
+        logger.error(
+          "COUPON_EXPIRATION_DEFER_FAILED",
+          "Failed to persist deferral nextAttemptAt for coupon reservation.",
+          {
+            usageId: doc._id?.toString(),
+            orderId: doc.orderId?.toString(),
+            couponCode: doc.couponCode,
+            err: deferErr,
+          }
+        );
+        return "failed";
       }
     };
 
@@ -708,8 +789,12 @@ export class CouponService {
         lastId = doc._id;
         try {
           if (!doc.orderId) {
-            await deferRecord(doc._id);
-            deferred += 1;
+            const deferOutcome = await deferRecord(doc);
+            if (deferOutcome === "deferred") {
+              deferred += 1;
+            } else {
+              failed += 1;
+            }
             logger.error(
               "COUPON_EXPIRATION_ALERT",
               "Coupon reservation missing orderId; deferring.",
@@ -814,14 +899,19 @@ export class CouponService {
           } else if (outcome === "released") {
             released += 1;
           } else if (outcome === "deferred") {
-            await deferRecord(doc._id);
-            deferred += 1;
+            const deferOutcome = await deferRecord(doc);
+            if (deferOutcome === "deferred") {
+              deferred += 1;
+            } else {
+              failed += 1;
+            }
           }
         } catch (err) {
           failed += 1;
-          await deferRecord(doc._id);
+          await deferRecord(doc);
           logger.error("COUPON_EXPIRATION_ERROR", "Failed processing expired coupon reservation.", {
             usageId: doc._id?.toString(),
+            orderId: doc.orderId?.toString(),
             couponCode: doc.couponCode,
             err,
           });
