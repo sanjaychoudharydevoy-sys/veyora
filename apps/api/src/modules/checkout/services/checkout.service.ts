@@ -27,7 +27,8 @@ import {
   ApiOrderCode,
 } from "@veyora/types";
 import { CreateOrderCheckoutInput } from "@veyora/validators";
-import { BadRequestError, ConflictError, NotFoundError } from "@veyora/utils";
+import { AppError, BadRequestError, ConflictError, NotFoundError, logger } from "@veyora/utils";
+import { env } from "../../../config/env";
 
 /**
  * Strict Order Lifecycle State Machine
@@ -44,6 +45,56 @@ export const VALID_STATUS_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
 };
 
 export class CheckoutService {
+  private async runInCheckoutTransaction<T>(
+    operation: (session?: mongoose.ClientSession) => Promise<T>
+  ): Promise<{ result: T; usedTransaction: boolean }> {
+    const requiresTransaction = env.NODE_ENV === "production" || env.NODE_ENV === "staging";
+
+    if (mongoose.connection.readyState === 1 && typeof mongoose.startSession === "function") {
+      const txSession = await mongoose.startSession();
+      try {
+        let result!: T;
+        await txSession.withTransaction(async () => {
+          result = await operation(txSession);
+        });
+        return { result, usedTransaction: true };
+      } catch (txErr) {
+        const msg = txErr instanceof Error ? txErr.message : String(txErr);
+        if (msg.includes("Transaction numbers are only allowed on a replica set")) {
+          if (requiresTransaction) {
+            throw new AppError({
+              message:
+                "MongoDB replica-set transactions are required for checkout financial writes.",
+              statusCode: 503,
+              code: "CHECKOUT_TRANSACTION_UNAVAILABLE",
+              cause: txErr,
+            });
+          }
+          logger.warn(
+            "CHECKOUT",
+            "MongoDB standalone topology detected in non-deployed environment; running checkout without multi-document transaction."
+          );
+          const result = await operation(undefined);
+          return { result, usedTransaction: false };
+        }
+        throw txErr;
+      } finally {
+        await txSession.endSession();
+      }
+    }
+
+    if (requiresTransaction) {
+      throw new AppError({
+        message: "Database connection unavailable for transactional checkout.",
+        statusCode: 503,
+        code: "CHECKOUT_TRANSACTION_UNAVAILABLE",
+      });
+    }
+
+    const result = await operation(undefined);
+    return { result, usedTransaction: false };
+  }
+
   public toAddressDto(doc: IAddress): AddressDto {
     return {
       id: doc._id.toString(),
@@ -501,6 +552,15 @@ export class CheckoutService {
       unitPrice: number;
       quantity: number;
     }[] = [];
+    const pendingStockReservations: {
+      productId: Types.ObjectId;
+      variantId: Types.ObjectId | null;
+      title: string;
+      sku: string;
+      quantity: number;
+      trackQuantity: boolean;
+      hasInventoryDoc: boolean;
+    }[] = [];
 
     for (const item of cartDoc.items) {
       const product = productMap.get(item.productId.toString());
@@ -586,38 +646,17 @@ export class CheckoutService {
         size: variant?.size || "",
       });
 
-      // 4. Reserve stock in Inventory and log StockMovement
+      // 4. Queue atomic stock reservation to execute inside the checkout transaction
       if (product.trackQuantity) {
-        if (inventoryDoc) {
-          const prevReserved = inventoryDoc.reserved;
-          inventoryDoc.reserved += item.quantity;
-          await inventoryDoc.save();
-
-          // Log movement
-          await StockMovement.create({
-            inventoryId: inventoryDoc._id,
-            productId: product._id,
-            variantId: inventoryDoc.variantId || null,
-            sku: inventoryDoc.sku,
-            type: "reservation",
-            quantity: item.quantity,
-            previousOnHand: inventoryDoc.onHand,
-            newOnHand: inventoryDoc.onHand,
-            previousReserved: prevReserved,
-            newReserved: inventoryDoc.reserved,
-            reason: `Customer Order Checkout (${input.customerEmail})`,
-            userId:
-              userId && mongoose.Types.ObjectId.isValid(userId) ? new Types.ObjectId(userId) : null,
-            userName: input.customerName,
-          });
-        } else {
-          // Adjust stock on Product model if separate inventory doc not present
-          product.stock = Math.max(0, product.stock - item.quantity);
-          if (variant) {
-            variant.stock = Math.max(0, variant.stock - item.quantity);
-          }
-          await product.save();
-        }
+        pendingStockReservations.push({
+          productId: product._id,
+          variantId: variant && (variant as any)._id ? (variant as any)._id : null,
+          title: product.title,
+          sku: variant ? variant.sku : product.sku,
+          quantity: item.quantity,
+          trackQuantity: true,
+          hasInventoryDoc: Boolean(inventoryDoc),
+        });
       }
     }
 
@@ -743,7 +782,95 @@ export class CheckoutService {
       customerNote: input.customerNote || null,
     });
 
-    const persistOrderAndCoupon = async (session?: mongoose.ClientSession): Promise<void> => {
+    const persistCheckoutTransaction = async (session?: mongoose.ClientSession): Promise<void> => {
+      for (const stockItem of pendingStockReservations) {
+        if (!stockItem.trackQuantity) continue;
+
+        if (stockItem.hasInventoryDoc) {
+          const updatedInv = await Inventory.findOneAndUpdate(
+            {
+              productId: stockItem.productId,
+              variantId: stockItem.variantId ?? null,
+              $expr: {
+                $gte: [{ $subtract: ["$onHand", "$reserved"] }, stockItem.quantity],
+              },
+            },
+            { $inc: { reserved: stockItem.quantity } },
+            { new: true, session }
+          );
+
+          if (!updatedInv) {
+            throw new ConflictError(
+              `Insufficient stock for "${stockItem.title}" (${stockItem.sku}).`,
+              undefined,
+              ApiCheckoutCode.CHECKOUT_INSUFFICIENT_STOCK
+            );
+          }
+
+          const newReserved = updatedInv.reserved;
+          const prevReserved = Math.max(0, newReserved - stockItem.quantity);
+          await StockMovement.create(
+            [
+              {
+                inventoryId: updatedInv._id,
+                productId: stockItem.productId,
+                variantId: updatedInv.variantId || null,
+                sku: updatedInv.sku,
+                type: "reservation",
+                quantity: stockItem.quantity,
+                previousOnHand: updatedInv.onHand,
+                newOnHand: updatedInv.onHand,
+                previousReserved: prevReserved,
+                newReserved,
+                reason: `Customer Order Checkout (${input.customerEmail})`,
+                userId:
+                  userId && mongoose.Types.ObjectId.isValid(userId)
+                    ? new Types.ObjectId(userId)
+                    : null,
+                userName: input.customerName,
+              },
+            ],
+            { session }
+          );
+        } else {
+          const updatedProduct = stockItem.variantId
+            ? await Product.findOneAndUpdate(
+                {
+                  _id: stockItem.productId,
+                  variants: {
+                    $elemMatch: {
+                      _id: stockItem.variantId,
+                      stock: { $gte: stockItem.quantity },
+                    },
+                  },
+                },
+                {
+                  $inc: {
+                    stock: -stockItem.quantity,
+                    "variants.$.stock": -stockItem.quantity,
+                  },
+                },
+                { new: true, session }
+              )
+            : await Product.findOneAndUpdate(
+                {
+                  _id: stockItem.productId,
+                  stock: { $gte: stockItem.quantity },
+                },
+                { $inc: { stock: -stockItem.quantity } },
+                { new: true, session }
+              );
+
+          if (!updatedProduct) {
+            throw new ConflictError(
+              `Insufficient stock for "${stockItem.title}" (${stockItem.sku}).`,
+              undefined,
+              ApiCheckoutCode.CHECKOUT_INSUFFICIENT_STOCK
+            );
+          }
+        }
+      }
+
       await order.save({ session });
       if (mongoose.connection.readyState === 1 && cartDoc.couponCode) {
         await couponService.reserveCouponUsage(
@@ -761,38 +888,30 @@ export class CheckoutService {
       }
     };
 
+    let committedWithTransaction = false;
     try {
-      if (
-        mongoose.connection.readyState === 1 &&
-        cartDoc.couponCode &&
-        typeof mongoose.startSession === "function"
-      ) {
-        const txSession = await mongoose.startSession();
-        try {
-          await txSession.withTransaction(async () => {
-            await persistOrderAndCoupon(txSession);
-          });
-        } catch (txErr: any) {
-          const msg = txErr instanceof Error ? txErr.message : String(txErr);
-          if (msg.includes("Transaction numbers are only allowed on a replica set")) {
-            await persistOrderAndCoupon(undefined);
-          } else {
-            throw txErr;
-          }
-        } finally {
-          await txSession.endSession();
-        }
-      } else {
-        await persistOrderAndCoupon(undefined);
-      }
+      const txResult = await this.runInCheckoutTransaction(persistCheckoutTransaction);
+      committedWithTransaction = txResult.usedTransaction;
     } catch (saveErr: any) {
+      // Only run compensating cleanup if we executed outside a MongoDB transaction
+      // (a failed transaction already rolled back inventory, movements, order, and coupon).
+      if (!committedWithTransaction) {
+        const msg = saveErr instanceof Error ? saveErr.message : String(saveErr);
+        const isTxUnavailable =
+          saveErr?.code === "CHECKOUT_TRANSACTION_UNAVAILABLE" ||
+          msg.includes("Transaction numbers are only allowed on a replica set");
+        if (!isTxUnavailable) {
+          await this.releaseOrderStock(
+            order,
+            "Order/coupon reservation failure rollback",
+            userId || guestId || "system"
+          ).catch(() => undefined);
+          await Order.deleteOne({ _id: order._id }).catch(() => undefined);
+        }
+      }
+
       // Handle concurrent duplicate-key race on { ownerKey, idempotencyKey }
       if (saveErr?.code === 11000 && cleanIdempotencyKey && ownerKey) {
-        await this.releaseOrderStock(
-          order,
-          "Duplicate idempotency race rollback",
-          userId || guestId || "system"
-        ).catch(() => undefined);
         const racedOrder = await Order.findOne({
           ownerKey,
           idempotencyKey: cleanIdempotencyKey,
@@ -808,17 +927,31 @@ export class CheckoutService {
               "CHECKOUT_IDEMPOTENCY_CONFLICT"
             );
           }
+          if (
+            mongoose.connection.readyState === 1 &&
+            racedOrder.status === "pending" &&
+            racedOrder.couponCode
+          ) {
+            const existingUsage = await CouponUsage.findOne({
+              orderId: racedOrder._id,
+              couponCode: racedOrder.couponCode,
+              status: { $in: ["reserved", "applied"] },
+            });
+            if (!existingUsage) {
+              await couponService.reserveCouponUsage(racedOrder.couponCode, {
+                orderId: racedOrder._id.toString(),
+                orderNumber: racedOrder.orderNumber,
+                userId: racedOrder.userId?.toString(),
+                customerEmail: racedOrder.customerEmail,
+                discountAmount: racedOrder.discount,
+                orderTotal: racedOrder.subtotal,
+              });
+            }
+          }
           return this.toOrderDto(racedOrder);
         }
       }
 
-      // Clean up reserved stock and unreserved order if coupon reservation or persistence failed
-      await this.releaseOrderStock(
-        order,
-        "Order/coupon reservation failure rollback",
-        userId || guestId || "system"
-      ).catch(() => undefined);
-      await Order.deleteOne({ _id: order._id }).catch(() => undefined);
       throw saveErr;
     }
 
@@ -1012,56 +1145,67 @@ export class CheckoutService {
       );
     }
 
-    // Cancellation releases reserved inventory
-    if (newStatus === "cancelled") {
-      await this.releaseOrderStock(order, options?.reason || "Admin cancelled order", adminUser.id);
-      order.cancelReason = options?.reason || "Cancelled by administrator";
-      order.cancelledAt = new Date();
-    }
-
-    // Shipped sets tracking telemetry
-    if (newStatus === "shipped") {
-      if (!order.tracking) {
-        order.tracking = {};
+    await this.runInCheckoutTransaction(async (session) => {
+      // Cancellation releases reserved inventory
+      if (newStatus === "cancelled") {
+        await this.releaseOrderStock(
+          order,
+          options?.reason || "Admin cancelled order",
+          adminUser.id,
+          session
+        );
+        order.cancelReason = options?.reason || "Cancelled by administrator";
+        order.cancelledAt = new Date();
       }
-      if (options?.carrier) order.tracking.carrier = options.carrier;
-      if (options?.trackingNumber) order.tracking.trackingNumber = options.trackingNumber;
-      if (options?.trackingUrl) order.tracking.trackingUrl = options.trackingUrl;
-      if (options?.estimatedDeliveryDate)
-        order.tracking.estimatedDeliveryDate = options.estimatedDeliveryDate;
-      order.tracking.shippedAt = new Date();
-    }
 
-    // Delivered
-    if (newStatus === "delivered") {
-      if (!order.tracking) order.tracking = {};
-      order.tracking.deliveredAt = new Date();
-    }
+      // Shipped sets tracking telemetry
+      if (newStatus === "shipped") {
+        if (!order.tracking) {
+          order.tracking = {};
+        }
+        if (options?.carrier) order.tracking.carrier = options.carrier;
+        if (options?.trackingNumber) order.tracking.trackingNumber = options.trackingNumber;
+        if (options?.trackingUrl) order.tracking.trackingUrl = options.trackingUrl;
+        if (options?.estimatedDeliveryDate)
+          order.tracking.estimatedDeliveryDate = options.estimatedDeliveryDate;
+        order.tracking.shippedAt = new Date();
+      }
 
-    order.status = newStatus;
-    order.statusHistory.push({
-      fromStatus: currentStatus,
-      toStatus: newStatus,
-      changedBy: adminUser.email || adminUser.id,
-      role: adminUser.role || "admin",
-      reason: options?.reason || `Status updated to ${newStatus}`,
-      timestamp: new Date(),
-    });
+      // Delivered
+      if (newStatus === "delivered") {
+        if (!order.tracking) order.tracking = {};
+        order.tracking.deliveredAt = new Date();
+      }
 
-    await order.save();
-
-    // Release/revert coupon reservation or redemption consistently on cancellation or refund
-    if (
-      mongoose.connection.readyState === 1 &&
-      (newStatus === "refunded" || newStatus === "cancelled") &&
-      order.couponCode
-    ) {
-      await couponService.releaseCouponReservation(order.couponCode, {
-        orderId: order._id.toString(),
-        customerEmail: order.customerEmail,
-        reason: "cancelled",
+      order.status = newStatus;
+      order.statusHistory.push({
+        fromStatus: currentStatus,
+        toStatus: newStatus,
+        changedBy: adminUser.email || adminUser.id,
+        role: adminUser.role || "admin",
+        reason: options?.reason || `Status updated to ${newStatus}`,
+        timestamp: new Date(),
       });
-    }
+
+      await order.save({ session });
+
+      // Release/revert coupon reservation or redemption consistently on cancellation or refund
+      if (
+        mongoose.connection.readyState === 1 &&
+        (newStatus === "refunded" || newStatus === "cancelled") &&
+        order.couponCode
+      ) {
+        await couponService.releaseCouponReservation(
+          order.couponCode,
+          {
+            orderId: order._id.toString(),
+            customerEmail: order.customerEmail,
+            reason: "cancelled",
+          },
+          session
+        );
+      }
+    });
 
     return this.toOrderDto(order);
   }
@@ -1126,29 +1270,41 @@ export class CheckoutService {
     }
 
     const previousStatus = order.status;
-    await this.releaseOrderStock(order, reason || "Order cancelled", userId || guestId || "user");
+    await this.runInCheckoutTransaction(async (session) => {
+      await this.releaseOrderStock(
+        order,
+        reason || "Order cancelled",
+        userId || guestId || "user",
+        session
+      );
 
-    if (mongoose.connection.readyState === 1 && order.couponCode) {
-      await couponService.releaseCouponReservation(order.couponCode, {
-        orderId: order._id.toString(),
-        customerEmail: order.customerEmail,
-        reason: "cancelled",
+      if (mongoose.connection.readyState === 1 && order.couponCode) {
+        await couponService.releaseCouponReservation(
+          order.couponCode,
+          {
+            orderId: order._id.toString(),
+            customerEmail: order.customerEmail,
+            reason: "cancelled",
+          },
+          session
+        );
+      }
+
+      order.status = "cancelled";
+      order.cancelReason =
+        reason || (isAdmin ? "Cancelled by administrator" : "Cancelled by patron");
+      order.cancelledAt = new Date();
+      order.statusHistory.push({
+        fromStatus: previousStatus,
+        toStatus: "cancelled",
+        changedBy: userId || guestId || (isAdmin ? "administrator" : "patron"),
+        role: isAdmin ? "admin" : "customer",
+        reason: reason || "Order cancelled",
+        timestamp: new Date(),
       });
-    }
 
-    order.status = "cancelled";
-    order.cancelReason = reason || (isAdmin ? "Cancelled by administrator" : "Cancelled by patron");
-    order.cancelledAt = new Date();
-    order.statusHistory.push({
-      fromStatus: previousStatus,
-      toStatus: "cancelled",
-      changedBy: userId || guestId || (isAdmin ? "administrator" : "patron"),
-      role: isAdmin ? "admin" : "customer",
-      reason: reason || "Order cancelled",
-      timestamp: new Date(),
+      await order.save({ session });
     });
-
-    await order.save();
 
     // Notify customer and publish real-time cancellation
     try {
@@ -1246,7 +1402,8 @@ export class CheckoutService {
   private async releaseOrderStock(
     order: IOrder,
     reason: string,
-    performerId: string
+    performerId: string,
+    session?: mongoose.ClientSession
   ): Promise<void> {
     for (const item of order.items) {
       const invQuery: Record<string, any> = { productId: item.productId };
@@ -1256,41 +1413,51 @@ export class CheckoutService {
         invQuery.variantId = null;
       }
 
-      const inventoryDoc = await Inventory.findOne(invQuery);
+      const inventoryDoc = await Inventory.findOne(invQuery).session(session || null);
       if (inventoryDoc) {
-        const prevReserved = inventoryDoc.reserved;
-        inventoryDoc.reserved = Math.max(0, inventoryDoc.reserved - item.quantity);
-        await inventoryDoc.save();
-
-        await StockMovement.create({
-          inventoryId: inventoryDoc._id,
-          productId: item.productId,
-          variantId: inventoryDoc.variantId || null,
-          sku: item.sku,
-          type: "release",
-          quantity: item.quantity,
-          previousOnHand: inventoryDoc.onHand,
-          newOnHand: inventoryDoc.onHand,
-          previousReserved: prevReserved,
-          newReserved: inventoryDoc.reserved,
-          reason: `Order Cancellation (${order.orderNumber}): ${reason}`,
-          userId: mongoose.Types.ObjectId.isValid(performerId)
-            ? new Types.ObjectId(performerId)
-            : null,
-          userName: order.customerName,
-        });
+        const updatedInv = await Inventory.findOneAndUpdate(
+          { _id: inventoryDoc._id, reserved: { $gte: item.quantity } },
+          { $inc: { reserved: -item.quantity } },
+          { new: true, session }
+        );
+        if (updatedInv) {
+          await StockMovement.create(
+            [
+              {
+                inventoryId: updatedInv._id,
+                productId: item.productId,
+                variantId: updatedInv.variantId || null,
+                sku: item.sku,
+                type: "release",
+                quantity: item.quantity,
+                previousOnHand: updatedInv.onHand,
+                newOnHand: updatedInv.onHand,
+                previousReserved: updatedInv.reserved + item.quantity,
+                newReserved: updatedInv.reserved,
+                reason: `Order Cancellation (${order.orderNumber}): ${reason}`,
+                userId: mongoose.Types.ObjectId.isValid(performerId)
+                  ? new Types.ObjectId(performerId)
+                  : null,
+                userName: order.customerName,
+              },
+            ],
+            { session }
+          );
+        }
       } else {
         // Fallback: restore product or variant stock if separate inventory record not present
-        const product = await Product.findById(item.productId);
-        if (product) {
-          product.stock += item.quantity;
-          if (item.variantId && product.variants) {
-            const v = product.variants.find(
-              (vObj: any) => vObj._id?.toString() === item.variantId?.toString()
-            );
-            if (v) v.stock += item.quantity;
-          }
-          await product.save();
+        if (item.variantId) {
+          await Product.findOneAndUpdate(
+            { _id: item.productId, "variants._id": item.variantId },
+            { $inc: { stock: item.quantity, "variants.$.stock": item.quantity } },
+            { session }
+          );
+        } else {
+          await Product.findOneAndUpdate(
+            { _id: item.productId },
+            { $inc: { stock: item.quantity } },
+            { session }
+          );
         }
       }
     }

@@ -13,6 +13,7 @@ export interface ICouponUsage extends Document {
   status: "reserved" | "applied" | "reverted" | "expired";
   reservedAt?: Date | null;
   expiresAt?: Date | null;
+  nextAttemptAt?: Date | null;
   appliedAt?: Date | null;
   revertedAt?: Date | null;
   createdAt: Date;
@@ -84,6 +85,11 @@ const couponUsageSchema = new Schema<ICouponUsage>(
       default: null,
       index: true,
     },
+    nextAttemptAt: {
+      type: Date,
+      default: null,
+      index: true,
+    },
     appliedAt: {
       type: Date,
       default: null,
@@ -105,6 +111,7 @@ couponUsageSchema.index(
     partialFilterExpression: { orderId: { $type: "objectId" } },
   }
 );
+couponUsageSchema.index({ status: 1, expiresAt: 1, nextAttemptAt: 1 });
 
 export const CouponUsage: mongoose.Model<ICouponUsage> =
   (mongoose.models.CouponUsage as mongoose.Model<ICouponUsage>) ||

@@ -213,7 +213,13 @@ describe("Task 04.1 — Financial Config, Coupon Lifecycle, Idempotency & Legacy
       vi.spyOn(Payment, "find").mockResolvedValue([]);
 
       const sweepResult = await couponService.releaseExpiredReservations(new Date());
-      expect(sweepResult).toEqual({ released: 1, finalized: 1, deferred: 0 });
+      expect(sweepResult).toEqual({
+        scanned: 2,
+        released: 1,
+        finalized: 1,
+        deferred: 0,
+        failed: 0,
+      });
       expect(couponDoc.reservedCount).toBe(0);
       expect(couponDoc.usageCount).toBe(2);
 
@@ -246,7 +252,13 @@ describe("Task 04.1 — Financial Config, Coupon Lifecycle, Idempotency & Legacy
       ]);
 
       const deferredSweep = await couponService.releaseExpiredReservations(new Date());
-      expect(deferredSweep).toEqual({ released: 0, finalized: 0, deferred: 1 });
+      expect(deferredSweep).toEqual({
+        scanned: 1,
+        released: 0,
+        finalized: 0,
+        deferred: 1,
+        failed: 0,
+      });
       expect(couponDoc.reservedCount).toBe(1);
     });
   });

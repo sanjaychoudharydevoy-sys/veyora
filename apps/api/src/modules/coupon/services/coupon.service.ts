@@ -645,22 +645,46 @@ export class CouponService {
   }
 
   /**
-   * 2d. RECOVER ABANDONED PENDING RESERVATIONS (Cursor-paginated, payment-state-aware)
+   * 2d. RECOVER ABANDONED PENDING RESERVATIONS (Cursor-paginated, payment-state-aware, fair retry)
    */
   public async releaseExpiredReservations(
     now: Date = new Date(),
-    batchSize = 50
-  ): Promise<{ released: number; finalized: number; deferred: number }> {
+    batchSize = 50,
+    options?: { maxPages?: number; deferMs?: number }
+  ): Promise<{
+    scanned: number;
+    released: number;
+    finalized: number;
+    deferred: number;
+    failed: number;
+  }> {
+    let scanned = 0;
     let released = 0;
     let finalized = 0;
     let deferred = 0;
+    let failed = 0;
     let lastId: Types.ObjectId | null = null;
-    const maxPages = 20;
+    const maxPages = options?.maxPages ?? 20;
+    const deferMs = options?.deferMs ?? 5 * 60 * 1000;
+
+    const deferRecord = async (usageId: Types.ObjectId): Promise<void> => {
+      if (mongoose.connection.readyState === 1 && typeof CouponUsage.updateOne === "function") {
+        await CouponUsage.updateOne(
+          { _id: usageId, status: "reserved" },
+          { $set: { nextAttemptAt: new Date(now.getTime() + deferMs) } }
+        ).catch(() => undefined);
+      }
+    };
 
     for (let page = 0; page < maxPages; page++) {
       const filter: Record<string, any> = {
         status: "reserved",
         expiresAt: { $lte: now },
+        $or: [
+          { nextAttemptAt: null },
+          { nextAttemptAt: { $lte: now } },
+          { nextAttemptAt: { $exists: false } },
+        ],
       };
       if (lastId) {
         filter._id = { $gt: lastId };
@@ -675,87 +699,103 @@ export class CouponService {
         break;
       }
 
+      scanned += expiredDocs.length;
+
       for (const doc of expiredDocs) {
         lastId = doc._id;
-        if (!doc.orderId) {
-          deferred += 1;
-          logger.error(
-            "COUPON_EXPIRATION_ALERT",
-            "Coupon reservation missing orderId; deferring.",
-            {
-              usageId: doc._id?.toString(),
-              couponCode: doc.couponCode,
-            }
-          );
-          continue;
-        }
+        try {
+          if (!doc.orderId) {
+            await deferRecord(doc._id);
+            deferred += 1;
+            logger.error(
+              "COUPON_EXPIRATION_ALERT",
+              "Coupon reservation missing orderId; deferring.",
+              {
+                usageId: doc._id?.toString(),
+                couponCode: doc.couponCode,
+              }
+            );
+            continue;
+          }
 
-        const order =
-          typeof Order?.findById === "function" ? await Order.findById(doc.orderId) : null;
-        if (!order) {
-          deferred += 1;
-          logger.error(
-            "COUPON_EXPIRATION_ALERT",
-            "Order missing for expired coupon reservation; deferring.",
-            {
-              usageId: doc._id?.toString(),
+          const order =
+            typeof Order?.findById === "function" ? await Order.findById(doc.orderId) : null;
+          if (!order) {
+            await deferRecord(doc._id);
+            deferred += 1;
+            logger.error(
+              "COUPON_EXPIRATION_ALERT",
+              "Order missing for expired coupon reservation; deferring.",
+              {
+                usageId: doc._id?.toString(),
+                orderId: doc.orderId.toString(),
+                couponCode: doc.couponCode,
+              }
+            );
+            continue;
+          }
+
+          const payments =
+            typeof Payment?.find === "function"
+              ? await Payment.find({ orderId: doc.orderId })
+              : typeof Payment?.findOne === "function"
+                ? [await Payment.findOne({ orderId: doc.orderId, status: "successful" })].filter(
+                    Boolean
+                  )
+                : [];
+
+          const hasSuccessfulPayment =
+            order.status === "confirmed" ||
+            payments.some((p: any) => p && p.status === "successful");
+          if (hasSuccessfulPayment) {
+            await this.finalizeCouponRedemption(doc.couponCode, doc.orderId.toString());
+            finalized += 1;
+            continue;
+          }
+
+          if (order.status === "cancelled") {
+            await this.releaseCouponReservation(doc.couponCode, {
               orderId: doc.orderId.toString(),
-              couponCode: doc.couponCode,
-            }
+              customerEmail: doc.customerEmail,
+              reason: "cancelled",
+            });
+            released += 1;
+            continue;
+          }
+
+          const hasUncertainPayment = payments.some(
+            (p: any) => p && (p.status === "pending" || p.status === "processing")
           );
-          continue;
-        }
+          if (hasUncertainPayment) {
+            await deferRecord(doc._id);
+            deferred += 1;
+            logger.warn(
+              "COUPON_EXPIRATION_DEFERRED",
+              "Deferring coupon reservation release because payment is pending/processing.",
+              {
+                orderId: doc.orderId.toString(),
+                couponCode: doc.couponCode,
+              }
+            );
+            continue;
+          }
 
-        const payments =
-          typeof Payment?.find === "function"
-            ? await Payment.find({ orderId: doc.orderId })
-            : typeof Payment?.findOne === "function"
-              ? [await Payment.findOne({ orderId: doc.orderId, status: "successful" })].filter(
-                  Boolean
-                )
-              : [];
-
-        const hasSuccessfulPayment =
-          order.status === "confirmed" || payments.some((p: any) => p && p.status === "successful");
-        if (hasSuccessfulPayment) {
-          await this.finalizeCouponRedemption(doc.couponCode, doc.orderId.toString());
-          finalized += 1;
-          continue;
-        }
-
-        if (order.status === "cancelled") {
+          // Either all payments definitively failed OR no payment was ever initiated for this expired pending order
           await this.releaseCouponReservation(doc.couponCode, {
             orderId: doc.orderId.toString(),
             customerEmail: doc.customerEmail,
-            reason: "cancelled",
+            reason: "expired",
           });
           released += 1;
-          continue;
+        } catch (err) {
+          failed += 1;
+          await deferRecord(doc._id);
+          logger.error("COUPON_EXPIRATION_ERROR", "Failed processing expired coupon reservation.", {
+            usageId: doc._id?.toString(),
+            couponCode: doc.couponCode,
+            err,
+          });
         }
-
-        const hasUncertainPayment = payments.some(
-          (p: any) => p && (p.status === "pending" || p.status === "processing")
-        );
-        if (hasUncertainPayment) {
-          deferred += 1;
-          logger.warn(
-            "COUPON_EXPIRATION_DEFERRED",
-            "Deferring coupon reservation release because payment is pending/processing.",
-            {
-              orderId: doc.orderId.toString(),
-              couponCode: doc.couponCode,
-            }
-          );
-          continue;
-        }
-
-        // Either all payments definitively failed OR no payment was ever initiated for this expired pending order
-        await this.releaseCouponReservation(doc.couponCode, {
-          orderId: doc.orderId.toString(),
-          customerEmail: doc.customerEmail,
-          reason: "expired",
-        });
-        released += 1;
       }
 
       if (expiredDocs.length < batchSize) {
@@ -763,7 +803,15 @@ export class CouponService {
       }
     }
 
-    return { released, finalized, deferred };
+    logger.info("COUPON_EXPIRATION_SWEEP", "Completed API coupon reservation expiration sweep", {
+      scanned,
+      released,
+      finalized,
+      deferred,
+      failed,
+    });
+
+    return { scanned, released, finalized, deferred, failed };
   }
 
   /**

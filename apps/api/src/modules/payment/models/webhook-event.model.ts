@@ -9,6 +9,10 @@ export interface IWebhookEvent extends Document {
   payload: Record<string, unknown>;
   status: "processing" | "processed" | "ignored" | "failed";
   error?: string | null;
+  processingAt?: Date | null;
+  leaseExpiresAt?: Date | null;
+  attemptCount: number;
+  lastErrorAt?: Date | null;
   processedAt: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -48,6 +52,24 @@ const webhookEventSchema = new Schema<IWebhookEvent>(
       type: String,
       default: null,
     },
+    processingAt: {
+      type: Date,
+      default: null,
+    },
+    leaseExpiresAt: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+    attemptCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    lastErrorAt: {
+      type: Date,
+      default: null,
+    },
     processedAt: {
       type: Date,
       default: Date.now,
@@ -58,6 +80,7 @@ const webhookEventSchema = new Schema<IWebhookEvent>(
   }
 );
 
+webhookEventSchema.index({ status: 1, leaseExpiresAt: 1 });
 webhookEventSchema.index({ createdAt: -1 });
 
 export const WebhookEvent = mongoose.model<IWebhookEvent>("WebhookEvent", webhookEventSchema);

@@ -151,6 +151,7 @@ jobs:
           RAZORPAY_WEBHOOK_SECRET: "ci_webhook_secret_12345678"
         run: |
           npx vitest run src/__tests__/coupon-idempotency.integration.test.ts src/__tests__/distributed-refresh.integration.test.ts --workspace=@veyora/api
+          npx vitest run src/__tests__/coupon-expiration.integration.test.ts --workspace=@veyora/worker
 
   build:
     name: Production Monorepo Build

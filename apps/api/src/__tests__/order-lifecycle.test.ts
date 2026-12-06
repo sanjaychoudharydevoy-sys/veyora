@@ -21,6 +21,7 @@ function mockQuery<T>(execFn: () => Promise<T> | T) {
     sort: vi.fn(() => queryObj),
     skip: vi.fn(() => queryObj),
     limit: vi.fn(() => queryObj),
+    session: vi.fn(() => queryObj),
     then: (resolve: (val: T) => any, reject?: (err: any) => any) => {
       try {
         return Promise.resolve(execFn()).then(resolve, reject);
@@ -199,6 +200,23 @@ vi.mock("../modules/inventory/models/inventory.model", () => ({
         );
       })
     ),
+    findOneAndUpdate: vi.fn(async (filter: any, update: any) => {
+      const inv = mockInventory.find((item) => {
+        if (filter?._id && item._id.toString() !== filter._id.toString()) return false;
+        if (filter?.productId && item.productId.toString() !== filter.productId.toString()) {
+          return false;
+        }
+        if (filter?.reserved?.$gte !== undefined && item.reserved < filter.reserved.$gte) {
+          return false;
+        }
+        return true;
+      });
+      if (!inv) return null;
+      if (update?.$inc?.reserved !== undefined) {
+        inv.reserved += update.$inc.reserved;
+      }
+      return inv;
+    }),
   },
 }));
 
@@ -206,6 +224,10 @@ vi.mock("../modules/inventory/models/inventory.model", () => ({
 vi.mock("../modules/inventory/models/stock-movement.model", () => ({
   StockMovement: {
     create: vi.fn(async (data: any) => {
+      if (Array.isArray(data)) {
+        mockStockMovements.push(...data);
+        return data;
+      }
       mockStockMovements.push(data);
       return data;
     }),
