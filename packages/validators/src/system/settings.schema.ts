@@ -11,13 +11,20 @@ export const updateSettingsSchema = z.object({
       "Only INR currency is currently supported"
     ),
   freeShippingThreshold: z.coerce.number().min(0, "Threshold must be non-negative"),
-  standardShippingFee: z.coerce.number().min(0, "Standard shipping fee must be non-negative"),
-  expressShippingFee: z.coerce.number().min(0, "Express shipping fee must be non-negative"),
+  standardShippingFee: z.coerce
+    .number()
+    .min(0, "Standard shipping fee must be non-negative")
+    .optional(),
+  expressShippingFee: z.coerce
+    .number()
+    .min(0, "Express shipping fee must be non-negative")
+    .optional(),
   taxRate: z.coerce
     .number()
     .min(0, "Tax rate must be >= 0")
-    .max(1, "Tax rate must be a decimal <= 1 (e.g. 0.18 for 18%)"),
-  taxInclusive: z.boolean().default(false),
+    .max(1, "Tax rate must be a decimal <= 1 (e.g. 0.18 for 18%)")
+    .optional(),
+  taxInclusive: z.boolean().optional(),
   enableExpress: z.boolean(),
 });
 

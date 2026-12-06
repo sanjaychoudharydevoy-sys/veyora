@@ -45,10 +45,18 @@ export class SystemService {
     setting.storeName = input.storeName;
     setting.currency = input.currency;
     setting.freeShippingThreshold = input.freeShippingThreshold;
-    setting.standardShippingFee = input.standardShippingFee;
-    setting.expressShippingFee = input.expressShippingFee;
-    setting.taxRate = input.taxRate;
-    setting.taxInclusive = Boolean(input.taxInclusive);
+    if (typeof input.standardShippingFee === "number") {
+      setting.standardShippingFee = input.standardShippingFee;
+    }
+    if (typeof input.expressShippingFee === "number") {
+      setting.expressShippingFee = input.expressShippingFee;
+    }
+    if (typeof input.taxRate === "number") {
+      setting.taxRate = input.taxRate;
+    }
+    if (typeof input.taxInclusive === "boolean") {
+      setting.taxInclusive = input.taxInclusive;
+    }
     setting.enableExpress = input.enableExpress;
     await setting.save();
 
