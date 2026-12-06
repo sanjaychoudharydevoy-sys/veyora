@@ -10,7 +10,7 @@ import {
 import { logger } from "@veyora/utils";
 import { env } from "./config/env";
 import { redisConnection, ensureRedisReady } from "./queues/connection";
-import { closeAllQueues } from "./queues/queue-manager";
+import { closeAllQueues, getQueue } from "./queues/queue-manager";
 import { connectMongo, disconnectMongo } from "./infrastructure/mongodb/mongo-connection";
 import { closeRedisEmitter } from "./infrastructure/socket/redis-emitter";
 import { processSystemJob } from "./processors/sample.processor";
@@ -109,6 +109,19 @@ export async function startWorker(): Promise<Worker[]> {
 
   registered.forEach(attachWorkerListeners);
   activeWorkers.push(...registered);
+
+  // Register idempotent BullMQ scheduler for abandoned coupon reservation sweeps
+  const systemQueue = getQueue(QUEUES.SYSTEM);
+  if (typeof systemQueue?.upsertJobScheduler === "function") {
+    await systemQueue.upsertJobScheduler(
+      "coupon-reservation-expiry-sweep",
+      { every: 5 * 60 * 1000 },
+      {
+        name: "coupon:release-expired",
+        data: { type: "coupon:release-expired" },
+      }
+    );
+  }
 
   // 4. Emit WORKER_READY only after config, DB, Redis, and workers are all ready
   logger.info(

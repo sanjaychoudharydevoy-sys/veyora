@@ -1,13 +1,14 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import mongoose from "mongoose";
-import { PricingService } from "../modules/pricing/pricing.service";
+import { PricingService, DEFAULT_PRICING_CONFIG } from "../modules/pricing/pricing.service";
 import { Setting } from "../modules/system/models/setting.model";
 import { CouponService } from "../modules/coupon/services/coupon.service";
 import { Coupon } from "../modules/coupon/models/coupon.model";
 import { CouponUsage } from "../modules/coupon/models/coupon-usage.model";
 import { CheckoutService } from "../modules/checkout/services/checkout.service";
 import { Order } from "../modules/checkout/models/order.model";
+import { Payment } from "../modules/payment/models/payment.model";
 import { Product } from "../modules/catalog/models/product.model";
 import { Inventory } from "../modules/inventory/models/inventory.model";
 import { cartService } from "../modules/cart/services/cart.service";
@@ -20,9 +21,11 @@ describe("Task 04.1 — Financial Config, Coupon Lifecycle, Idempotency & Legacy
   describe("1. Pricing Configuration Fail-Closed (No Silent Defaults)", () => {
     const pricing = new PricingService();
 
-    it("throws PRICING_CONFIGURATION_MISSING (422) and PRICING_INFRASTRUCTURE_UNAVAILABLE (503) when DB is connected", async () => {
-      const readySpy = vi.spyOn(mongoose.connection, "readyState", "get").mockReturnValue(1);
+    it("handles missing/invalid settings, DB outage, and disconnected/connecting/disconnecting states fail-closed", async () => {
+      const readySpy = vi.spyOn(mongoose.connection, "readyState", "get");
       try {
+        readySpy.mockReturnValue(1);
+
         vi.spyOn(Setting, "findOne").mockResolvedValueOnce(null);
         await expect(pricing.getPricingConfig()).rejects.toMatchObject({
           statusCode: 422,
@@ -34,9 +37,37 @@ describe("Task 04.1 — Financial Config, Coupon Lifecycle, Idempotency & Legacy
           statusCode: 503,
           code: "PRICING_INFRASTRUCTURE_UNAVAILABLE",
         });
+
+        vi.spyOn(Setting, "findOne").mockResolvedValueOnce({
+          currency: "INR",
+          freeShippingThreshold: 150,
+          standardShippingFee: -10,
+          expressShippingFee: 25,
+          taxRate: 0.08,
+          taxInclusive: false,
+          enableExpress: true,
+        } as any);
+        await expect(pricing.getPricingConfig()).rejects.toMatchObject({
+          statusCode: 422,
+          code: "PRICING_CONFIGURATION_INVALID",
+        });
+
+        for (const state of [0, 2, 3] as const) {
+          readySpy.mockReturnValue(state);
+          await expect(
+            pricing.getPricingConfig(undefined, { enforceConnectedDb: true })
+          ).rejects.toMatchObject({
+            statusCode: 503,
+            code: "PRICING_INFRASTRUCTURE_UNAVAILABLE",
+          });
+        }
       } finally {
         readySpy.mockRestore();
       }
+
+      const injected = new PricingService({ ...DEFAULT_PRICING_CONFIG, taxRate: 0.18 });
+      const resolved = await injected.getPricingConfig();
+      expect(resolved.taxRate).toBe(0.18);
     });
   });
 
@@ -137,26 +168,48 @@ describe("Task 04.1 — Financial Config, Coupon Lifecycle, Idempotency & Legacy
       expect(couponDoc.usageCount).toBe(1);
       expect(usageRecords[0]?.status).toBe("applied");
 
-      // 3. Release expired reservation sweep
+      // 3. Release expired reservation sweep (abandoned vs already-paid order)
       const expiredOrderId = new mongoose.Types.ObjectId();
+      const paidExpiredOrderId = new mongoose.Types.ObjectId();
       usageRecords.push({
         couponCode: "RESERVE10",
         orderId: expiredOrderId,
         customerEmail: "abandoned@veyora.test",
         status: "reserved",
       });
-      couponDoc.reservedCount = 1;
+      usageRecords.push({
+        couponCode: "RESERVE10",
+        orderId: paidExpiredOrderId,
+        customerEmail: "paid@veyora.test",
+        discountAmount: 100,
+        orderTotal: 1000,
+        status: "reserved",
+      });
+      couponDoc.reservedCount = 2;
       vi.spyOn(CouponUsage, "find").mockResolvedValueOnce([
         {
           couponCode: "RESERVE10",
           orderId: expiredOrderId,
           customerEmail: "abandoned@veyora.test",
         } as any,
+        {
+          couponCode: "RESERVE10",
+          orderId: paidExpiredOrderId,
+          customerEmail: "paid@veyora.test",
+        } as any,
       ]);
+      vi.spyOn(Order, "findById").mockImplementation((async (id: any) => {
+        if (id?.toString() === paidExpiredOrderId.toString()) {
+          return { _id: paidExpiredOrderId, status: "confirmed" } as any;
+        }
+        return { _id: expiredOrderId, status: "pending" } as any;
+      }) as any);
+      vi.spyOn(Payment, "findOne").mockResolvedValue(null);
 
-      const releasedCount = await couponService.releaseExpiredReservations(new Date());
-      expect(releasedCount).toBe(1);
+      const sweepResult = await couponService.releaseExpiredReservations(new Date());
+      expect(sweepResult).toEqual({ released: 1, finalized: 1 });
       expect(couponDoc.reservedCount).toBe(0);
+      expect(couponDoc.usageCount).toBe(2);
 
       // Duplicate release is idempotent
       await couponService.releaseCouponReservation("RESERVE10", {
@@ -185,15 +238,26 @@ describe("Task 04.1 — Financial Config, Coupon Lifecycle, Idempotency & Legacy
       idempotencyKey: "idem-key-001",
     };
 
-    it("rejects same owner + same idempotencyKey + different payload with 409 CHECKOUT_IDEMPOTENCY_CONFLICT", async () => {
+    it("rejects same owner + same idempotencyKey + different payload/cart/coupon with 409 CHECKOUT_IDEMPOTENCY_CONFLICT", async () => {
       const userId = new mongoose.Types.ObjectId().toString();
-      const fingerprint = (checkoutService as any).buildCheckoutFingerprint(baseInput);
+      const prodId = new mongoose.Types.ObjectId();
+      const ownerKey = `user:${userId}`;
+      const cartStub = {
+        items: [{ productId: prodId, variantId: null, quantity: 1 }],
+        couponCode: "SAVE10",
+      };
+      const fingerprint = (checkoutService as any).buildCheckoutFingerprint(
+        ownerKey,
+        baseInput,
+        cartStub
+      );
 
-      vi.spyOn(Order, "findOne").mockResolvedValueOnce({
+      vi.spyOn(cartService, "getOrCreateCart").mockResolvedValue(cartStub as any);
+      vi.spyOn(Order, "findOne").mockResolvedValue({
         _id: new mongoose.Types.ObjectId(),
         orderNumber: "VY-ORD-777777",
         userId: new mongoose.Types.ObjectId(userId),
-        ownerKey: `user:${userId}`,
+        ownerKey,
         customerEmail: "patron@veyora.test",
         customerName: "Aarav Mehta",
         items: [],
@@ -210,6 +274,7 @@ describe("Task 04.1 — Financial Config, Coupon Lifecycle, Idempotency & Legacy
         requestFingerprint: fingerprint,
       } as any);
 
+      // Different shippingMethod
       await expect(
         checkoutService.createOrder(userId, undefined, {
           ...baseInput,
@@ -219,14 +284,38 @@ describe("Task 04.1 — Financial Config, Coupon Lifecycle, Idempotency & Legacy
         statusCode: 409,
         code: "CHECKOUT_IDEMPOTENCY_CONFLICT",
       });
+
+      // Changed coupon
+      vi.spyOn(cartService, "getOrCreateCart").mockResolvedValueOnce({
+        ...cartStub,
+        couponCode: "OTHER20",
+      } as any);
+      await expect(checkoutService.createOrder(userId, undefined, baseInput)).rejects.toMatchObject(
+        {
+          statusCode: 409,
+          code: "CHECKOUT_IDEMPOTENCY_CONFLICT",
+        }
+      );
+
+      // Changed quantity
+      vi.spyOn(cartService, "getOrCreateCart").mockResolvedValueOnce({
+        ...cartStub,
+        items: [{ productId: prodId, variantId: null, quantity: 2 }],
+      } as any);
+      await expect(checkoutService.createOrder(userId, undefined, baseInput)).rejects.toMatchObject(
+        {
+          statusCode: 409,
+          code: "CHECKOUT_IDEMPOTENCY_CONFLICT",
+        }
+      );
     });
 
     it("scopes idempotency to ownerKey so different users never receive each other's orders", async () => {
       const userB = new mongoose.Types.ObjectId().toString();
-      const findOneSpy = vi.spyOn(Order, "findOne").mockResolvedValueOnce(null);
       vi.spyOn(cartService, "getOrCreateCart").mockResolvedValueOnce({
         items: [],
       } as any);
+      const findOneSpy = vi.spyOn(Order, "findOne").mockResolvedValueOnce(null);
 
       await expect(checkoutService.createOrder(userB, undefined, baseInput)).rejects.toMatchObject({
         statusCode: 400,

@@ -1,7 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { ClientSession, Types } from "mongoose";
+import mongoose, { ClientSession, Types } from "mongoose";
 import { Coupon, ICoupon } from "../models/coupon.model";
 import { CouponUsage } from "../models/coupon-usage.model";
+import { Order } from "../../checkout/models/order.model";
+import { Payment } from "../../payment/models/payment.model";
 import {
   CouponDto,
   CouponStatus,
@@ -236,8 +238,42 @@ export class CouponService {
 
   private static readonly RESERVATION_TTL_MS = 30 * 60 * 1000;
 
+  private async runInCouponTransaction<T>(
+    operation: (session?: ClientSession) => Promise<T>,
+    externalSession?: ClientSession
+  ): Promise<T> {
+    if (externalSession) {
+      return operation(externalSession);
+    }
+
+    if (mongoose.connection.readyState === 1 && typeof mongoose.startSession === "function") {
+      const mongoSession = await mongoose.startSession();
+      try {
+        let result!: T;
+        await mongoSession.withTransaction(async () => {
+          result = await operation(mongoSession);
+        });
+        return result;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("Transaction numbers are only allowed on a replica set")) {
+          logger.warn(
+            "COUPON",
+            "MongoDB standalone topology detected; executing coupon operation with compensating rollback."
+          );
+          return operation(undefined);
+        }
+        throw err;
+      } finally {
+        await mongoSession.endSession();
+      }
+    }
+
+    return operation(undefined);
+  }
+
   /**
-   * 2a. RESERVE COUPON CAPACITY ON PENDING ORDER CREATION (Atomic, Idempotent, Transaction-Aware)
+   * 2a. RESERVE COUPON CAPACITY ON PENDING ORDER CREATION (Atomic Global + Per-Customer, Transaction-Aware)
    */
   public async reserveCouponUsage(
     code: string,
@@ -249,7 +285,7 @@ export class CouponService {
       discountAmount: number;
       orderTotal: number;
     },
-    session?: ClientSession
+    externalSession?: ClientSession
   ): Promise<void> {
     const cleanCode = code.trim().toUpperCase();
     const patronId = (usage.userId || usage.customerEmail).toLowerCase().trim();
@@ -257,188 +293,263 @@ export class CouponService {
       ? new Types.ObjectId(usage.orderId)
       : null;
 
-    if (orderObjId) {
-      const existingUsage = await CouponUsage.findOne({
-        couponCode: cleanCode,
-        orderId: orderObjId,
-        status: { $in: ["reserved", "applied"] },
-      }).session(session || null);
-      if (existingUsage) {
-        return; // Idempotent retry for the same order
+    await this.runInCouponTransaction(async (session) => {
+      if (orderObjId) {
+        const existingUsage = await CouponUsage.findOne({
+          couponCode: cleanCode,
+          orderId: orderObjId,
+          status: { $in: ["reserved", "applied"] },
+        }).session(session || null);
+        if (existingUsage) {
+          return; // Idempotent retry for the same order
+        }
       }
-    }
 
-    const coupon = await Coupon.findOne({ code: cleanCode }).session(session || null);
-    if (!coupon) {
-      throw new NotFoundError(
-        `Coupon code "${cleanCode}" no longer exists.`,
-        undefined,
-        ApiCouponCode.COUPON_NOT_FOUND
-      );
-    }
-
-    if (coupon.perCustomerLimit) {
-      const existingCustomer = coupon.customerUsage.find(
-        (u: any) => u.customerIdOrEmail.toLowerCase() === patronId
-      );
-      const effective = existingCustomer
-        ? existingCustomer.usageCount + (existingCustomer.reservedCount || 0)
-        : 0;
-      if (effective >= coupon.perCustomerLimit) {
-        throw new ConflictError(
-          `You have reached the maximum redemption limit (${coupon.perCustomerLimit}) for coupon "${cleanCode}".`,
+      const coupon = await Coupon.findOne({ code: cleanCode }).session(session || null);
+      if (!coupon) {
+        throw new NotFoundError(
+          `Coupon code "${cleanCode}" no longer exists.`,
           undefined,
-          ApiCouponCode.COUPON_CUSTOMER_LIMIT_EXCEEDED
-        );
-      }
-    }
-
-    const now = new Date();
-    const atomicFilter: Record<string, any> = {
-      _id: coupon._id,
-      isActive: true,
-    };
-    if (coupon.usageLimit) {
-      atomicFilter.$expr = {
-        $lt: [{ $add: ["$usageCount", { $ifNull: ["$reservedCount", 0] }] }, coupon.usageLimit],
-      };
-    }
-
-    if (typeof Coupon.findOneAndUpdate === "function") {
-      const updated = await Coupon.findOneAndUpdate(
-        atomicFilter,
-        { $inc: { reservedCount: 1 } },
-        { new: true, session }
-      );
-      if (!updated) {
-        throw new ConflictError(
-          `Coupon "${cleanCode}" has reached its maximum redemption limit.`,
-          undefined,
-          ApiCouponCode.COUPON_USAGE_LIMIT_EXCEEDED
+          ApiCouponCode.COUPON_NOT_FOUND
         );
       }
 
-      const existingCustomer = updated.customerUsage.find(
-        (u: any) => u.customerIdOrEmail.toLowerCase() === patronId
-      );
-      if (existingCustomer) {
-        existingCustomer.reservedCount = (existingCustomer.reservedCount || 0) + 1;
-        existingCustomer.lastUsedAt = now;
-      } else {
-        updated.customerUsage.push({
-          customerIdOrEmail: patronId,
-          usageCount: 0,
-          reservedCount: 1,
-          lastUsedAt: now,
+      const now = new Date();
+      const exprConditions: any[] = [];
+      if (coupon.usageLimit) {
+        exprConditions.push({
+          $lt: [{ $add: ["$usageCount", { $ifNull: ["$reservedCount", 0] }] }, coupon.usageLimit],
         });
       }
-      await updated.save({ session });
-    } else {
-      const effective = coupon.usageCount + (coupon.reservedCount || 0);
-      if (coupon.usageLimit && effective >= coupon.usageLimit) {
-        throw new ConflictError(
-          `Coupon "${cleanCode}" has reached its maximum redemption limit.`,
-          undefined,
-          ApiCouponCode.COUPON_USAGE_LIMIT_EXCEEDED
-        );
+      if (coupon.perCustomerLimit) {
+        exprConditions.push({
+          $lt: [
+            {
+              $reduce: {
+                input: {
+                  $filter: {
+                    input: { $ifNull: ["$customerUsage", []] },
+                    as: "cu",
+                    cond: { $eq: [{ $toLower: "$$cu.customerIdOrEmail" }, patronId] },
+                  },
+                },
+                initialValue: 0,
+                in: {
+                  $add: [
+                    "$$value",
+                    { $add: ["$$this.usageCount", { $ifNull: ["$$this.reservedCount", 0] }] },
+                  ],
+                },
+              },
+            },
+            coupon.perCustomerLimit,
+          ],
+        });
       }
-      coupon.reservedCount = (coupon.reservedCount || 0) + 1;
-      await coupon.save({ session });
-    }
 
-    const usageDoc = new CouponUsage({
-      couponId: coupon._id,
-      couponCode: coupon.code,
-      orderId: orderObjId,
-      orderNumber: usage.orderNumber || null,
-      userId: usage.userId ? new Types.ObjectId(usage.userId) : null,
-      customerEmail: usage.customerEmail.toLowerCase().trim(),
-      discountAmount: usage.discountAmount,
-      orderTotal: usage.orderTotal,
-      status: "reserved",
-      reservedAt: now,
-      expiresAt: new Date(now.getTime() + CouponService.RESERVATION_TTL_MS),
-    });
+      const atomicFilter: Record<string, any> = {
+        _id: coupon._id,
+        isActive: true,
+      };
+      if (exprConditions.length > 0) {
+        atomicFilter.$expr =
+          exprConditions.length === 1 ? exprConditions[0] : { $and: exprConditions };
+      }
 
-    await usageDoc.save({ session });
+      let customerUpdated = false;
+      if (typeof Coupon.findOneAndUpdate === "function") {
+        // Branch 1: Atomically increment existing customer entry (respecting global + per-customer limits)
+        let updated = await Coupon.findOneAndUpdate(
+          {
+            ...atomicFilter,
+            "customerUsage.customerIdOrEmail": patronId,
+          },
+          {
+            $inc: { reservedCount: 1, "customerUsage.$.reservedCount": 1 },
+            $set: { "customerUsage.$.lastUsedAt": now },
+          },
+          { new: true, session }
+        );
+
+        if (updated) {
+          customerUpdated = true;
+        } else {
+          // Branch 2: First-time customer — atomically push new customerUsage entry if not present
+          updated = await Coupon.findOneAndUpdate(
+            {
+              ...atomicFilter,
+              "customerUsage.customerIdOrEmail": { $ne: patronId },
+            },
+            {
+              $inc: { reservedCount: 1 },
+              $push: {
+                customerUsage: {
+                  customerIdOrEmail: patronId,
+                  usageCount: 0,
+                  reservedCount: 1,
+                  lastUsedAt: now,
+                },
+              },
+            },
+            { new: true, session }
+          );
+        }
+
+        if (!updated) {
+          throw new ConflictError(
+            `Coupon "${cleanCode}" has reached its global or per-customer redemption limit.`,
+            undefined,
+            ApiCouponCode.COUPON_USAGE_LIMIT_EXCEEDED
+          );
+        }
+      } else {
+        const effective = coupon.usageCount + (coupon.reservedCount || 0);
+        if (coupon.usageLimit && effective >= coupon.usageLimit) {
+          throw new ConflictError(
+            `Coupon "${cleanCode}" has reached its maximum redemption limit.`,
+            undefined,
+            ApiCouponCode.COUPON_USAGE_LIMIT_EXCEEDED
+          );
+        }
+        coupon.reservedCount = (coupon.reservedCount || 0) + 1;
+        await coupon.save({ session });
+      }
+
+      const usageDoc = new CouponUsage({
+        couponId: coupon._id,
+        couponCode: coupon.code,
+        orderId: orderObjId,
+        orderNumber: usage.orderNumber || null,
+        userId: usage.userId ? new Types.ObjectId(usage.userId) : null,
+        customerEmail: usage.customerEmail.toLowerCase().trim(),
+        discountAmount: usage.discountAmount,
+        orderTotal: usage.orderTotal,
+        status: "reserved",
+        reservedAt: now,
+        expiresAt: new Date(now.getTime() + CouponService.RESERVATION_TTL_MS),
+      });
+
+      try {
+        await usageDoc.save({ session });
+      } catch (usageErr: any) {
+        // Compensate counters only when running without an active MongoDB transaction
+        if (!session && typeof Coupon.findOneAndUpdate === "function") {
+          if (customerUpdated) {
+            await Coupon.findOneAndUpdate(
+              {
+                _id: coupon._id,
+                reservedCount: { $gt: 0 },
+                "customerUsage.customerIdOrEmail": patronId,
+              },
+              { $inc: { reservedCount: -1, "customerUsage.$.reservedCount": -1 } }
+            ).catch(() => undefined);
+          } else {
+            await Coupon.findOneAndUpdate(
+              { _id: coupon._id, reservedCount: { $gt: 0 } },
+              {
+                $inc: { reservedCount: -1 },
+                $pull: { customerUsage: { customerIdOrEmail: patronId, usageCount: 0 } },
+              }
+            ).catch(() => undefined);
+          }
+        }
+        // Duplicate key (11000) on { couponId, orderId } means concurrent duplicate reservation for same order
+        if (usageErr?.code === 11000) {
+          return;
+        }
+        throw usageErr;
+      }
+    }, externalSession);
   }
 
   /**
-   * 2b. FINALIZE COUPON REDEMPTION (After authoritative purchase/payment confirmation)
+   * 2b. FINALIZE COUPON REDEMPTION (Transactional transition: reserved -> applied)
    */
   public async finalizeCouponRedemption(
     code: string,
     orderId: string,
-    session?: ClientSession
+    externalSession?: ClientSession
   ): Promise<void> {
     const cleanCode = code.trim().toUpperCase();
     if (!Types.ObjectId.isValid(orderId)) return;
     const orderObjId = new Types.ObjectId(orderId);
 
-    const alreadyApplied = await CouponUsage.findOne({
-      couponCode: cleanCode,
-      orderId: orderObjId,
-      status: "applied",
-    }).session(session || null);
-    if (alreadyApplied) return;
+    await this.runInCouponTransaction(async (session) => {
+      const alreadyApplied = await CouponUsage.findOne({
+        couponCode: cleanCode,
+        orderId: orderObjId,
+        status: "applied",
+      }).session(session || null);
+      if (alreadyApplied) return;
 
-    const reservedUsage = await CouponUsage.findOneAndUpdate(
-      { couponCode: cleanCode, orderId: orderObjId, status: "reserved" },
-      { $set: { status: "applied", appliedAt: new Date() } },
-      { new: true, session }
-    );
-    if (!reservedUsage) return;
-
-    const coupon = await Coupon.findOne({ code: cleanCode }).session(session || null);
-    if (!coupon) {
-      throw new NotFoundError(
-        `Coupon code "${cleanCode}" no longer exists.`,
-        undefined,
-        ApiCouponCode.COUPON_NOT_FOUND
+      const reservedUsage = await CouponUsage.findOneAndUpdate(
+        { couponCode: cleanCode, orderId: orderObjId, status: "reserved" },
+        { $set: { status: "applied", appliedAt: new Date() } },
+        { new: true, session }
       );
-    }
+      if (!reservedUsage) return;
 
-    const patronId = (
-      reservedUsage.userId?.toString() || reservedUsage.customerEmail
-    ).toLowerCase();
+      const coupon = await Coupon.findOne({ code: cleanCode }).session(session || null);
+      if (!coupon) {
+        throw new NotFoundError(
+          `Coupon code "${cleanCode}" no longer exists.`,
+          undefined,
+          ApiCouponCode.COUPON_NOT_FOUND
+        );
+      }
 
-    coupon.reservedCount = Math.max(0, (coupon.reservedCount || 0) - 1);
-    coupon.usageCount += 1;
+      const patronId = (
+        reservedUsage.userId?.toString() || reservedUsage.customerEmail
+      ).toLowerCase();
 
-    const existingCustomer = coupon.customerUsage.find(
-      (u: any) => u.customerIdOrEmail.toLowerCase() === patronId
-    );
-    if (existingCustomer) {
-      existingCustomer.reservedCount = Math.max(0, (existingCustomer.reservedCount || 0) - 1);
-      existingCustomer.usageCount += 1;
-      existingCustomer.lastUsedAt = new Date();
-    } else {
-      coupon.customerUsage.push({
-        customerIdOrEmail: patronId,
-        usageCount: 1,
-        reservedCount: 0,
-        lastUsedAt: new Date(),
-      });
-    }
+      coupon.reservedCount = Math.max(0, (coupon.reservedCount || 0) - 1);
+      coupon.usageCount += 1;
 
-    coupon.analytics = coupon.analytics || {
-      totalDiscountGiven: 0,
-      totalRevenueGenerated: 0,
-      lastUsedAt: null,
-    };
-    coupon.analytics.totalDiscountGiven = fromPaise(
-      toPaise(coupon.analytics.totalDiscountGiven) + toPaise(reservedUsage.discountAmount)
-    );
-    coupon.analytics.totalRevenueGenerated = fromPaise(
-      toPaise(coupon.analytics.totalRevenueGenerated) + toPaise(reservedUsage.orderTotal)
-    );
-    coupon.analytics.lastUsedAt = new Date();
+      const existingCustomer = coupon.customerUsage.find(
+        (u: any) => u.customerIdOrEmail.toLowerCase() === patronId
+      );
+      if (existingCustomer) {
+        existingCustomer.reservedCount = Math.max(0, (existingCustomer.reservedCount || 0) - 1);
+        existingCustomer.usageCount += 1;
+        existingCustomer.lastUsedAt = new Date();
+      } else {
+        coupon.customerUsage.push({
+          customerIdOrEmail: patronId,
+          usageCount: 1,
+          reservedCount: 0,
+          lastUsedAt: new Date(),
+        });
+      }
 
-    await coupon.save({ session });
+      coupon.analytics = coupon.analytics || {
+        totalDiscountGiven: 0,
+        totalRevenueGenerated: 0,
+        lastUsedAt: null,
+      };
+      coupon.analytics.totalDiscountGiven = fromPaise(
+        toPaise(coupon.analytics.totalDiscountGiven) + toPaise(reservedUsage.discountAmount)
+      );
+      coupon.analytics.totalRevenueGenerated = fromPaise(
+        toPaise(coupon.analytics.totalRevenueGenerated) + toPaise(reservedUsage.orderTotal)
+      );
+      coupon.analytics.lastUsedAt = new Date();
+
+      try {
+        await coupon.save({ session });
+      } catch (err) {
+        if (!session) {
+          await CouponUsage.updateOne(
+            { _id: reservedUsage._id, status: "applied" },
+            { $set: { status: "reserved", appliedAt: null } }
+          ).catch(() => undefined);
+        }
+        throw err;
+      }
+    }, externalSession);
   }
 
   /**
-   * 2c. RELEASE COUPON RESERVATION (Idempotent release on cancellation, payment failure, or expiration)
+   * 2c. RELEASE COUPON RESERVATION (Transactional, Idempotent release on cancellation, payment failure, or expiry)
    */
   public async releaseCouponReservation(
     code: string,
@@ -447,66 +558,105 @@ export class CouponService {
       customerEmail?: string;
       reason?: "cancelled" | "payment_failed" | "expired";
     },
-    session?: ClientSession
+    externalSession?: ClientSession
   ): Promise<void> {
     const cleanCode = code.trim().toUpperCase();
     if (!Types.ObjectId.isValid(release.orderId)) return;
     const orderObjId = new Types.ObjectId(release.orderId);
 
-    const targetStatus = release.reason === "expired" ? "expired" : "reverted";
-    const reservedUsage = await CouponUsage.findOneAndUpdate(
-      { couponCode: cleanCode, orderId: orderObjId, status: "reserved" },
-      { $set: { status: targetStatus, revertedAt: new Date() } },
-      { new: true, session }
-    );
+    await this.runInCouponTransaction(async (session) => {
+      const targetStatus = release.reason === "expired" ? "expired" : "reverted";
+      const reservedUsage = await CouponUsage.findOneAndUpdate(
+        { couponCode: cleanCode, orderId: orderObjId, status: "reserved" },
+        { $set: { status: targetStatus, revertedAt: new Date() } },
+        { new: true, session }
+      );
 
-    if (!reservedUsage) {
-      // If it was already finalized ("applied"), revert via revertCouponUsage; if already released, no-op.
-      const applied = await CouponUsage.findOne({
-        couponCode: cleanCode,
-        orderId: orderObjId,
-        status: "applied",
-      }).session(session || null);
-      if (applied) {
-        await this.revertCouponUsage(
-          cleanCode,
-          { orderId: release.orderId, customerEmail: release.customerEmail },
-          session
+      if (!reservedUsage) {
+        const applied = await CouponUsage.findOne({
+          couponCode: cleanCode,
+          orderId: orderObjId,
+          status: "applied",
+        }).session(session || null);
+        if (applied) {
+          await this.revertCouponUsage(
+            cleanCode,
+            { orderId: release.orderId, customerEmail: release.customerEmail },
+            session
+          );
+        }
+        return;
+      }
+
+      const coupon = await Coupon.findOne({ code: cleanCode }).session(session || null);
+      if (!coupon) {
+        throw new NotFoundError(
+          `Coupon code "${cleanCode}" no longer exists.`,
+          undefined,
+          ApiCouponCode.COUPON_NOT_FOUND
         );
       }
-      return;
-    }
 
-    const coupon = await Coupon.findOne({ code: cleanCode }).session(session || null);
-    if (!coupon) return;
+      coupon.reservedCount = Math.max(0, (coupon.reservedCount || 0) - 1);
+      const patronId = (
+        reservedUsage.userId?.toString() ||
+        release.customerEmail ||
+        reservedUsage.customerEmail
+      ).toLowerCase();
+      const existingCustomer = coupon.customerUsage.find(
+        (u: any) => u.customerIdOrEmail.toLowerCase() === patronId
+      );
+      if (existingCustomer && (existingCustomer.reservedCount || 0) > 0) {
+        existingCustomer.reservedCount = Math.max(0, (existingCustomer.reservedCount || 0) - 1);
+      }
 
-    coupon.reservedCount = Math.max(0, (coupon.reservedCount || 0) - 1);
-    const patronId = (
-      reservedUsage.userId?.toString() ||
-      release.customerEmail ||
-      reservedUsage.customerEmail
-    ).toLowerCase();
-    const existingCustomer = coupon.customerUsage.find(
-      (u: any) => u.customerIdOrEmail.toLowerCase() === patronId
-    );
-    if (existingCustomer && (existingCustomer.reservedCount || 0) > 0) {
-      existingCustomer.reservedCount = Math.max(0, (existingCustomer.reservedCount || 0) - 1);
-    }
-    await coupon.save({ session });
+      try {
+        await coupon.save({ session });
+      } catch (err) {
+        if (!session) {
+          await CouponUsage.updateOne(
+            { _id: reservedUsage._id, status: targetStatus },
+            { $set: { status: "reserved", revertedAt: null } }
+          ).catch(() => undefined);
+        }
+        throw err;
+      }
+    }, externalSession);
   }
 
   /**
-   * 2d. RECOVER ABANDONED PENDING RESERVATIONS (Durable expiration sweep)
+   * 2d. RECOVER ABANDONED PENDING RESERVATIONS (Bounded batch + authoritative Order/Payment check)
    */
-  public async releaseExpiredReservations(now: Date = new Date()): Promise<number> {
-    const expiredDocs = await CouponUsage.find({
+  public async releaseExpiredReservations(
+    now: Date = new Date(),
+    batchSize = 50
+  ): Promise<{ released: number; finalized: number }> {
+    const query = CouponUsage.find({
       status: "reserved",
       expiresAt: { $lte: now },
     });
+    const expiredDocs =
+      typeof query.limit === "function" ? await query.limit(batchSize) : await query;
 
     let released = 0;
+    let finalized = 0;
+
     for (const doc of expiredDocs) {
       if (!doc.orderId) continue;
+
+      const order =
+        typeof Order?.findById === "function" ? await Order.findById(doc.orderId) : null;
+      const successfulPayment =
+        typeof Payment?.findOne === "function"
+          ? await Payment.findOne({ orderId: doc.orderId, status: "successful" })
+          : null;
+
+      if (order?.status === "confirmed" || successfulPayment) {
+        await this.finalizeCouponRedemption(doc.couponCode, doc.orderId.toString());
+        finalized += 1;
+        continue;
+      }
+
       await this.releaseCouponReservation(doc.couponCode, {
         orderId: doc.orderId.toString(),
         customerEmail: doc.customerEmail,
@@ -514,7 +664,8 @@ export class CouponService {
       });
       released += 1;
     }
-    return released;
+
+    return { released, finalized };
   }
 
   /**

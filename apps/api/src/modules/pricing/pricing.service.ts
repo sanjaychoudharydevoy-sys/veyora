@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import { PricingSnapshotDto } from "@veyora/types";
 import { AppError, BadRequestError } from "@veyora/utils";
+import { env } from "../../config/env";
 import { Setting } from "../system/models/setting.model";
 
 export interface PricingLineItem {
@@ -83,20 +84,36 @@ export function fromPaise(paise: number): number {
 }
 
 export class PricingService {
+  constructor(private readonly injectedConfig?: PricingConfigSnapshot) {}
+
   /**
    * Loads persisted store pricing configuration from MongoDB `Setting`.
-   * - Never substitutes defaults on database infrastructure failure (throws 503).
-   * - Fails with PRICING_CONFIGURATION_MISSING when MongoDB is connected and no valid Setting exists.
-   * - Permits DEFAULT_PRICING_CONFIG only in isolated unit tests without a DB connection.
+   * - Production/staging/development never substitute defaults when MongoDB is not connected (throws 503).
+   * - Never substitutes defaults on database query failure (throws 503).
+   * - Fails with 422 PRICING_CONFIGURATION_MISSING when MongoDB is connected and no valid Setting exists.
+   * - Permits injected testConfig or isolated test-env defaults only in `NODE_ENV === "test"`.
    */
   public async getPricingConfig(
-    override?: Partial<PricingConfigSnapshot>
+    override?: Partial<PricingConfigSnapshot>,
+    options?: { enforceConnectedDb?: boolean }
   ): Promise<PricingConfigSnapshot> {
+    if (this.injectedConfig) {
+      return { ...this.injectedConfig, ...override };
+    }
+
     if (mongoose.connection.readyState !== 1) {
-      return {
-        ...DEFAULT_PRICING_CONFIG,
-        ...override,
-      };
+      if (env.NODE_ENV === "test" && !options?.enforceConnectedDb) {
+        return {
+          ...DEFAULT_PRICING_CONFIG,
+          ...override,
+        };
+      }
+
+      throw new AppError({
+        message: "Pricing configuration database is unavailable.",
+        statusCode: 503,
+        code: "PRICING_INFRASTRUCTURE_UNAVAILABLE",
+      });
     }
 
     let doc;
@@ -127,7 +144,16 @@ export class PricingService {
     }
 
     const currency = doc.currency?.toUpperCase().startsWith("INR") ? "INR" : doc.currency;
-    if (!currency || doc.taxRate < 0 || doc.taxRate > 1 || doc.freeShippingThreshold < 0) {
+    if (
+      !currency ||
+      doc.taxRate < 0 ||
+      doc.taxRate > 1 ||
+      doc.freeShippingThreshold < 0 ||
+      doc.standardShippingFee < 0 ||
+      doc.expressShippingFee < 0 ||
+      typeof doc.taxInclusive !== "boolean" ||
+      typeof doc.enableExpress !== "boolean"
+    ) {
       throw new AppError({
         message: "Store pricing configuration contains invalid bounds.",
         statusCode: 422,
@@ -141,8 +167,8 @@ export class PricingService {
       standardShippingFee: doc.standardShippingFee,
       expressShippingFee: doc.expressShippingFee,
       taxRate: doc.taxRate,
-      taxInclusive: Boolean(doc.taxInclusive),
-      enableExpress: Boolean(doc.enableExpress),
+      taxInclusive: doc.taxInclusive,
+      enableExpress: doc.enableExpress,
       ...override,
     };
   }

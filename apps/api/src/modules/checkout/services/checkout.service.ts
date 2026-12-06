@@ -428,30 +428,34 @@ export class CheckoutService {
           : null;
     const cleanIdempotencyKey = input.idempotencyKey ? input.idempotencyKey.trim() : null;
 
-    // 1. Scoped Idempotency Check (preliminary fast-path)
+    // 1. Load authoritative server cart and compute canonical request fingerprint
+    const cartDoc = await cartService.getOrCreateCart(userId, guestId);
+
+    // 2. Scoped Idempotency Check (preliminary fast-path)
     if (cleanIdempotencyKey && ownerKey) {
       const existingOrder = await Order.findOne({
         ownerKey,
         idempotencyKey: cleanIdempotencyKey,
       });
       if (existingOrder) {
-        const incomingFingerprint = this.buildCheckoutFingerprint(input);
-        if (
-          existingOrder.requestFingerprint &&
-          existingOrder.requestFingerprint !== incomingFingerprint
-        ) {
-          throw new ConflictError(
-            "Idempotency key has already been used with different checkout parameters.",
-            undefined,
-            "CHECKOUT_IDEMPOTENCY_CONFLICT"
-          );
+        if (cartDoc.items && cartDoc.items.length > 0) {
+          const incomingFingerprint = this.buildCheckoutFingerprint(ownerKey, input, cartDoc);
+          if (
+            existingOrder.requestFingerprint &&
+            existingOrder.requestFingerprint !== incomingFingerprint
+          ) {
+            throw new ConflictError(
+              "Idempotency key has already been used with different checkout parameters.",
+              undefined,
+              "CHECKOUT_IDEMPOTENCY_CONFLICT"
+            );
+          }
         }
         return this.toOrderDto(existingOrder);
       }
     }
 
-    // 2. Cart verification: cannot checkout an empty cart
-    const cartDoc = await cartService.getOrCreateCart(userId, guestId);
+    // 3. Cart verification: cannot checkout an empty cart
     if (!cartDoc.items || cartDoc.items.length === 0) {
       throw new BadRequestError(
         "Cannot place order with an empty shopping bag.",
@@ -689,7 +693,7 @@ export class CheckoutService {
       },
     ];
 
-    const requestFingerprint = this.buildCheckoutFingerprint(input);
+    const requestFingerprint = this.buildCheckoutFingerprint(ownerKey, input, cartDoc);
 
     const order = new Order({
       orderNumber,
@@ -1140,26 +1144,57 @@ export class CheckoutService {
     return this.toOrderDto(order);
   }
 
-  private buildCheckoutFingerprint(input: CreateOrderCheckoutInput): string {
+  private buildCheckoutFingerprint(
+    ownerKey: string | null,
+    input: CreateOrderCheckoutInput,
+    cartDoc?: {
+      items?: { productId: any; variantId?: any; quantity: number }[];
+      couponCode?: string | null;
+    }
+  ): string {
+    const normalizedItems = (cartDoc?.items || [])
+      .map((i) => ({
+        productId: i.productId.toString(),
+        variantId: i.variantId ? i.variantId.toString() : null,
+        quantity: i.quantity,
+      }))
+      .sort((a, b) =>
+        `${a.productId}:${a.variantId || ""}`.localeCompare(`${b.productId}:${b.variantId || ""}`)
+      );
+
     const normalized = {
+      ownerKey: ownerKey || null,
       customerEmail: input.customerEmail.toLowerCase().trim(),
+      customerName: input.customerName.trim(),
       shippingMethod: input.shippingMethod,
+      couponCode: cartDoc?.couponCode ? cartDoc.couponCode.trim().toUpperCase() : null,
+      customerNote: input.customerNote ? input.customerNote.trim() : null,
+      items: normalizedItems,
       shippingAddress: {
+        firstName: (input.shippingAddress.firstName || "").trim(),
+        lastName: (input.shippingAddress.lastName || "").trim(),
         street: input.shippingAddress.street.trim(),
+        apartment: (input.shippingAddress.apartment || "").trim(),
         city: input.shippingAddress.city.trim(),
         state: input.shippingAddress.state.trim(),
         postalCode: input.shippingAddress.postalCode.trim(),
         country: input.shippingAddress.country.trim(),
+        phone: (input.shippingAddress.phone || "").trim(),
       },
       billingAddress:
         input.sameAsShipping || !input.billingAddress
-          ? null
+          ? { sameAsShipping: true }
           : {
+              sameAsShipping: false,
+              firstName: (input.billingAddress.firstName || "").trim(),
+              lastName: (input.billingAddress.lastName || "").trim(),
               street: input.billingAddress.street.trim(),
+              apartment: (input.billingAddress.apartment || "").trim(),
               city: input.billingAddress.city.trim(),
               state: input.billingAddress.state.trim(),
               postalCode: input.billingAddress.postalCode.trim(),
               country: input.billingAddress.country.trim(),
+              phone: (input.billingAddress.phone || "").trim(),
             },
     };
     return createHash("sha256").update(JSON.stringify(normalized)).digest("hex");

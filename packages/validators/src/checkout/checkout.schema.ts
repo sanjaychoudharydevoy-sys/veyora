@@ -39,7 +39,16 @@ export const createOrderCheckoutSchema = z.object({
   sameAsShipping: z.boolean().default(true),
   shippingMethod: z.enum(["standard", "express"]).default("standard"),
   customerNote: z.string().max(500, "Notes cannot exceed 500 characters").trim().optional(),
-  idempotencyKey: z.string().trim().optional(),
+  idempotencyKey: z
+    .string()
+    .trim()
+    .min(1, "Idempotency key cannot be empty")
+    .max(128, "Idempotency key cannot exceed 128 characters")
+    .regex(
+      /^[a-zA-Z0-9_.:-]+$/,
+      "Idempotency key may only contain alphanumeric characters, _, ., :, and -"
+    )
+    .optional(),
 });
 
 export type CreateOrderCheckoutInput = z.input<typeof createOrderCheckoutSchema>;

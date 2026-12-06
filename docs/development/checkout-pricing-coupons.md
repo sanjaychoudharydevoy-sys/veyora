@@ -1,6 +1,6 @@
 # Veyora Checkout, Pricing, Coupons & Cart Architecture
 
-This document covers the server-authoritative cart, pricing, coupon, and checkout flow in `@veyora/api` and `@veyora/web`.
+This document covers the server-authoritative cart, pricing, coupon reservation lifecycle, and checkout idempotency architecture in `@veyora/api`, `@veyora/worker`, and `@veyora/web`.
 
 ---
 
@@ -10,36 +10,26 @@ This document covers the server-authoritative cart, pricing, coupon, and checkou
 - **Guest shoppers:** Carts are owned by the server-issued HMAC-SHA256 signed `HttpOnly` `guest_id` cookie (`verifySignedGuestToken`). Arbitrary client `x-guest-id` values are rejected.
 - **Login / Verification Merge:** `CartService.mergeGuestCartToUser` atomically claims the guest cart (`guestId -> merging:<guestId>`), merges items idempotently (`Math.max` per product/variant), and restores `guestId` if persistence fails. `clearGuestCookie` is called only after merge succeeds.
 
-## 2. Canonical Server-Side Pricing & Monetary Precision
+## 2. Canonical Server-Side Pricing & Fail-Closed Configuration
 
 - **Single Source of Truth:** `PricingService` (`apps/api/src/modules/pricing/pricing.service.ts`) performs all cart and checkout calculations in integer minor units (**paise** via `toPaise` / `fromPaise`) with deterministic `Math.round` rounding.
-- **Zero Client Trust:** Product prices, variant prices, discounts, shipping costs, tax, and payable totals are always computed on the server from live `Product` / `Inventory` / `Coupon` / `Setting` records.
-- **Guards:** Negative prices/quantities are rejected (`INVALID_PRICE`, `INVALID_QUANTITY`), discounts are clamped to the eligible subtotal (`total >= 0`), and zero-priced items are handled cleanly.
+- **Fail-Closed Configuration (`getPricingConfig`):**
+  - **Runtime DB Disconnected (`readyState !== 1`):** In `production`, `staging`, and `development` (or when `enforceConnectedDb: true`), throws `503 PRICING_INFRASTRUCTURE_UNAVAILABLE`. Never substitutes financial defaults during a database outage.
+  - **Missing/Incomplete `Setting` (`readyState === 1`):** Throws `422 PRICING_CONFIGURATION_MISSING`.
+  - **Invalid Bounds:** Throws `422 PRICING_CONFIGURATION_INVALID`.
+  - **Test-Only Configuration:** Isolated unit tests may inject `new PricingService(testConfig)` or use `DEFAULT_PRICING_CONFIG` only when `NODE_ENV === "test"` and `readyState !== 1`.
 
-## 3. Shipping & Tax Configuration
+## 3. Coupon Reservation, Finalization & Expiration Lifecycle
 
-- **Persisted Store Configuration (`Setting`):** `PricingService.getPricingConfig()` reads `freeShippingThreshold`, `standardShippingFee`, `expressShippingFee`, `taxRate`, `taxInclusive`, `enableExpress`, and `currency` from `Setting` (`key: "global_settings"`).
-- **Tax Modes:** Supports both `taxInclusive: false` (tax added on top of discounted subtotal) and `taxInclusive: true` (tax extracted from discounted subtotal without double-charging).
+- **Models:** `Coupon` tracks `usageCount` (confirmed redemptions) separately from `reservedCount` (pending orders), and `customerUsage` tracks per-customer `usageCount` and `reservedCount`. `CouponUsage` enforces a partial unique index on `{ couponId: 1, orderId: 1 }` and tracks `"reserved" | "applied" | "reverted" | "expired"`.
+- **Atomic Reservation (`reserveCouponUsage`):** Runs inside a MongoDB `ClientSession` transaction (with compensating rollback on standalone MongoDB) and enforces **both** global `usageLimit` (`usageCount + reservedCount < usageLimit`) and `perCustomerLimit` inside an atomic `Coupon.findOneAndUpdate` `$expr` filter.
+- **Payment Confirmation Finalization (`finalizeCouponRedemption`):** Called idempotently by `PaymentService.verifyPayment` and `PaymentService.handleWebhook` (`payment.captured` / `order.paid`), transitioning `reserved -> applied` and `reservedCount -> usageCount` inside a transaction.
+- **Failure / Cancellation Release (`releaseCouponReservation`):** Called idempotently on `CheckoutService.cancelOrder` and `PaymentService.handleWebhook` (`payment.failed` when order is still `pending`).
+- **Scheduled Expiration Worker (`@veyora/worker`):** `startWorker()` registers an idempotent BullMQ job scheduler (`coupon-reservation-expiry-sweep`, every 5 minutes on `QUEUES.SYSTEM`) executing `releaseExpiredCouponReservations`. Before releasing an expired `reserved` record in bounded batches (`50`), it re-reads authoritative `Order` and `Payment` state so a paid order crossing expiry is finalized rather than released.
 
-## 4. Coupon Engine & Concurrency Protection
+## 4. Scoped Checkout Idempotency & Legacy `PROMO` Removal
 
-- **Database-Backed Validation:** `CouponService.validateAndCalculateDiscount` validates persisted `Coupon` records (active status, `startsAt` / `expiresAt`, `usageLimit`, `perCustomerLimit`, product/category/exclusion rules, and `minimumOrderAmount`) in integer paise.
-- **Live Cart Coupon Calculation:** `CartService.toCartDto` and `CheckoutService.createOrder` validate the applied `couponCode` directly against live product/variant prices and categories (no `discountPercent` rounding approximation for fixed or capped coupons).
-- **Atomic Redemption & Idempotency:**
-  - `CouponUsage` enforces a partial unique index on `{ couponId: 1, orderId: 1 }` (`orderId` of type `objectId`) so an order cannot redeem a coupon twice.
-  - `CouponService.recordCouponUsage` checks for existing `"applied"` usage on the `orderId`, performs an atomic conditional `Coupon.findOneAndUpdate` (`usageCount < usageLimit`, `isActive: true`), and throws `409 COUPON_USAGE_LIMIT_EXCEEDED` on concurrent exhaustion. `CheckoutService.createOrder` rolls back the pending order if coupon usage recording fails.
-
-## 5. Checkout Idempotency, Pricing Snapshots & Cart Clearing
-
-- **Idempotency:** `CheckoutService.createOrder` deduplicates retries using `Order.findOne({ idempotencyKey })`.
-- **Pricing Snapshot:** `Order.pricingSnapshot` (`PricingSnapshotDto`) persists the exact `currency`, `itemsSubtotal`, `couponDiscount`, `couponCode`, `couponDiscountType`, `shippingCost`, `freeShippingThreshold`, `taxRate`, `taxInclusive`, `taxAmount`, `totalPayable`, and `computedAt` used at order placement.
-- **Cart-Clearing Boundary:** `CheckoutService.createOrder` **preserves** the shopping bag while the order is `pending` payment. The storefront (`apps/web/src/app/checkout/page.tsx`) clears the cart only after backend payment verification (`verifyPaymentAsync`) or status confirmation (`successful`) confirms settlement.
-
-## 6. Testing
-
-Run pricing, coupon, cart, and checkout tests:
-
-```powershell
-npm run build:packages
-npx vitest run src/__tests__/pricing-service.test.ts src/__tests__/coupon.test.ts src/__tests__/cart.test.ts src/__tests__/checkout.test.ts --workspace=@veyora/api
-```
+- **Scoped Key & Fingerprint:** `Order` enforces a partial unique compound index on `{ ownerKey: 1, idempotencyKey: 1 }`. `CheckoutService.buildCheckoutFingerprint` hashes `{ ownerKey, customerEmail, customerName, shippingMethod, couponCode, customerNote, items (productId, variantId, quantity), shippingAddress, billingAddress }`.
+- **Conflict & Race Handling:** Same owner + same key + same fingerprint returns the existing order; changed cart/coupon/address returns `409 CHECKOUT_IDEMPOTENCY_CONFLICT`. Duplicate-key (`11000`) races roll back reserved stock and resolve against the persisted order.
+- **No Legacy `PROMO`:** Unvalidated `cart.discountPercent` without a persisted `couponCode` is ignored.
+- **Cart-Clearing Boundary:** `CheckoutService.createOrder` preserves the cart while the order is `pending` payment; the storefront clears the cart only after backend payment confirmation.

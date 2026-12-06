@@ -26,6 +26,9 @@ vi.mock("../queues/connection.js", () => ({
 
 vi.mock("../queues/queue-manager.js", () => ({
   closeAllQueues: vi.fn().mockResolvedValue(undefined),
+  getQueue: vi.fn(() => ({
+    upsertJobScheduler: vi.fn().mockResolvedValue(undefined),
+  })),
 }));
 
 vi.mock("../infrastructure/socket/redis-emitter.js", () => ({

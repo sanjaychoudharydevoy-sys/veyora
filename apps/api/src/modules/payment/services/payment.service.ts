@@ -23,6 +23,7 @@ import {
 } from "@veyora/utils";
 import crypto from "node:crypto";
 import { notificationService } from "../../notification/services/notification.service";
+import { couponService } from "../../coupon/services/coupon.service";
 import { emailService } from "../../email/email.service";
 import { eventPublisher } from "../../../infrastructure/events/event-publisher";
 
@@ -264,6 +265,10 @@ export class PaymentService {
       await order.save();
     }
 
+    if (order.couponCode) {
+      await couponService.finalizeCouponRedemption(order.couponCode, order._id.toString());
+    }
+
     // Publish real-time notification & enqueue payment confirmation email
     try {
       if (order.userId) {
@@ -388,6 +393,10 @@ export class PaymentService {
               await order.save();
             }
 
+            if (order && order.couponCode && order.status === "confirmed") {
+              await couponService.finalizeCouponRedemption(order.couponCode, order._id.toString());
+            }
+
             if (order) {
               void emailService
                 .sendPaymentConfirmation(
@@ -415,6 +424,15 @@ export class PaymentService {
               timestamp: new Date(),
             };
             await payment.save();
+
+            const order = await Order.findById(payment.orderId);
+            if (order && order.status === "pending" && order.couponCode) {
+              await couponService.releaseCouponReservation(order.couponCode, {
+                orderId: order._id.toString(),
+                customerEmail: order.customerEmail,
+                reason: "payment_failed",
+              });
+            }
           }
         }
       } else if (eventType === "refund.processed") {
@@ -454,6 +472,10 @@ export class PaymentService {
                 timestamp: new Date(),
               });
               await order.save();
+            }
+
+            if (order && order.couponCode && order.status === "confirmed") {
+              await couponService.finalizeCouponRedemption(order.couponCode, order._id.toString());
             }
           }
         }

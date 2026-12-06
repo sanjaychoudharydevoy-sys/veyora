@@ -50,10 +50,51 @@ describe.skipIf(!runRealInfra)(
         }),
       ]);
 
-      const fulfilled = results.filter((r) => r.status === "fulfilled");
-      const rejected = results.filter((r) => r.status === "rejected");
-      expect(fulfilled).toHaveLength(1);
-      expect(rejected).toHaveLength(1);
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
+
+      await CouponUsage.deleteMany({ couponId: coupon._id });
+      await Coupon.deleteOne({ _id: coupon._id });
+    });
+
+    it("prevents concurrent reservations from the same customer exceeding perCustomerLimit", async () => {
+      const code = `CUST-RACE-${Date.now()}`;
+      const coupon = await Coupon.create({
+        code,
+        discountType: "fixed",
+        discountValue: 100,
+        minimumOrderAmount: 0,
+        startsAt: new Date(Date.now() - 60_000),
+        usageLimit: 10,
+        perCustomerLimit: 1,
+        usageCount: 0,
+        reservedCount: 0,
+        isActive: true,
+      });
+
+      const orderA = new mongoose.Types.ObjectId().toString();
+      const orderB = new mongoose.Types.ObjectId().toString();
+
+      const results = await Promise.allSettled([
+        couponService.reserveCouponUsage(code, {
+          orderId: orderA,
+          customerEmail: "same@veyora.test",
+          discountAmount: 100,
+          orderTotal: 1000,
+        }),
+        couponService.reserveCouponUsage(code, {
+          orderId: orderB,
+          customerEmail: "same@veyora.test",
+          discountAmount: 100,
+          orderTotal: 1000,
+        }),
+      ]);
+
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
+
+      const refreshed = await Coupon.findById(coupon._id);
+      expect(refreshed?.reservedCount).toBe(1);
 
       await CouponUsage.deleteMany({ couponId: coupon._id });
       await Coupon.deleteOne({ _id: coupon._id });
