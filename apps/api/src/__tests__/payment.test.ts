@@ -187,7 +187,17 @@ vi.mock("../modules/payment/models/payment.model", () => {
     mockQuery(() => {
       return (
         mockPayments.find((p) => {
-          if (filter?.orderId && p.orderId.toString() !== filter.orderId.toString()) return false;
+          if (filter?.orderId) {
+            if (filter.orderId.$ne) {
+              if (p.orderId.toString() === filter.orderId.$ne.toString()) return false;
+            } else if (p.orderId.toString() !== filter.orderId.toString()) {
+              return false;
+            }
+          }
+          if (filter?.["refunds.idempotencyKey"]) {
+            const key = filter["refunds.idempotencyKey"];
+            if (!(p.refunds || []).some((r: any) => r.idempotencyKey === key)) return false;
+          }
           if (filter?.gatewayOrderId && p.gatewayOrderId !== filter.gatewayOrderId) return false;
           if (filter?.gatewayPaymentId && p.gatewayPaymentId !== filter.gatewayPaymentId)
             return false;
@@ -886,6 +896,7 @@ describe("Phase K — Veyora Payment Integration Tests", () => {
       const res = await request(app)
         .post(`/api/v1/admin/payments/${testOrder._id.toString()}/refund`)
         .set("Authorization", `Bearer ${adminToken}`)
+        .set("X-Idempotency-Key", "rfnd_full_test_key_001")
         .send({
           reason: "Garment damaged during atelier fitting inspection",
         });
@@ -910,6 +921,7 @@ describe("Phase K — Veyora Payment Integration Tests", () => {
       const res = await request(app)
         .post(`/api/v1/admin/payments/${testOrder._id.toString()}/refund`)
         .set("Authorization", `Bearer ${adminToken}`)
+        .set("X-Idempotency-Key", "rfnd_partial_test_key_001")
         .send({
           amount: 500,
           reason: "Courtesy goodwill credit for delayed delivery",
@@ -938,6 +950,7 @@ describe("Phase K — Veyora Payment Integration Tests", () => {
       const res = await request(app)
         .post(`/api/v1/admin/payments/${testOrder._id.toString()}/refund`)
         .set("Authorization", `Bearer ${adminToken}`)
+        .set("X-Idempotency-Key", "rfnd_excess_test_key_001")
         .send({
           amount: 100,
         });
@@ -946,6 +959,23 @@ describe("Phase K — Veyora Payment Integration Tests", () => {
       expect(res.body.success).toBe(false);
       expect(res.body.code).toBe("REFUND_ALREADY_PROCESSED");
       expect(res.body.message).toContain("already been fully refunded");
+    });
+
+    it("should reject missing or malformed refund idempotency key with 400", async () => {
+      const missingRes = await request(app)
+        .post(`/api/v1/admin/payments/${testOrder._id.toString()}/refund`)
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({ amount: 200, reason: "Missing key" });
+      expect(missingRes.status).toBe(400);
+      expect(missingRes.body.code).toBe("REFUND_IDEMPOTENCY_KEY_INVALID");
+
+      const shortRes = await request(app)
+        .post(`/api/v1/admin/payments/${testOrder._id.toString()}/refund`)
+        .set("Authorization", `Bearer ${adminToken}`)
+        .set("X-Idempotency-Key", "short")
+        .send({ amount: 200, reason: "Too short" });
+      expect(shortRes.status).toBe(400);
+      expect(shortRes.body.code).toBe("REFUND_IDEMPOTENCY_KEY_INVALID");
     });
 
     it("should reject customer attempts to access admin refund endpoint with 403 Forbidden", async () => {
@@ -997,6 +1027,176 @@ describe("Phase K — Veyora Payment Integration Tests", () => {
       expect(res.body.data.status).toBe("successful");
       expect(res.body.data.amount).toBe(1575);
       expect(res.body.data.refunds.length).toBe(0);
+    });
+  });
+
+  // ==========================================
+  // 7. RECOVERABLE REFUND INTENTS (ADMIN)
+  // ==========================================
+  describe("7. Recoverable Refund Intents (GET /api/v1/admin/payments/:orderId/refund-intents/recoverable)", () => {
+    let testOrder: any;
+    let paymentRecord: any;
+
+    beforeEach(() => {
+      testOrder = {
+        _id: new mongoose.Types.ObjectId(),
+        orderNumber: "VEY-2026-REC01",
+        userId: customerId,
+        total: 2000,
+        status: "delivered",
+        paymentStatus: "paid",
+        statusHistory: [],
+        save: vi.fn(async function (this: any) {
+          return this;
+        }),
+      };
+      mockOrders.push(testOrder);
+
+      paymentRecord = {
+        _id: new mongoose.Types.ObjectId(),
+        orderId: testOrder._id,
+        orderNumber: testOrder.orderNumber,
+        userId: testOrder.userId,
+        provider: "razorpay",
+        gatewayOrderId: "order_rec_123",
+        gatewayPaymentId: "pay_rec_456",
+        amount: 2000,
+        currency: "INR",
+        status: "successful",
+        attemptCount: 1,
+        refunds: [],
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        save: vi.fn(async function (this: any) {
+          return this;
+        }),
+      };
+      mockPayments.push(paymentRecord);
+    });
+
+    it("returns an empty list when no unresolved refund intents exist without creating any intent", async () => {
+      paymentRecord.refunds.push(
+        {
+          refundId: "ref_done_1",
+          idempotencyKey: "rfnd_done_key_0001",
+          gatewayRefundId: "rfnd_gw_1",
+          amount: 500,
+          reason: "Processed partial",
+          status: "processed",
+          createdAt: new Date("2026-01-01T10:00:00.000Z"),
+        },
+        {
+          refundId: "ref_fail_1",
+          idempotencyKey: "rfnd_fail_key_0001",
+          gatewayRefundId: null,
+          amount: 500,
+          reason: "Failed attempt",
+          status: "failed",
+          createdAt: new Date("2026-01-02T10:00:00.000Z"),
+        }
+      );
+
+      const res = await request(app)
+        .get(`/api/v1/admin/payments/${testOrder._id.toString()}/refund-intents/recoverable`)
+        .set("Authorization", `Bearer ${adminToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data).toEqual({
+        orderId: testOrder._id.toString(),
+        orderNumber: testOrder.orderNumber,
+        paymentId: paymentRecord._id.toString(),
+        recoverableIntents: [],
+      });
+      expect(paymentRecord.refunds.length).toBe(2);
+    });
+
+    it("returns existing intent and ambiguous refund intents sorted newest first", async () => {
+      paymentRecord.refunds.push(
+        {
+          refundId: "ref_intent_old",
+          idempotencyKey: "rfnd_intent_key_001",
+          gatewayRefundId: null,
+          amount: 400,
+          reason: "First partial attempt",
+          status: "intent",
+          createdAt: new Date("2026-01-02T10:00:00.000Z"),
+        },
+        {
+          refundId: "ref_ambig_new",
+          idempotencyKey: "rfnd_ambig_key_002",
+          gatewayRefundId: null,
+          amount: 600,
+          reason: "Timed out gateway call",
+          status: "ambiguous",
+          createdAt: new Date("2026-01-03T12:00:00.000Z"),
+        },
+        {
+          refundId: "ref_processed_ignore",
+          idempotencyKey: "rfnd_proc_key_003",
+          gatewayRefundId: "rfnd_gw_99",
+          amount: 200,
+          reason: "Already settled",
+          status: "processed",
+          createdAt: new Date("2026-01-04T12:00:00.000Z"),
+        }
+      );
+
+      const res = await request(app)
+        .get(`/api/v1/admin/payments/${testOrder._id.toString()}/refund-intents/recoverable`)
+        .set("Authorization", `Bearer ${adminToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.recoverableIntents).toEqual([
+        {
+          refundId: "ref_ambig_new",
+          idempotencyKey: "rfnd_ambig_key_002",
+          amount: 600,
+          reason: "Timed out gateway call",
+          status: "ambiguous",
+          createdAt: "2026-01-03T12:00:00.000Z",
+          requiresReconciliation: true,
+        },
+        {
+          refundId: "ref_intent_old",
+          idempotencyKey: "rfnd_intent_key_001",
+          amount: 400,
+          reason: "First partial attempt",
+          status: "intent",
+          createdAt: "2026-01-02T10:00:00.000Z",
+          requiresReconciliation: false,
+        },
+      ]);
+      expect(paymentRecord.refunds.length).toBe(3);
+    });
+
+    it("rejects unauthenticated and customer access with 401/403", async () => {
+      const unauthRes = await request(app).get(
+        `/api/v1/admin/payments/${testOrder._id.toString()}/refund-intents/recoverable`
+      );
+      expect(unauthRes.status).toBe(401);
+
+      const customerRes = await request(app)
+        .get(`/api/v1/admin/payments/${testOrder._id.toString()}/refund-intents/recoverable`)
+        .set("Authorization", `Bearer ${customerToken}`);
+      expect(customerRes.status).toBe(403);
+      expect(customerRes.body.code).toBe("FORBIDDEN");
+    });
+
+    it("returns 404 when order or payment record is missing", async () => {
+      const missingOrderRes = await request(app)
+        .get(
+          `/api/v1/admin/payments/${new mongoose.Types.ObjectId().toString()}/refund-intents/recoverable`
+        )
+        .set("Authorization", `Bearer ${adminToken}`);
+      expect(missingOrderRes.status).toBe(404);
+
+      mockPayments.pop();
+      const missingPaymentRes = await request(app)
+        .get(`/api/v1/admin/payments/${testOrder._id.toString()}/refund-intents/recoverable`)
+        .set("Authorization", `Bearer ${adminToken}`);
+      expect(missingPaymentRes.status).toBe(404);
     });
   });
 });

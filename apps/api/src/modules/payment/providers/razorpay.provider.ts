@@ -197,11 +197,43 @@ export class RazorpayPaymentProvider implements IPaymentProvider {
     }
 
     try {
-      const refund = await this.razorpayClient.payments.refund(params.paymentId, {
+      const requestBody: Record<string, unknown> = {
         amount: params.amountSubunits,
         notes: params.notes,
         ...(params.receipt ? { receipt: params.receipt } : {}),
-      });
+      };
+
+      const sdkApi = (
+        this.razorpayClient as unknown as {
+          api?: {
+            rq?: {
+              post: (
+                url: string,
+                data: Record<string, unknown>,
+                config?: { headers?: Record<string, string> }
+              ) => Promise<{ data: any }>;
+            };
+          };
+        }
+      ).api;
+
+      let refund: any;
+      if (sdkApi?.rq && typeof sdkApi.rq.post === "function" && params.idempotencyKey) {
+        // Razorpay SDK's `payments.refund` drops custom headers in `api.js` (`allowedHeaders`).
+        // Use the SDK's underlying axios adapter directly to send `X-Refund-Idempotency` as an HTTP header.
+        const response = await sdkApi.rq.post(
+          `/v1/payments/${params.paymentId}/refund`,
+          requestBody,
+          {
+            headers: {
+              "X-Refund-Idempotency": params.idempotencyKey,
+            },
+          }
+        );
+        refund = response?.data;
+      } else {
+        refund = await this.razorpayClient.payments.refund(params.paymentId, requestBody);
+      }
 
       if (!refund?.id || refund.status === "failed") {
         throw new Error(
@@ -232,7 +264,11 @@ export class RazorpayPaymentProvider implements IPaymentProvider {
 
   public async fetchRefunds(paymentId: string): Promise<GatewayRefundResult[]> {
     if (!this.razorpayClient) {
-      return [];
+      throw new AppError({
+        message: "Payment gateway is unavailable for refund reconciliation.",
+        statusCode: 502,
+        code: ApiPaymentCode.REFUND_CREATION_FAILED,
+      });
     }
     try {
       const res = await this.razorpayClient.payments.fetchMultipleRefund(paymentId, {
@@ -251,7 +287,12 @@ export class RazorpayPaymentProvider implements IPaymentProvider {
         paymentId,
         ...this.extractGatewayErrorContext(err),
       });
-      return [];
+      throw new AppError({
+        message: "Unable to fetch refunds from payment gateway for reconciliation.",
+        statusCode: 503,
+        code: ApiPaymentCode.REFUND_CREATION_FAILED,
+        cause: err,
+      });
     }
   }
 }

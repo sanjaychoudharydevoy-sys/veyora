@@ -250,6 +250,13 @@ describe("Task 04.1 — Financial Config, Coupon Lifecycle, Idempotency & Legacy
       vi.spyOn(Payment, "find").mockResolvedValueOnce([
         { orderId: pendingOrderId, status: "pending" } as any,
       ]);
+      vi.spyOn(CouponUsage, "updateOne").mockResolvedValueOnce({
+        acknowledged: true,
+        matchedCount: 1,
+        modifiedCount: 1,
+        upsertedCount: 0,
+        upsertedId: null,
+      } as any);
 
       const deferredSweep = await couponService.releaseExpiredReservations(new Date());
       expect(deferredSweep).toEqual({
@@ -260,6 +267,101 @@ describe("Task 04.1 — Financial Config, Coupon Lifecycle, Idempotency & Legacy
         failed: 0,
       });
       expect(couponDoc.reservedCount).toBe(1);
+    });
+
+    it("handles deferRecord updateOne errors, zero matchedCount, and DB unavailability without swallowing", async () => {
+      const pendingOrderId = new mongoose.Types.ObjectId();
+      const actionableOrderId = new mongoose.Types.ObjectId();
+      const couponId = new mongoose.Types.ObjectId();
+      const usagePendingId = new mongoose.Types.ObjectId();
+      const usageActionableId = new mongoose.Types.ObjectId();
+
+      const docs = [
+        {
+          _id: usagePendingId,
+          couponId,
+          couponCode: "DEFERRAL",
+          orderId: pendingOrderId,
+          customerEmail: "p@veyora.test",
+          discountAmount: 50,
+          orderTotal: 500,
+          status: "reserved",
+          deferCount: 0,
+        },
+        {
+          _id: usageActionableId,
+          couponId,
+          couponCode: "DEFERRAL",
+          orderId: actionableOrderId,
+          customerEmail: "a@veyora.test",
+          discountAmount: 50,
+          orderTotal: 500,
+          status: "reserved",
+          deferCount: 0,
+        },
+      ];
+
+      vi.spyOn(CouponUsage, "find").mockReturnValue({
+        sort: vi.fn().mockReturnValue({
+          limit: vi.fn().mockResolvedValue(docs),
+        }),
+      } as any);
+      vi.spyOn(Order, "findById").mockImplementation(((id: any) => {
+        if (id.toString() === pendingOrderId.toString()) {
+          return Promise.resolve({ _id: pendingOrderId, status: "pending" });
+        }
+        return Promise.resolve({ _id: actionableOrderId, status: "cancelled" });
+      }) as any);
+      vi.spyOn(Payment, "find").mockImplementation(((filter: any) => {
+        if (filter.orderId.toString() === pendingOrderId.toString()) {
+          return Promise.resolve([{ status: "pending" }]);
+        }
+        return Promise.resolve([]);
+      }) as any);
+      const releaseSpy = vi
+        .spyOn(couponService, "releaseCouponReservation")
+        .mockResolvedValue(undefined);
+
+      // 1. updateOne throws during deferral -> failed === 1, deferred === 0, actionable still processed
+      vi.spyOn(CouponUsage, "updateOne").mockRejectedValueOnce(new Error("MongoNetworkError"));
+      const errResult = await couponService.releaseExpiredReservations(new Date(), 50);
+      expect(errResult).toEqual({
+        scanned: 2,
+        released: 1,
+        finalized: 0,
+        deferred: 0,
+        failed: 1,
+      });
+      expect(releaseSpy).toHaveBeenCalledTimes(1);
+
+      // 2. updateOne returns matchedCount: 0 (concurrent transition) -> skipped (failed === 0, deferred === 0)
+      vi.spyOn(CouponUsage, "updateOne").mockResolvedValueOnce({
+        acknowledged: true,
+        matchedCount: 0,
+        modifiedCount: 0,
+        upsertedCount: 0,
+        upsertedId: null,
+      } as any);
+      const concurrentResult = await couponService.releaseExpiredReservations(new Date(), 50);
+      expect(concurrentResult).toEqual({
+        scanned: 2,
+        released: 1,
+        finalized: 0,
+        deferred: 0,
+        failed: 0,
+      });
+
+      // 3. MongoDB disconnected (readyState !== 1 and updateOne not mocked) -> failed === 1, deferred === 0
+      vi.spyOn(CouponUsage, "updateOne").mockRestore();
+      expect(mongoose.connection.readyState).toBe(0);
+      const disconnectedResult = await couponService.releaseExpiredReservations(new Date(), 50);
+      expect(disconnectedResult).toEqual({
+        scanned: 2,
+        released: 1,
+        finalized: 0,
+        deferred: 0,
+        failed: 1,
+      });
     });
   });
 

@@ -11,6 +11,7 @@ import {
   PaymentVerificationResultDto,
   PaymentRefundDto,
   PaymentDetailsDto,
+  RecoverableRefundIntentsResponseDto,
   ApiPaymentCode,
   ApiOrderCode,
 } from "@veyora/types";
@@ -23,6 +24,7 @@ import {
   logger,
 } from "@veyora/utils";
 import crypto from "node:crypto";
+import { refundIdempotencyKeySchema } from "@veyora/validators";
 import { env } from "../../../config/env";
 import { notificationService } from "../../notification/services/notification.service";
 import { couponService } from "../../coupon/services/coupon.service";
@@ -608,17 +610,36 @@ export class PaymentService {
                   : undefined) ||
                 (receiptRefundId
                   ? payment.refunds.find((r) => r.refundId === receiptRefundId)
-                  : undefined) ||
-                payment.refunds.find(
-                  (r) =>
-                    r.status === "intent" &&
-                    !r.gatewayRefundId &&
-                    Math.abs(r.amount - refundAmount) < 0.01
+                  : undefined);
+
+              if (!existingRefund) {
+                const unlinkedIntents = payment.refunds.filter(
+                  (r) => (r.status === "intent" || r.status === "ambiguous") && !r.gatewayRefundId
                 );
+                if (unlinkedIntents.length > 0) {
+                  logger.error(
+                    "REFUND_RECONCILIATION_AMBIGUOUS",
+                    "Webhook refund lacks stable refundId/receipt/gatewayRefundId while unlinked refund intents exist.",
+                    {
+                      paymentId: payment._id.toString(),
+                      orderId: payment.orderId.toString(),
+                      gatewayRefundId: refundEntity.id,
+                      refundAmount,
+                      unlinkedIntentIds: unlinkedIntents.map((r) => r.refundId),
+                    }
+                  );
+                  throw new ConflictError(
+                    "Webhook refund cannot be unambiguously matched to an existing refund intent.",
+                    undefined,
+                    "REFUND_RECONCILIATION_AMBIGUOUS"
+                  );
+                }
+              }
 
               if (existingRefund) {
                 existingRefund.gatewayRefundId = refundEntity.id;
                 existingRefund.status = "processed";
+                existingRefund.error = null;
                 if (!existingRefund.reason && refundEntity.notes?.reason) {
                   existingRefund.reason = refundEntity.notes.reason;
                 }
@@ -770,8 +791,18 @@ export class PaymentService {
     amount: number | undefined,
     reason: string | undefined,
     adminUser: { id: string; email?: string },
-    idempotencyKey?: string
+    idempotencyKey: string
   ): Promise<PaymentRefundDto> {
+    const parsedKey = refundIdempotencyKeySchema.safeParse(idempotencyKey);
+    if (!parsedKey.success) {
+      throw new BadRequestError(
+        "A valid refund idempotency key (minimum 10 characters: letters, numbers, hyphens, underscores) is required.",
+        undefined,
+        "REFUND_IDEMPOTENCY_KEY_INVALID"
+      );
+    }
+    const cleanIdempotencyKey = parsedKey.data;
+
     const isObjectId = mongoose.Types.ObjectId.isValid(orderIdOrNumber);
     const orderQuery: Record<string, any> = isObjectId
       ? {
@@ -782,8 +813,6 @@ export class PaymentService {
         }
       : { orderNumber: orderIdOrNumber.toUpperCase() };
 
-    const cleanIdempotencyKey = idempotencyKey?.trim() || undefined;
-
     // Phase 1: Durable local refund intent inside MongoDB transaction (NO external gateway call)
     const intentState = await this.runInPaymentTransaction(async (session) => {
       const order = await Order.findOne(orderQuery).session(session || null);
@@ -792,6 +821,18 @@ export class PaymentService {
           "Order not found with specified identifier.",
           undefined,
           ApiOrderCode.ORDER_NOT_FOUND
+        );
+      }
+
+      const conflictingPayment = await Payment.findOne({
+        "refunds.idempotencyKey": cleanIdempotencyKey,
+        orderId: { $ne: order._id },
+      }).session(session || null);
+      if (conflictingPayment) {
+        throw new ConflictError(
+          "Refund idempotency key has already been used for another order.",
+          undefined,
+          "REFUND_IDEMPOTENCY_CONFLICT"
         );
       }
 
@@ -816,38 +857,34 @@ export class PaymentService {
         );
       }
 
-      if (cleanIdempotencyKey) {
-        const existingIntent = payment.refunds.find(
-          (r) => r.idempotencyKey === cleanIdempotencyKey && r.status !== "failed"
-        );
-        if (existingIntent) {
-          if (existingIntent.status === "processed" || existingIntent.status === "pending") {
-            return {
-              alreadySettled: {
-                refundId: existingIntent.refundId,
-                gatewayRefundId: existingIntent.gatewayRefundId || null,
-                orderId: order._id.toString(),
-                amount: existingIntent.amount,
-                reason: existingIntent.reason,
-                status: existingIntent.status,
-                createdAt: existingIntent.createdAt.toISOString(),
-              } as PaymentRefundDto,
-              orderId: order._id.toString(),
-              orderNumber: order.orderNumber,
-              customerEmail: order.customerEmail,
-              customerName: order.customerName,
-              paymentId: payment._id.toString(),
-              provider: payment.provider,
-              gatewayPaymentId: payment.gatewayPaymentId,
-              refundId: existingIntent.refundId,
-              refundAmount: existingIntent.amount,
-              reason: existingIntent.reason || "Administrator initiated refund",
-              isRecovery: false,
-            };
-          }
-          // Existing "intent" from an interrupted/crashed previous attempt: recover it
+      const normalizedReason = (reason || "Administrator initiated refund").trim();
+
+      const existingIntent = payment.refunds.find((r) => r.idempotencyKey === cleanIdempotencyKey);
+      if (existingIntent) {
+        const amountMismatch =
+          amount !== undefined && Math.abs(existingIntent.amount - amount) >= 0.01;
+        const reasonMismatch =
+          reason !== undefined && (existingIntent.reason || "").trim() !== normalizedReason;
+
+        if (amountMismatch || reasonMismatch) {
+          throw new ConflictError(
+            "Refund idempotency key has already been used with different refund parameters.",
+            undefined,
+            "REFUND_IDEMPOTENCY_CONFLICT"
+          );
+        }
+
+        if (existingIntent.status === "processed" || existingIntent.status === "pending") {
           return {
-            alreadySettled: null,
+            alreadySettled: {
+              refundId: existingIntent.refundId,
+              gatewayRefundId: existingIntent.gatewayRefundId || null,
+              orderId: order._id.toString(),
+              amount: existingIntent.amount,
+              reason: existingIntent.reason,
+              status: existingIntent.status,
+              createdAt: existingIntent.createdAt.toISOString(),
+            } as PaymentRefundDto,
             orderId: order._id.toString(),
             orderNumber: order.orderNumber,
             customerEmail: order.customerEmail,
@@ -857,10 +894,34 @@ export class PaymentService {
             gatewayPaymentId: payment.gatewayPaymentId,
             refundId: existingIntent.refundId,
             refundAmount: existingIntent.amount,
-            reason: existingIntent.reason || reason || "Administrator initiated refund",
-            isRecovery: true,
+            reason: existingIntent.reason || normalizedReason,
+            isRecovery: false,
           };
         }
+
+        if (existingIntent.status === "failed") {
+          throw new ConflictError(
+            "This refund idempotency key previously failed; generate a new idempotency key for a new attempt.",
+            undefined,
+            "REFUND_IDEMPOTENCY_CONFLICT"
+          );
+        }
+
+        // Existing "intent" or "ambiguous" from an interrupted/uncertain attempt: recover it
+        return {
+          alreadySettled: null,
+          orderId: order._id.toString(),
+          orderNumber: order.orderNumber,
+          customerEmail: order.customerEmail,
+          customerName: order.customerName,
+          paymentId: payment._id.toString(),
+          provider: payment.provider,
+          gatewayPaymentId: payment.gatewayPaymentId,
+          refundId: existingIntent.refundId,
+          refundAmount: existingIntent.amount,
+          reason: existingIntent.reason || normalizedReason,
+          isRecovery: true,
+        };
       }
 
       const activeRefunded = payment.refunds
@@ -885,22 +946,20 @@ export class PaymentService {
       }
 
       const refundAmount = amount ? Math.min(amount, remainingBalance) : remainingBalance;
-      const refundId = cleanIdempotencyKey
-        ? `ref_${crypto
-            .createHash("sha256")
-            .update(`${payment._id.toString()}:${cleanIdempotencyKey}`)
-            .digest("hex")
-            .slice(0, 16)}`
-        : `ref_${crypto.randomBytes(6).toString("hex")}`;
-      const refundReason = reason || "Administrator initiated refund";
+      const refundId = `ref_${crypto
+        .createHash("sha256")
+        .update(`${payment._id.toString()}:${cleanIdempotencyKey}`)
+        .digest("hex")
+        .slice(0, 16)}`;
 
       payment.refunds.push({
         refundId,
         gatewayRefundId: null,
-        idempotencyKey: cleanIdempotencyKey || null,
+        idempotencyKey: cleanIdempotencyKey,
         amount: refundAmount,
-        reason: refundReason,
+        reason: normalizedReason,
         status: "intent",
+        error: null,
         createdAt: new Date(),
       });
       await payment.save({ session });
@@ -916,7 +975,7 @@ export class PaymentService {
         gatewayPaymentId: payment.gatewayPaymentId,
         refundId,
         refundAmount,
-        reason: refundReason,
+        reason: normalizedReason,
         isRecovery: false,
       };
     });
@@ -924,6 +983,22 @@ export class PaymentService {
     if (intentState.alreadySettled) {
       return intentState.alreadySettled;
     }
+
+    const markIntentStatus = async (
+      status: "ambiguous" | "failed",
+      errMessage: string
+    ): Promise<void> => {
+      await this.runInPaymentTransaction(async (session) => {
+        const payment = await Payment.findById(intentState.paymentId).session(session || null);
+        if (!payment) return;
+        const rec = payment.refunds.find((r) => r.refundId === intentState.refundId);
+        if (rec && (rec.status === "intent" || rec.status === "ambiguous")) {
+          rec.status = status;
+          rec.error = errMessage;
+          await payment.save({ session });
+        }
+      }).catch(() => undefined);
+    };
 
     // Phase 2: External gateway call OUTSIDE MongoDB transaction
     const providerInstance = PaymentProviderFactory.getProvider(intentState.provider);
@@ -933,23 +1008,45 @@ export class PaymentService {
       status: string;
     } | null = null;
 
-    const findMatchingGatewayRefund = async () => {
-      if (typeof providerInstance.fetchRefunds !== "function") return null;
-      const existing = await providerInstance.fetchRefunds(intentState.gatewayPaymentId);
-      return (
-        existing.find(
-          (r) => r.receipt === intentState.refundId || r.notes?.refundId === intentState.refundId
-        ) || null
-      );
+    const lookupGatewayRefund = async (): Promise<
+      | { ok: true; match: { gatewayRefundId: string; status: string } | null }
+      | { ok: false; error: unknown }
+    > => {
+      if (typeof providerInstance.fetchRefunds !== "function") {
+        return { ok: true, match: null };
+      }
+      try {
+        const existing = await providerInstance.fetchRefunds(intentState.gatewayPaymentId);
+        const found =
+          existing.find(
+            (r) => r.receipt === intentState.refundId || r.notes?.refundId === intentState.refundId
+          ) || null;
+        return {
+          ok: true,
+          match: found ? { gatewayRefundId: found.gatewayRefundId, status: found.status } : null,
+        };
+      } catch (err) {
+        return { ok: false, error: err };
+      }
     };
 
     if (intentState.isRecovery) {
-      const recovered = await findMatchingGatewayRefund();
-      if (recovered) {
-        refundResult = {
-          gatewayRefundId: recovered.gatewayRefundId,
-          status: recovered.status,
-        };
+      const lookup = await lookupGatewayRefund();
+      if (!lookup.ok) {
+        await markIntentStatus(
+          "ambiguous",
+          "Gateway refund reconciliation lookup failed; outcome remains unresolved."
+        );
+        throw new AppError({
+          message:
+            "Unable to verify existing refund status with payment gateway. Please retry reconciliation.",
+          statusCode: 503,
+          code: "REFUND_RECONCILIATION_UNAVAILABLE",
+          cause: lookup.error,
+        });
+      }
+      if (lookup.match) {
+        refundResult = lookup.match;
       }
     }
 
@@ -959,6 +1056,7 @@ export class PaymentService {
           paymentId: intentState.gatewayPaymentId,
           amountSubunits,
           receipt: intentState.refundId,
+          idempotencyKey: cleanIdempotencyKey,
           notes: {
             orderId: intentState.orderId,
             orderNumber: intentState.orderNumber,
@@ -970,16 +1068,21 @@ export class PaymentService {
           gatewayRefundId: created.gatewayRefundId,
           status: created.status,
         };
-      } catch (gatewayErr) {
-        // Reconcile ambiguous gateway outcome (e.g. network timeout after gateway accepted refund)
-        const reconciled = await findMatchingGatewayRefund();
-        if (reconciled) {
-          refundResult = {
-            gatewayRefundId: reconciled.gatewayRefundId,
-            status: reconciled.status,
-          };
+      } catch (gatewayErr: any) {
+        const lookup = await lookupGatewayRefund();
+        if (lookup.ok && lookup.match) {
+          refundResult = lookup.match;
         } else {
-          throw gatewayErr;
+          const errMessage =
+            gatewayErr?.message || "Ambiguous gateway error during refund initiation.";
+          await markIntentStatus("ambiguous", errMessage);
+          throw new AppError({
+            message:
+              "Refund outcome is ambiguous at the payment gateway. Retry with the same idempotency key to reconcile.",
+            statusCode: 503,
+            code: "REFUND_OUTCOME_AMBIGUOUS",
+            cause: gatewayErr,
+          });
         }
       }
     }
@@ -1169,6 +1272,65 @@ export class PaymentService {
       })),
       createdAt: payment.createdAt.toISOString(),
       updatedAt: payment.updatedAt.toISOString(),
+    };
+  }
+
+  /**
+   * 7. GET RECOVERABLE REFUND INTENTS (ADMIN ONLY)
+   * Returns existing unresolved ('intent' | 'ambiguous') refund intents for an order
+   * without creating any new intent.
+   */
+  public async getRecoverableRefundIntents(
+    orderIdOrNumber: string
+  ): Promise<RecoverableRefundIntentsResponseDto> {
+    const isObjectId = mongoose.Types.ObjectId.isValid(orderIdOrNumber);
+    const orderQuery: Record<string, any> = isObjectId
+      ? {
+          $or: [
+            { _id: new Types.ObjectId(orderIdOrNumber) },
+            { orderNumber: orderIdOrNumber.toUpperCase() },
+          ],
+        }
+      : { orderNumber: orderIdOrNumber.toUpperCase() };
+
+    const order = await Order.findOne(orderQuery);
+    if (!order) {
+      throw new NotFoundError(
+        "Order not found with specified identifier.",
+        undefined,
+        ApiOrderCode.ORDER_NOT_FOUND
+      );
+    }
+
+    const payment = await Payment.findOne({ orderId: order._id }).sort({ createdAt: -1 });
+    if (!payment || payment.orderId.toString() !== order._id.toString()) {
+      throw new NotFoundError(
+        "No payment record found for this order.",
+        undefined,
+        ApiPaymentCode.PAYMENT_NOT_FOUND
+      );
+    }
+
+    const recoverableIntents = payment.refunds
+      .filter(
+        (r) => (r.status === "intent" || r.status === "ambiguous") && Boolean(r.idempotencyKey)
+      )
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .map((r) => ({
+        refundId: r.refundId,
+        idempotencyKey: r.idempotencyKey as string,
+        amount: r.amount,
+        reason: r.reason,
+        status: r.status as "intent" | "ambiguous",
+        createdAt: r.createdAt.toISOString(),
+        requiresReconciliation: r.status === "ambiguous",
+      }));
+
+    return {
+      orderId: order._id.toString(),
+      orderNumber: order.orderNumber,
+      paymentId: payment._id.toString(),
+      recoverableIntents,
     };
   }
 }

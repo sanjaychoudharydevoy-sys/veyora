@@ -7,7 +7,7 @@ export type PaymentProvider = "razorpay" | "stripe" | "cod";
 export type PaymentStatus =
   "pending" | "processing" | "successful" | "failed" | "refunded" | "partially_refunded";
 
-export type RefundStatus = "intent" | "pending" | "processed" | "failed";
+export type RefundStatus = "intent" | "pending" | "processed" | "failed" | "ambiguous";
 
 export interface PaymentOrderInitDto {
   orderId: string;
@@ -67,6 +67,23 @@ export interface PaymentRefundDto {
   reason?: string;
   status: RefundStatus;
   createdAt: string;
+}
+
+export interface RecoverableRefundIntentDto {
+  refundId: string;
+  idempotencyKey: string;
+  amount: number;
+  reason?: string;
+  status: Extract<RefundStatus, "intent" | "ambiguous">;
+  createdAt: string;
+  requiresReconciliation: boolean;
+}
+
+export interface RecoverableRefundIntentsResponseDto {
+  orderId: string;
+  orderNumber: string;
+  paymentId: string;
+  recoverableIntents: RecoverableRefundIntentDto[];
 }
 
 export interface PaymentDetailsDto {

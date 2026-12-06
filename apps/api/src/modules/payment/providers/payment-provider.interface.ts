@@ -22,6 +22,7 @@ export interface CreateRefundParams {
   paymentId: string;
   amountSubunits?: number;
   receipt?: string;
+  idempotencyKey?: string;
   notes?: Record<string, string>;
 }
 

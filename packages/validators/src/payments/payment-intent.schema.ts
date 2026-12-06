@@ -43,11 +43,23 @@ export const retryPaymentSchema = z.object({
 export type RetryPaymentInput = z.input<typeof retryPaymentSchema>;
 export type RetryPaymentData = z.output<typeof retryPaymentSchema>;
 
+export const REFUND_IDEMPOTENCY_KEY_REGEX = /^[A-Za-z0-9_-]{10,128}$/;
+
+export const refundIdempotencyKeySchema = z
+  .string()
+  .trim()
+  .min(10, "Refund idempotency key must be at least 10 characters")
+  .max(128, "Refund idempotency key must not exceed 128 characters")
+  .regex(
+    REFUND_IDEMPOTENCY_KEY_REGEX,
+    "Refund idempotency key may only contain letters, numbers, hyphens, and underscores"
+  );
+
 export const refundPaymentSchema = z.object({
   orderId: z.string().trim().optional(),
   amount: z.coerce.number().positive("Refund amount must be positive").optional(),
   reason: z.string().max(500).trim().optional(),
-  idempotencyKey: z.string().min(1).max(128).trim().optional(),
+  idempotencyKey: refundIdempotencyKeySchema.optional(),
 });
 
 export type RefundPaymentInput = z.input<typeof refundPaymentSchema>;

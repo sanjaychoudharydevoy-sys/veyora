@@ -14,6 +14,7 @@ export interface ICouponUsage extends Document {
   reservedAt?: Date | null;
   expiresAt?: Date | null;
   nextAttemptAt?: Date | null;
+  deferCount: number;
   appliedAt?: Date | null;
   revertedAt?: Date | null;
   createdAt: Date;
@@ -89,6 +90,11 @@ const couponUsageSchema = new Schema<ICouponUsage>(
       type: Date,
       default: null,
       index: true,
+    },
+    deferCount: {
+      type: Number,
+      default: 0,
+      min: 0,
     },
     appliedAt: {
       type: Date,
