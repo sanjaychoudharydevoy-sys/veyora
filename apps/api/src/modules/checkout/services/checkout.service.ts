@@ -46,7 +46,8 @@ export const VALID_STATUS_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
 
 export class CheckoutService {
   private async runInCheckoutTransaction<T>(
-    operation: (session?: mongoose.ClientSession) => Promise<T>
+    operation: (session?: mongoose.ClientSession) => Promise<T>,
+    onTransactionMode?: (usedTransaction: boolean) => void
   ): Promise<{ result: T; usedTransaction: boolean }> {
     const requiresTransaction = env.NODE_ENV === "production" || env.NODE_ENV === "staging";
 
@@ -56,6 +57,7 @@ export class CheckoutService {
         txSession = await mongoose.startSession();
         let result!: T;
         await txSession.withTransaction(async () => {
+          onTransactionMode?.(true);
           result = await operation(txSession!);
         });
         return { result, usedTransaction: true };
@@ -75,6 +77,7 @@ export class CheckoutService {
             "CHECKOUT",
             "MongoDB standalone topology detected in non-deployed environment; running checkout without multi-document transaction."
           );
+          onTransactionMode?.(false);
           const result = await operation(undefined);
           return { result, usedTransaction: false };
         }
@@ -94,6 +97,7 @@ export class CheckoutService {
       });
     }
 
+    onTransactionMode?.(false);
     const result = await operation(undefined);
     return { result, usedTransaction: false };
   }
@@ -893,7 +897,9 @@ export class CheckoutService {
 
     let committedWithTransaction = false;
     try {
-      const txResult = await this.runInCheckoutTransaction(persistCheckoutTransaction);
+      const txResult = await this.runInCheckoutTransaction(persistCheckoutTransaction, (usedTx) => {
+        committedWithTransaction = usedTx;
+      });
       committedWithTransaction = txResult.usedTransaction;
     } catch (saveErr: any) {
       // Only run compensating cleanup if we executed outside a MongoDB transaction
@@ -1431,7 +1437,7 @@ export class CheckoutService {
                 productId: item.productId,
                 variantId: updatedInv.variantId || null,
                 sku: item.sku,
-                type: "release",
+                type: "reservation_release",
                 quantity: item.quantity,
                 previousOnHand: updatedInv.onHand,
                 newOnHand: updatedInv.onHand,

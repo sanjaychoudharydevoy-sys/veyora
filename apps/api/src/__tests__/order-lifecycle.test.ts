@@ -499,7 +499,7 @@ describe("Phase J — Order Management & Lifecycle State Machine Integration Tes
       // Verify stock reservation was released back
       expect(testInventory.reserved).toBe(0);
       expect(mockStockMovements.length).toBe(1);
-      expect(mockStockMovements[0].type).toBe("release");
+      expect(mockStockMovements[0].type).toBe("reservation_release");
     });
 
     it("should forbid customer from cancelling an order once shipped", async () => {
