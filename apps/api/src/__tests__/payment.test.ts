@@ -4,6 +4,27 @@ import request from "supertest";
 import mongoose from "mongoose";
 import jwt from "jsonwebtoken";
 import crypto from "node:crypto";
+
+vi.mock("razorpay", () => ({
+  default: vi.fn().mockImplementation(() => ({
+    orders: {
+      create: vi.fn(async (opts: any) => ({
+        id: `order_mock_${Date.now()}`,
+        amount: opts.amount,
+        currency: opts.currency,
+        receipt: opts.receipt,
+      })),
+    },
+    payments: {
+      refund: vi.fn(async (_paymentId: string, opts: any) => ({
+        id: `rfnd_mock_${Date.now()}`,
+        amount: opts.amount,
+        status: "processed",
+      })),
+    },
+  })),
+}));
+
 import { createApp } from "../app";
 import { env } from "../config/env";
 

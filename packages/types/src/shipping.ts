@@ -100,6 +100,26 @@ export interface TrackingEventDto {
   timestamp: string;
 }
 
+export interface PublicShipmentTrackingDto {
+  shipmentNumber: string;
+  orderNumber: string;
+  trackingNumber: string;
+  carrier: CarrierType | string;
+  carrierName: string;
+  shippingMethod: string;
+  status: ShipmentStatus;
+  trackingUrl?: string;
+  trackingEvents: TrackingEventDto[];
+  shippedAt?: string;
+  deliveredAt?: string;
+  estimatedDeliveryAt?: string;
+  destination?: {
+    city?: string;
+    state?: string;
+    country?: string;
+  };
+}
+
 export interface ShipmentDto {
   id: string;
   shipmentNumber: string;

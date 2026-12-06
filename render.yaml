@@ -53,8 +53,10 @@ services:
         sync: false # Upstash Redis TCP/TLS URI (rediss://default:...@...upstash.io:6379)
       - key: CONCURRENCY
         value: 3
-      - key: ALLOW_TEST_PAYMENTS
-        value: "true"
+      - key: PAYMENT_PROVIDER
+        value: razorpay
+      - key: RAZORPAY_MODE
+        value: live
       - key: RAZORPAY_KEY_ID
         sync: false
       - key: RAZORPAY_KEY_SECRET

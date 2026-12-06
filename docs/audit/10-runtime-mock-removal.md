@@ -1,0 +1,26 @@
+# 10 — Runtime Mock Removal Report
+
+**Branch:** `fix/p0-critical-security-payment-guardrails`
+
+---
+
+## 1. Discovered Mock & Fallback Implementations
+
+| Location                                                                                                                                        | Classification                        | Action Taken                                                                                                                                                                                                           |
+| :---------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/api/src/modules/payment/providers/razorpay.provider.ts` (`isMockPaymentsAllowed`, `mockGatewayOrderId`, `dev_simulated_*`, mock `rfnd_*`) | **Runtime mock behavior**             | **Removed.** All environments use real Razorpay SDK; failures propagate 502 `AppError`.                                                                                                                                |
+| `packages/validators/src/env/api-env.schema.ts` (`ALLOW_TEST_PAYMENTS`)                                                                         | **Runtime mock flag**                 | **Removed.** Replaced with `PAYMENT_PROVIDER=razorpay` and `RAZORPAY_MODE=test\|live` with strict credential validation.                                                                                               |
+| `render.yaml` (`ALLOW_TEST_PAYMENTS`)                                                                                                           | **Deployment mock flag**              | **Removed.** Replaced with `PAYMENT_PROVIDER: razorpay` and `RAZORPAY_MODE: live`.                                                                                                                                     |
+| `apps/web/src/app/checkout/page.tsx` (`simulatedModalOpen`, `handleConfirmSimulatedPayment`, `dev_simulated_*`)                                 | **Runtime mock UI**                   | **Removed.** Replaced with Payment Gateway Unavailable / Pending / Retry & Refresh Status view backed by `paymentApi.getPaymentStatus`.                                                                                |
+| `apps/api/src/modules/cart/services/cart.service.ts` (`ACTIVE_COUPONS` static array & fallback)                                                 | **Runtime mock business data**        | **Removed.** Coupons must exist in MongoDB `Coupon` collection.                                                                                                                                                        |
+| `apps/api/src/modules/notification/services/notification.service.ts` (`mongoose.connection.readyState === 0` `simulatedDto`)                    | **Runtime mock fallback**             | **Removed.** Notification persistence errors are no longer masked with simulated DTOs.                                                                                                                                 |
+| `apps/web/src/lib/api/notification-api.ts` (`listNotifications` silent `catch` returning empty list)                                            | **Runtime error-swallowing fallback** | **Removed.** Errors now propagate to TanStack Query for proper error/retry UI.                                                                                                                                         |
+| `apps/api/src/modules/shipping/providers/mock-logistics.provider.ts`                                                                            | **Manual carrier adapter**            | **Retained (note):** Used by `shipping.service.ts` for manual internal AWB generation when no external courier API is integrated; `trackShipment()` is unused (tracking reads MongoDB `ShipmentModel.trackingEvents`). |
+| `apps/api/src/__tests__/*`, `apps/worker/src/__tests__/*`, `apps/web/src/test/*`, `apps/admin/src/test/*`, `e2e/mock-api-server.cjs`            | **Unit/Integration/E2E test mocks**   | **Retained (test-only).** Isolated to test files and never imported by application runtime.                                                                                                                            |
+
+---
+
+## 2. Integrations Tested vs. Not Tested
+
+- **Verified via Automated Tests:** `apiEnvSchema` validation (`api-env.test.ts`), `RazorpayPaymentProvider` error propagation & rejection of `dev_simulated_*` (`razorpay-provider.test.ts`), `CartService` DB coupon lookup (`cart.test.ts`), `CheckoutService` address ownership (`checkout.test.ts`), `ShippingService` RBAC/PII redaction (`shipping.test.ts`), and full monorepo `typecheck`, `lint:check`, `format:check`, and `test`.
+- **Not Yet Executed Live (Requires External Credentials/Services):** Live Razorpay Test Mode checkout/webhook/refund against Razorpay servers, live SMTP/Resend/Brevo email delivery, and live Atlas/Upstash/Render/Vercel deployments.

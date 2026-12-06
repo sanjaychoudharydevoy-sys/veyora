@@ -12,18 +12,12 @@ import { Separator } from "@/components/ui/separator";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { OptimizedImage } from "@/components/ui/optimized-image";
 import { useCart } from "@/lib/hooks/use-cart";
 import { useAddresses } from "@/lib/hooks/use-addresses";
 import { useCheckout } from "@/lib/hooks/use-checkout";
 import { usePayment } from "@/lib/hooks/use-payment";
+import { paymentApi } from "@/lib/api/payment-api";
 import { useAuthStore } from "@/stores/auth-store";
 import {
   ShieldCheck,
@@ -37,13 +31,13 @@ import {
   Plus,
   Loader2,
   ShoppingBag,
+  RefreshCw,
 } from "lucide-react";
 import { notifyApiError, notifyApiSuccess, notifyWarning } from "@/lib/notifications";
 import {
   AddressDto,
   CreateAddressPayload,
   OrderDto,
-  PaymentOrderInitDto,
   PaymentVerificationResultDto,
 } from "@veyora/types";
 
@@ -84,8 +78,11 @@ export default function CheckoutPage() {
   const [completedOrder, setCompletedOrder] = React.useState<OrderDto | null>(null);
   const [pendingPaymentOrder, setPendingPaymentOrder] = React.useState<OrderDto | null>(null);
   const [isProcessingPayment, setIsProcessingPayment] = React.useState(false);
-  const [simulatedModalOpen, setSimulatedModalOpen] = React.useState(false);
-  const [currentInitDto, setCurrentInitDto] = React.useState<PaymentOrderInitDto | null>(null);
+  const [paymentGatewayUnavailable, setPaymentGatewayUnavailable] = React.useState(false);
+  const [backendPaymentStatus, setBackendPaymentStatus] = React.useState<
+    "pending" | "failed" | "successful" | null
+  >(null);
+  const [isRefreshingStatus, setIsRefreshingStatus] = React.useState(false);
   const [verifiedPayment, setVerifiedPayment] = React.useState<PaymentVerificationResultDto | null>(
     null
   );
@@ -267,13 +264,14 @@ export default function CheckoutPage() {
   const launchPayment = async (order: OrderDto) => {
     try {
       setIsProcessingPayment(true);
+      setPaymentGatewayUnavailable(false);
       const initDto = await initiatePaymentAsync({
         orderId: order.id,
         provider: "razorpay",
         currency: "INR",
       });
-      setCurrentInitDto(initDto);
       setPendingPaymentOrder(order);
+      setBackendPaymentStatus("pending");
 
       const rzpLoaded = await loadRazorpayScript();
       if (rzpLoaded && (window as any).Razorpay) {
@@ -308,10 +306,12 @@ export default function CheckoutPage() {
 
               notifyApiSuccess(verification);
               setVerifiedPayment(verification);
+              setBackendPaymentStatus("successful");
               setCompletedOrder({ ...order, status: "confirmed" });
               setPendingPaymentOrder(null);
               clearCart();
             } catch (err: unknown) {
+              setBackendPaymentStatus("failed");
               notifyApiError(err);
             } finally {
               setIsProcessingPayment(false);
@@ -319,13 +319,15 @@ export default function CheckoutPage() {
           },
           modal: {
             ondismiss: function () {
-              notifyWarning("Payment has not been completed.");
+              setBackendPaymentStatus("pending");
+              notifyWarning("Payment has not been completed. You can retry safely below.");
               setIsProcessingPayment(false);
             },
           },
         });
 
         rzp.on("payment.failed", function (_response: any) {
+          setBackendPaymentStatus("failed");
           notifyApiError(
             {
               code: "PAYMENT_FAILED",
@@ -338,40 +340,41 @@ export default function CheckoutPage() {
 
         rzp.open();
       } else {
-        // Fallback simulation dialog for offline/dev test environment
-        setSimulatedModalOpen(true);
+        setPaymentGatewayUnavailable(true);
+        notifyApiError(
+          { code: "PAYMENT_GATEWAY_UNAVAILABLE", statusCode: 503 },
+          "Razorpay checkout script could not be loaded. Please check your connection or ad blocker and retry."
+        );
       }
     } catch (err: unknown) {
+      setBackendPaymentStatus("failed");
       notifyApiError(err);
     } finally {
       setIsProcessingPayment(false);
     }
   };
 
-  const handleConfirmSimulatedPayment = async () => {
-    if (!currentInitDto || !pendingPaymentOrder) return;
+  const handleRefreshPaymentStatus = async () => {
+    if (!pendingPaymentOrder) return;
     try {
-      setIsProcessingPayment(true);
-      const simulatedPaymentId = `pay_sim_${crypto.randomUUID().slice(0, 8)}`;
-      const simulatedSignature = `dev_simulated_${currentInitDto.orderId}_${simulatedPaymentId}`;
-
-      const verification = await verifyPaymentAsync({
-        orderId: currentInitDto.orderId,
-        gatewayOrderId: currentInitDto.gatewayOrderId,
-        gatewayPaymentId: simulatedPaymentId,
-        gatewaySignature: simulatedSignature,
-      });
-
-      notifyApiSuccess(verification);
-      setVerifiedPayment(verification);
-      setCompletedOrder({ ...pendingPaymentOrder, status: "confirmed" });
-      setPendingPaymentOrder(null);
-      setSimulatedModalOpen(false);
-      clearCart();
+      setIsRefreshingStatus(true);
+      const details = await paymentApi.getPaymentStatus(pendingPaymentOrder.id);
+      if (details.status === "successful") {
+        setBackendPaymentStatus("successful");
+        setCompletedOrder({ ...pendingPaymentOrder, status: "confirmed" });
+        setPendingPaymentOrder(null);
+        clearCart();
+      } else if (details.status === "failed") {
+        setBackendPaymentStatus("failed");
+        notifyWarning("Payment is marked as failed. Please retry payment.");
+      } else {
+        setBackendPaymentStatus("pending");
+        notifyWarning("Payment is still pending gateway confirmation.");
+      }
     } catch (err: unknown) {
       notifyApiError(err);
     } finally {
-      setIsProcessingPayment(false);
+      setIsRefreshingStatus(false);
     }
   };
 
@@ -458,7 +461,7 @@ export default function CheckoutPage() {
             <div className="flex justify-between pt-1">
               <span className="text-muted-foreground">Total Authorized</span>
               <span className="font-bold text-base text-foreground tabular-nums">
-                ${completedOrder.total.toFixed(2)}
+                ₹{completedOrder.total.toFixed(2)}
               </span>
             </div>
           </div>
@@ -475,6 +478,99 @@ export default function CheckoutPage() {
             >
               <Link href="/shop">Continue Exploring Haute Couture</Link>
             </Button>
+          </div>
+        </Container>
+      </div>
+    );
+  }
+
+  // Pending / Retry Payment View (when order is created and awaiting Razorpay settlement)
+  if (pendingPaymentOrder && !completedOrder) {
+    return (
+      <div className="py-16">
+        <Container size="sm" className="space-y-6">
+          <div className="rounded-3xl border border-border/70 bg-card p-6 sm:p-8 space-y-6 shadow-sm">
+            <div className="flex items-start gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-amber-500/10 text-amber-600">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="space-y-1">
+                <h1 className="text-xl font-bold tracking-tight">
+                  {paymentGatewayUnavailable
+                    ? "Payment Gateway Unavailable"
+                    : backendPaymentStatus === "failed"
+                      ? "Payment Failed — Retry Required"
+                      : "Complete Your Payment"}
+                </h1>
+                <p className="text-xs text-muted-foreground">
+                  Order{" "}
+                  <span className="font-mono font-semibold">
+                    #{pendingPaymentOrder.orderNumber}
+                  </span>{" "}
+                  has been created and is awaiting verified Razorpay settlement.
+                </p>
+              </div>
+            </div>
+
+            {paymentGatewayUnavailable && (
+              <Alert variant="destructive" className="rounded-2xl">
+                <AlertTriangle className="h-4 w-4" />
+                <AlertTitle className="text-xs font-semibold">
+                  Razorpay Checkout Could Not Load
+                </AlertTitle>
+                <AlertDescription className="text-xs">
+                  Please check your internet connection or disable script blockers, then retry
+                  payment or refresh your payment status from the server.
+                </AlertDescription>
+              </Alert>
+            )}
+
+            <div className="rounded-2xl border border-border/60 bg-muted/20 p-4 space-y-2 text-xs">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Order Number</span>
+                <span className="font-mono font-semibold">{pendingPaymentOrder.orderNumber}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Payment State</span>
+                <Badge variant="outline" className="capitalize">
+                  {backendPaymentStatus || pendingPaymentOrder.status || "pending"}
+                </Badge>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Amount Due</span>
+                <span className="font-bold tabular-nums">
+                  ₹{pendingPaymentOrder.total.toFixed(2)}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-3">
+              <Button
+                type="button"
+                onClick={() => launchPayment(pendingPaymentOrder)}
+                disabled={isProcessingPayment}
+                className="flex-1 rounded-xl text-xs font-semibold"
+              >
+                {isProcessingPayment ? (
+                  <span className="flex items-center gap-2">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Opening Razorpay...</span>
+                  </span>
+                ) : (
+                  "Retry Razorpay Payment"
+                )}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleRefreshPaymentStatus}
+                disabled={isRefreshingStatus}
+                className="rounded-xl text-xs font-semibold gap-2"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${isRefreshingStatus ? "animate-spin" : ""}`} />
+                <span>Refresh Status</span>
+              </Button>
+            </div>
           </div>
         </Container>
       </div>
@@ -1179,74 +1275,6 @@ export default function CheckoutPage() {
             </div>
           </div>
         </form>
-
-        {/* Fallback Simulation Dialog for Offline / Dev Environments */}
-        <Dialog open={simulatedModalOpen} onOpenChange={setSimulatedModalOpen}>
-          <DialogContent className="sm:max-w-md rounded-3xl">
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2 text-base">
-                <ShieldCheck className="h-5 w-5 text-emerald-500" />
-                <span>Veyora Secure Payment Gateway</span>
-              </DialogTitle>
-              <DialogDescription className="text-xs">
-                Razorpay Test Mode // Order #{currentInitDto?.orderNumber}
-              </DialogDescription>
-            </DialogHeader>
-
-            <div className="space-y-4 py-2 text-xs">
-              <div className="rounded-2xl border border-border/70 p-4 space-y-2 bg-muted/20">
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Provider:</span>
-                  <span className="font-semibold uppercase text-foreground">Razorpay Test</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Gateway Order ID:</span>
-                  <span className="font-mono text-foreground">
-                    {currentInitDto?.gatewayOrderId}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Total Settlement:</span>
-                  <span className="font-bold text-foreground tabular-nums">
-                    ₹{currentInitDto?.amount.toFixed(2)}
-                  </span>
-                </div>
-              </div>
-
-              <p className="text-[11px] text-muted-foreground leading-relaxed">
-                This transaction will be cryptographically verified with constant-time HMAC-SHA256
-                signature verification on the Veyora API server before the order transitions to
-                confirmed.
-              </p>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setSimulatedModalOpen(false)}
-                className="rounded-xl text-xs"
-              >
-                Dismiss
-              </Button>
-              <Button
-                size="sm"
-                onClick={handleConfirmSimulatedPayment}
-                disabled={isProcessingPayment}
-                className="rounded-xl text-xs font-semibold"
-              >
-                {isProcessingPayment ? (
-                  <span className="flex items-center gap-1.5">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    <span>Verifying Signature...</span>
-                  </span>
-                ) : (
-                  "Simulate & Verify Payment"
-                )}
-              </Button>
-            </div>
-          </DialogContent>
-        </Dialog>
       </Container>
     </div>
   );

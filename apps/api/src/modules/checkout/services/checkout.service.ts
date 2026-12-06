@@ -239,19 +239,7 @@ export class CheckoutService {
       throw new NotFoundError("Address not found.", undefined, "CUSTOMER_ADDRESS_NOT_FOUND");
     }
 
-    if (userId && address.userId && address.userId.toString() !== userId) {
-      throw new BadRequestError(
-        "You are not authorized to edit this address.",
-        undefined,
-        "CUSTOMER_ADDRESS_UNAUTHORIZED"
-      );
-    } else if (!userId && guestId && address.guestId !== guestId) {
-      throw new BadRequestError(
-        "You are not authorized to edit this address.",
-        undefined,
-        "CUSTOMER_ADDRESS_UNAUTHORIZED"
-      );
-    }
+    this.assertAddressOwnership(address, userId, guestId, "edit");
 
     if (payload.isDefault) {
       const filter: Record<string, any> = {};
@@ -282,21 +270,28 @@ export class CheckoutService {
       throw new NotFoundError("Address not found.", undefined, "CUSTOMER_ADDRESS_NOT_FOUND");
     }
 
-    if (userId && address.userId && address.userId.toString() !== userId) {
+    this.assertAddressOwnership(address, userId, guestId, "delete");
+
+    await Address.deleteOne({ _id: address._id });
+  }
+
+  private assertAddressOwnership(
+    address: { userId?: Types.ObjectId | null; guestId?: string | null },
+    userId: string | undefined,
+    guestId: string | undefined,
+    action: "edit" | "delete"
+  ): void {
+    const isOwner = userId
+      ? Boolean(address.userId && address.userId.toString() === userId)
+      : Boolean(guestId && !address.userId && address.guestId === guestId);
+
+    if (!isOwner) {
       throw new BadRequestError(
-        "You are not authorized to delete this address.",
-        undefined,
-        "CUSTOMER_ADDRESS_UNAUTHORIZED"
-      );
-    } else if (!userId && guestId && address.guestId !== guestId) {
-      throw new BadRequestError(
-        "You are not authorized to delete this address.",
+        `You are not authorized to ${action} this address.`,
         undefined,
         "CUSTOMER_ADDRESS_UNAUTHORIZED"
       );
     }
-
-    await Address.deleteOne({ _id: address._id });
   }
 
   public async setDefaultAddress(

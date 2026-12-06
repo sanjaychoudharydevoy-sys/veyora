@@ -36,6 +36,18 @@ interface MockProduct {
 let mockProducts: MockProduct[] = [];
 let mockCarts: any[] = [];
 let mockInventory: any[] = [];
+let mockCoupons: any[] = [];
+
+vi.mock("../modules/coupon/models/coupon.model", () => ({
+  Coupon: {
+    findOne: vi.fn((filter: any) =>
+      mockQuery(() => {
+        const code = filter?.code?.toUpperCase?.() || filter?.code;
+        return mockCoupons.find((c) => c.code === code) || null;
+      })
+    ),
+  },
+}));
 
 function mockQuery<T>(execFn: () => Promise<T> | T) {
   const queryObj: any = {
@@ -590,6 +602,27 @@ describe("Cart Module Integration & Rigorous Validation", () => {
 
   // 5. Coupon Application & Totals Calculation
   describe("POST /api/v1/cart/coupon & Totals", () => {
+    beforeEach(() => {
+      mockCoupons = [
+        {
+          _id: new mongoose.Types.ObjectId(),
+          code: "ATELIER10",
+          discountType: "percentage",
+          discountValue: 10,
+          minOrderAmount: 0,
+          isActive: true,
+          startsAt: new Date(Date.now() - 86400000),
+          expiresAt: new Date(Date.now() + 86400000),
+          usageLimit: 100,
+          usedCount: 0,
+          perCustomerLimit: 10,
+          customerUsage: [],
+          applicableProductIds: [],
+          applicableCategoryIds: [],
+        },
+      ];
+    });
+
     it("applies valid promo code ATELIER10 and calculates 10% discount with COUPON_APPLIED", async () => {
       // 1. Add item with $100 subtotal
       await request(app).post("/api/v1/cart/items").set(guestHeader).send({

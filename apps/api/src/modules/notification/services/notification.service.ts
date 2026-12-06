@@ -1,5 +1,4 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
-import mongoose, { Types } from "mongoose";
+import { Types } from "mongoose";
 import { NotificationModel, INotificationDoc } from "../models/notification.model";
 import {
   NotificationDto,
@@ -19,26 +18,6 @@ export class NotificationService {
   public async createNotification(payload: CreateNotificationPayload): Promise<NotificationDto> {
     if (!Types.ObjectId.isValid(payload.userId)) {
       throw new BadRequestError(`Invalid user ID: ${payload.userId}`);
-    }
-
-    // Safety fallback: if not connected to MongoDB and model is not mocked, return simulated DTO
-    if (mongoose.connection.readyState === 0 && !(NotificationModel.create as any)?.mock) {
-      const simulatedDto: NotificationDto = {
-        id: new Types.ObjectId().toString(),
-        userId: payload.userId,
-        type: payload.type,
-        title: payload.title,
-        message: payload.message,
-        data: payload.data || {},
-        actionUrl: payload.actionUrl || "",
-        isRead: false,
-        readAt: null,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-      eventPublisher.publishNotification(simulatedDto);
-      eventPublisher.publishUnreadCount(payload.userId, 1);
-      return simulatedDto;
     }
 
     // Idempotency check: if key already exists, return existing

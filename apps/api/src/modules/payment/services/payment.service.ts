@@ -554,31 +554,38 @@ export class PaymentService {
     });
 
     const refundId = `ref_${crypto.randomBytes(6).toString("hex")}`;
+    const refundStatus: "processed" | "pending" =
+      refundResult.status === "processed" ? "processed" : "pending";
     const refundRecord = {
       refundId,
       gatewayRefundId: refundResult.gatewayRefundId,
       amount: refundAmount,
       reason: reason || "Administrator initiated refund",
-      status: "processed" as const,
+      status: refundStatus,
       createdAt: new Date(),
     };
 
     payment.refunds.push(refundRecord);
     const newTotalRefunded = currentRefunded + refundAmount;
+    const previousOrderStatus = order.status;
 
-    if (newTotalRefunded >= payment.amount) {
-      payment.status = "refunded";
-      order.status = "refunded";
-    } else {
-      payment.status = "partially_refunded";
+    if (refundStatus === "processed") {
+      if (newTotalRefunded >= payment.amount) {
+        payment.status = "refunded";
+        order.status = "refunded";
+      } else {
+        payment.status = "partially_refunded";
+      }
+    } else if (newTotalRefunded >= payment.amount) {
+      order.status = "refund_pending";
     }
 
     order.statusHistory.push({
-      fromStatus: order.status,
+      fromStatus: previousOrderStatus,
       toStatus: order.status,
       changedBy: adminUser.email || adminUser.id,
       role: "admin",
-      reason: `Refund of ₹${refundAmount.toFixed(2)} processed (${reason || "Atelier return"})`,
+      reason: `Refund of ₹${refundAmount.toFixed(2)} ${refundStatus} (${reason || "Atelier return"})`,
       timestamp: new Date(),
     });
 

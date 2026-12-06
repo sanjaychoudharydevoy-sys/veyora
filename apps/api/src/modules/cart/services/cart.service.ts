@@ -14,13 +14,6 @@ const FREE_SHIPPING_THRESHOLD = 150;
 const STANDARD_SHIPPING_FEE = 15;
 const ESTIMATED_TAX_RATE = 0.08;
 
-const ACTIVE_COUPONS: Record<string, number> = {
-  ATELIER10: 10,
-  VEYORA10: 10,
-  HAUTE15: 15,
-  FESTIVE20: 20,
-};
-
 export class CartService {
   /**
    * Find or create active cart for user or guest
@@ -438,71 +431,57 @@ export class CartService {
     code: string
   ): Promise<CartDto> {
     const cleanCode = code.trim().toUpperCase();
+    const dbCoupon = await Coupon.findOne({ code: cleanCode });
 
-    // Check dynamic database coupon if database is connected
-    if (mongoose.connection.readyState === 1) {
-      const dbCoupon = await Coupon.findOne({ code: cleanCode });
-      if (dbCoupon) {
-        const cart = await this.getOrCreateCart(userId, guestId);
-        const items = cart.items.map((i) => ({
-          productId: i.productId.toString(),
-          price: i.addedPrice || 0,
-          quantity: i.quantity,
-        }));
-
-        let subtotal = 0;
-        for (const item of items) {
-          subtotal += item.price * item.quantity;
-        }
-
-        try {
-          const validation = await couponService.validateAndCalculateDiscount(
-            cleanCode,
-            subtotal,
-            items,
-            userId ? { userId } : undefined
-          );
-
-          if (!validation.isValid) {
-            throw new BadRequestError(
-              validation.message || "Invalid or ineligible promotional code.",
-              undefined,
-              "COUPON_INVALID"
-            );
-          }
-
-          cart.couponCode = cleanCode;
-          if (dbCoupon.discountType === "percentage") {
-            cart.discountPercent = dbCoupon.discountValue;
-          } else {
-            const eligSubtotal = validation.eligibleSubtotal || subtotal;
-            cart.discountPercent =
-              eligSubtotal > 0 ? Math.round((validation.discountAmount / eligSubtotal) * 100) : 0;
-          }
-          await cart.save();
-          return this.toCartDto(cart);
-        } catch (err: any) {
-          throw new BadRequestError(
-            err.message || "Invalid or ineligible promotional code.",
-            undefined,
-            "COUPON_INVALID"
-          );
-        }
-      }
-    }
-
-    // Fallback to static coupons for mock/test compatibility
-    const discountPercent = ACTIVE_COUPONS[cleanCode];
-
-    if (!discountPercent) {
+    if (!dbCoupon) {
       throw new BadRequestError("Invalid or expired coupon code.", undefined, "COUPON_INVALID");
     }
 
     const cart = await this.getOrCreateCart(userId, guestId);
-    cart.couponCode = cleanCode;
-    cart.discountPercent = discountPercent;
-    await cart.save();
-    return this.toCartDto(cart);
+    const items = cart.items.map((i) => ({
+      productId: i.productId.toString(),
+      price: i.addedPrice || 0,
+      quantity: i.quantity,
+    }));
+
+    let subtotal = 0;
+    for (const item of items) {
+      subtotal += item.price * item.quantity;
+    }
+
+    try {
+      const validation = await couponService.validateAndCalculateDiscount(
+        cleanCode,
+        subtotal,
+        items,
+        userId ? { userId } : undefined
+      );
+
+      if (!validation.isValid) {
+        throw new BadRequestError(
+          validation.message || "Invalid or ineligible promotional code.",
+          undefined,
+          "COUPON_INVALID"
+        );
+      }
+
+      cart.couponCode = cleanCode;
+      if (dbCoupon.discountType === "percentage") {
+        cart.discountPercent = dbCoupon.discountValue;
+      } else {
+        const eligSubtotal = validation.eligibleSubtotal || subtotal;
+        cart.discountPercent =
+          eligSubtotal > 0 ? Math.round((validation.discountAmount / eligSubtotal) * 100) : 0;
+      }
+      await cart.save();
+      return this.toCartDto(cart);
+    } catch (err: any) {
+      throw new BadRequestError(
+        err.message || "Invalid or ineligible promotional code.",
+        undefined,
+        "COUPON_INVALID"
+      );
+    }
   }
 
   /**

@@ -2,7 +2,28 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import request from "supertest";
 import mongoose from "mongoose";
+import jwt from "jsonwebtoken";
 import { createApp } from "../app";
+import { env } from "../config/env";
+
+const mockUserASessionId = new mongoose.Types.ObjectId();
+const mockUserBSessionId = new mongoose.Types.ObjectId();
+
+vi.mock("../modules/auth/models/session.model", () => ({
+  Session: {
+    findById: vi.fn((id: any) => {
+      const idStr = id?.toString ? id.toString() : String(id);
+      if (idStr === mockUserASessionId.toString() || idStr === mockUserBSessionId.toString()) {
+        return Promise.resolve({
+          _id: new mongoose.Types.ObjectId(idStr),
+          isRevoked: false,
+          expiresAt: new Date(Date.now() + 1000 * 60 * 60),
+        });
+      }
+      return Promise.resolve(null);
+    }),
+  },
+}));
 
 // In-memory data store for tests
 let mockProducts: any[] = [];
@@ -573,6 +594,147 @@ describe("Phase I — Checkout & Address System Integration Tests", () => {
       expect(res.body.code).toBe("CUSTOMER_ADDRESS_DELETED");
       expect(res.body.message).toBe("Address deleted successfully.");
       expect(mockAddresses.length).toBe(0);
+    });
+
+    describe("P0 Address Ownership & Guest IDOR Protection", () => {
+      const userAId = new mongoose.Types.ObjectId();
+      const userBId = new mongoose.Types.ObjectId();
+      const makeToken = (userId: mongoose.Types.ObjectId, sessionId: mongoose.Types.ObjectId) =>
+        jwt.sign(
+          {
+            sub: userId.toString(),
+            email: `${userId.toString()}@veyora.test`,
+            role: "customer",
+            permissions: [],
+            sessionId: sessionId.toString(),
+          },
+          env.JWT_ACCESS_SECRET
+        );
+
+      const makeAddr = (overrides: Record<string, any>) => ({
+        _id: new mongoose.Types.ObjectId(),
+        userId: null,
+        guestId: null,
+        firstName: "Aarav",
+        lastName: "Sharma",
+        street: "100 Heritage Lane",
+        city: "Jaipur",
+        state: "Rajasthan",
+        postalCode: "302001",
+        country: "India",
+        isDefault: false,
+        save: async function () {
+          return this;
+        },
+        ...overrides,
+      });
+
+      it("1. allows User A to update their own address", async () => {
+        const addr = makeAddr({ userId: userAId });
+        mockAddresses.push(addr);
+
+        const res = await request(app)
+          .put(`/api/v1/addresses/${addr._id.toString()}`)
+          .set("Authorization", `Bearer ${makeToken(userAId, mockUserASessionId)}`)
+          .send({ street: "200 Updated Lane" });
+
+        expect(res.status).toBe(200);
+        expect(res.body.data.street).toBe("200 Updated Lane");
+      });
+
+      it("2. prevents User A from updating User B's address", async () => {
+        const addr = makeAddr({ userId: userBId });
+        mockAddresses.push(addr);
+
+        const res = await request(app)
+          .put(`/api/v1/addresses/${addr._id.toString()}`)
+          .set("Authorization", `Bearer ${makeToken(userAId, mockUserASessionId)}`)
+          .send({ street: "Tampered Street" });
+
+        expect(res.status).toBe(400);
+        expect(res.body.code).toBe("CUSTOMER_ADDRESS_UNAUTHORIZED");
+      });
+
+      it("3. prevents authenticated user from updating a guest address", async () => {
+        const addr = makeAddr({ userId: null, guestId: "guest-victim-1" });
+        mockAddresses.push(addr);
+
+        const res = await request(app)
+          .put(`/api/v1/addresses/${addr._id.toString()}`)
+          .set("Authorization", `Bearer ${makeToken(userAId, mockUserASessionId)}`)
+          .send({ street: "Hijacked Guest Street" });
+
+        expect(res.status).toBe(400);
+        expect(res.body.code).toBe("CUSTOMER_ADDRESS_UNAUTHORIZED");
+        expect(addr.street).toBe("100 Heritage Lane");
+      });
+
+      it("4. prevents authenticated user from deleting a guest address", async () => {
+        const addr = makeAddr({ userId: null, guestId: "guest-victim-2" });
+        mockAddresses.push(addr);
+
+        const res = await request(app)
+          .delete(`/api/v1/addresses/${addr._id.toString()}`)
+          .set("Authorization", `Bearer ${makeToken(userAId, mockUserASessionId)}`);
+
+        expect(res.status).toBe(400);
+        expect(res.body.code).toBe("CUSTOMER_ADDRESS_UNAUTHORIZED");
+        expect(mockAddresses.length).toBe(1);
+      });
+
+      it("5. prevents Guest A from updating or deleting Guest B's address", async () => {
+        const addr = makeAddr({ userId: null, guestId: "guest-b" });
+        mockAddresses.push(addr);
+
+        const updateRes = await request(app)
+          .put(`/api/v1/addresses/${addr._id.toString()}`)
+          .set("x-guest-id", "guest-a")
+          .send({ street: "Tampered" });
+        expect(updateRes.status).toBe(400);
+        expect(updateRes.body.code).toBe("CUSTOMER_ADDRESS_UNAUTHORIZED");
+
+        const deleteRes = await request(app)
+          .delete(`/api/v1/addresses/${addr._id.toString()}`)
+          .set("x-guest-id", "guest-a");
+        expect(deleteRes.status).toBe(400);
+        expect(deleteRes.body.code).toBe("CUSTOMER_ADDRESS_UNAUTHORIZED");
+      });
+
+      it("6. prevents guest from updating or deleting an authenticated user's address", async () => {
+        const addr = makeAddr({ userId: userAId, guestId: null });
+        mockAddresses.push(addr);
+
+        const updateRes = await request(app)
+          .put(`/api/v1/addresses/${addr._id.toString()}`)
+          .set("x-guest-id", "guest-attacker")
+          .send({ street: "Tampered" });
+        expect(updateRes.status).toBe(400);
+        expect(updateRes.body.code).toBe("CUSTOMER_ADDRESS_UNAUTHORIZED");
+
+        const deleteRes = await request(app)
+          .delete(`/api/v1/addresses/${addr._id.toString()}`)
+          .set("x-guest-id", "guest-attacker");
+        expect(deleteRes.status).toBe(400);
+        expect(deleteRes.body.code).toBe("CUSTOMER_ADDRESS_UNAUTHORIZED");
+      });
+
+      it("7. allows valid guest to update and delete their own address", async () => {
+        const addr = makeAddr({ userId: null, guestId: "guest-owner-1" });
+        mockAddresses.push(addr);
+
+        const updateRes = await request(app)
+          .put(`/api/v1/addresses/${addr._id.toString()}`)
+          .set("x-guest-id", "guest-owner-1")
+          .send({ street: "Guest Updated Street" });
+        expect(updateRes.status).toBe(200);
+        expect(updateRes.body.data.street).toBe("Guest Updated Street");
+
+        const deleteRes = await request(app)
+          .delete(`/api/v1/addresses/${addr._id.toString()}`)
+          .set("x-guest-id", "guest-owner-1");
+        expect(deleteRes.status).toBe(200);
+        expect(mockAddresses.length).toBe(0);
+      });
     });
   });
 

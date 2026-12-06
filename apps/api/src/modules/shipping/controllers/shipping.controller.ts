@@ -27,7 +27,7 @@ export class ShippingController {
   public async trackShipment(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const { identifier } = req.params;
-      const shipment = await shippingService.getShipment(identifier as string);
+      const shipment = await shippingService.getPublicTracking(identifier as string);
       sendSuccess(res, {
         statusCode: 200,
         code: ApiShippingCode.SHIPMENT_TRACKED,
@@ -45,7 +45,7 @@ export class ShippingController {
   public async getOrderShipments(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const { orderId } = req.params;
-      const shipments = await shippingService.getShipmentsByOrderId(orderId as string);
+      const shipments = await shippingService.getShipmentsByOrderId(orderId as string, req.user);
       sendSuccess(res, {
         statusCode: 200,
         code: ApiShippingCode.ORDER_SHIPMENTS_FETCHED,

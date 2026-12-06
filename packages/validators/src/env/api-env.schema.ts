@@ -37,6 +37,8 @@ export const apiEnvSchema = z
     REDIS_PORT: z.coerce.number().int().positive().default(6379),
     REDIS_PASSWORD: z.string().optional().default(""),
     REDIS_TLS: z.coerce.boolean().optional().default(false),
+    PAYMENT_PROVIDER: z.enum(["razorpay"]).default("razorpay"),
+    RAZORPAY_MODE: z.enum(["test", "live"]).default("test"),
     RAZORPAY_KEY_ID: z.string().min(1).default("rzp_test_U3As5vXTcofA3X"),
     RAZORPAY_KEY_SECRET: z.string().min(1).default("uNn0vIaNUov5gtKr6fl6cVUo"),
     RAZORPAY_WEBHOOK_SECRET: z.string().min(1).default("rzp_webhook_secret_789"),
@@ -44,7 +46,6 @@ export const apiEnvSchema = z
     CLOUDINARY_API_KEY: z.string().min(1).default("veyora_cloud_api_key_12345"),
     CLOUDINARY_API_SECRET: z.string().min(1).default("veyora_cloud_api_secret_67890"),
     CLOUDINARY_UPLOAD_FOLDER: z.string().default("veyora"),
-    ALLOW_TEST_PAYMENTS: z.coerce.boolean().optional().default(false),
     SMTP_HOST: z.string().optional().default(""),
     SMTP_PORT: z.coerce.number().int().positive().default(587),
     SMTP_EMAIL: z.string().optional().default(""),
@@ -65,7 +66,50 @@ export const apiEnvSchema = z
     BREVO_API_KEY: z.string().optional().default(""),
   })
   .superRefine((data, ctx) => {
+    if (data.NODE_ENV !== "test") {
+      const razorpayDefaults = [
+        ["RAZORPAY_KEY_ID", "rzp_test_U3As5vXTcofA3X"],
+        ["RAZORPAY_KEY_SECRET", "uNn0vIaNUov5gtKr6fl6cVUo"],
+        ["RAZORPAY_WEBHOOK_SECRET", "rzp_webhook_secret_789"],
+      ] as const;
+
+      for (const [key, fallback] of razorpayDefaults) {
+        if (!data[key] || data[key] === fallback) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [key],
+            message: `${key} must be explicitly configured (cannot use placeholder default outside test environment)`,
+          });
+        }
+      }
+    }
+
+    if (data.RAZORPAY_MODE === "live") {
+      if (data.RAZORPAY_KEY_ID.startsWith("rzp_test_")) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["RAZORPAY_KEY_ID"],
+          message: "RAZORPAY_MODE=live cannot use a Razorpay test key (rzp_test_*)",
+        });
+      }
+    } else if (data.RAZORPAY_MODE === "test" && data.NODE_ENV !== "test") {
+      if (data.RAZORPAY_KEY_ID.startsWith("rzp_live_")) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["RAZORPAY_KEY_ID"],
+          message: "RAZORPAY_MODE=test cannot use a Razorpay live key (rzp_live_*)",
+        });
+      }
+    }
+
     if (data.NODE_ENV === "production") {
+      if (data.RAZORPAY_MODE !== "live") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["RAZORPAY_MODE"],
+          message: "Production environment requires RAZORPAY_MODE=live",
+        });
+      }
       if (data.JWT_ACCESS_SECRET === "veyora_jwt_access_secret_super_secure_32chars_min") {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
@@ -105,11 +149,6 @@ export const apiEnvSchema = z
       ] as const;
 
       for (const [key, fallback] of productionSecretDefaults) {
-        const isRazorpayKey = key.startsWith("RAZORPAY_");
-        if (isRazorpayKey && data.ALLOW_TEST_PAYMENTS) {
-          continue;
-        }
-
         if (
           data[key] === fallback ||
           (key === "RAZORPAY_KEY_ID" && data[key].startsWith("rzp_test_"))
