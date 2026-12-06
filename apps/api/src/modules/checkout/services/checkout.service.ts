@@ -8,6 +8,7 @@ import { Product, IProduct } from "../../catalog/models/product.model";
 import { Inventory } from "../../inventory/models/inventory.model";
 import { StockMovement } from "../../inventory/models/stock-movement.model";
 import { couponService } from "../../coupon/services/coupon.service";
+import { CouponUsage } from "../../coupon/models/coupon-usage.model";
 import { pricingService } from "../../pricing/pricing.service";
 import { notificationService } from "../../notification/services/notification.service";
 import { emailService } from "../../email/email.service";
@@ -451,6 +452,27 @@ export class CheckoutService {
             );
           }
         }
+        if (
+          mongoose.connection.readyState === 1 &&
+          existingOrder.status === "pending" &&
+          existingOrder.couponCode
+        ) {
+          const existingUsage = await CouponUsage.findOne({
+            orderId: existingOrder._id,
+            couponCode: existingOrder.couponCode,
+            status: { $in: ["reserved", "applied"] },
+          });
+          if (!existingUsage) {
+            await couponService.reserveCouponUsage(existingOrder.couponCode, {
+              orderId: existingOrder._id.toString(),
+              orderNumber: existingOrder.orderNumber,
+              userId: existingOrder.userId?.toString(),
+              customerEmail: existingOrder.customerEmail,
+              discountAmount: existingOrder.discount,
+              orderTotal: existingOrder.subtotal,
+            });
+          }
+        }
         return this.toOrderDto(existingOrder);
       }
     }
@@ -721,8 +743,48 @@ export class CheckoutService {
       customerNote: input.customerNote || null,
     });
 
+    const persistOrderAndCoupon = async (session?: mongoose.ClientSession): Promise<void> => {
+      await order.save({ session });
+      if (mongoose.connection.readyState === 1 && cartDoc.couponCode) {
+        await couponService.reserveCouponUsage(
+          cartDoc.couponCode,
+          {
+            orderId: order._id.toString(),
+            orderNumber: order.orderNumber,
+            userId,
+            customerEmail: input.customerEmail,
+            discountAmount: discount,
+            orderTotal: subtotal,
+          },
+          session
+        );
+      }
+    };
+
     try {
-      await order.save();
+      if (
+        mongoose.connection.readyState === 1 &&
+        cartDoc.couponCode &&
+        typeof mongoose.startSession === "function"
+      ) {
+        const txSession = await mongoose.startSession();
+        try {
+          await txSession.withTransaction(async () => {
+            await persistOrderAndCoupon(txSession);
+          });
+        } catch (txErr: any) {
+          const msg = txErr instanceof Error ? txErr.message : String(txErr);
+          if (msg.includes("Transaction numbers are only allowed on a replica set")) {
+            await persistOrderAndCoupon(undefined);
+          } else {
+            throw txErr;
+          }
+        } finally {
+          await txSession.endSession();
+        }
+      } else {
+        await persistOrderAndCoupon(undefined);
+      }
     } catch (saveErr: any) {
       // Handle concurrent duplicate-key race on { ownerKey, idempotencyKey }
       if (saveErr?.code === 11000 && cleanIdempotencyKey && ownerKey) {
@@ -749,29 +811,15 @@ export class CheckoutService {
           return this.toOrderDto(racedOrder);
         }
       }
-      throw saveErr;
-    }
 
-    // 8. Atomically Reserve Coupon Capacity (finalized only upon payment confirmation)
-    if (mongoose.connection.readyState === 1 && cartDoc.couponCode) {
-      try {
-        await couponService.reserveCouponUsage(cartDoc.couponCode, {
-          orderId: order._id.toString(),
-          orderNumber: order.orderNumber,
-          userId,
-          customerEmail: input.customerEmail,
-          discountAmount: discount,
-          orderTotal: subtotal,
-        });
-      } catch (couponUsageErr) {
-        await this.releaseOrderStock(
-          order,
-          "Coupon reservation failure rollback",
-          userId || guestId || "system"
-        ).catch(() => undefined);
-        await Order.deleteOne({ _id: order._id }).catch(() => undefined);
-        throw couponUsageErr;
-      }
+      // Clean up reserved stock and unreserved order if coupon reservation or persistence failed
+      await this.releaseOrderStock(
+        order,
+        "Order/coupon reservation failure rollback",
+        userId || guestId || "system"
+      ).catch(() => undefined);
+      await Order.deleteOne({ _id: order._id }).catch(() => undefined);
+      throw saveErr;
     }
 
     // 9. Cart is intentionally preserved while order is pending payment;
@@ -1002,20 +1050,17 @@ export class CheckoutService {
 
     await order.save();
 
-    // Revert coupon redemption if refunded or cancelled
+    // Release/revert coupon reservation or redemption consistently on cancellation or refund
     if (
       mongoose.connection.readyState === 1 &&
       (newStatus === "refunded" || newStatus === "cancelled") &&
       order.couponCode
     ) {
-      try {
-        await couponService.revertCouponUsage(order.couponCode, {
-          orderId: order._id.toString(),
-          customerEmail: order.customerEmail,
-        });
-      } catch (err) {
-        console.warn(`[Checkout] Failed to revert coupon usage for ${order.couponCode}:`, err);
-      }
+      await couponService.releaseCouponReservation(order.couponCode, {
+        orderId: order._id.toString(),
+        customerEmail: order.customerEmail,
+        reason: "cancelled",
+      });
     }
 
     return this.toOrderDto(order);
@@ -1084,13 +1129,11 @@ export class CheckoutService {
     await this.releaseOrderStock(order, reason || "Order cancelled", userId || guestId || "user");
 
     if (mongoose.connection.readyState === 1 && order.couponCode) {
-      await couponService
-        .releaseCouponReservation(order.couponCode, {
-          orderId: order._id.toString(),
-          customerEmail: order.customerEmail,
-          reason: "cancelled",
-        })
-        .catch(() => undefined);
+      await couponService.releaseCouponReservation(order.couponCode, {
+        orderId: order._id.toString(),
+        customerEmail: order.customerEmail,
+        reason: "cancelled",
+      });
     }
 
     order.status = "cancelled";

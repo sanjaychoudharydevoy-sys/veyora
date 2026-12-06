@@ -65,7 +65,7 @@ describe("Worker Coupon Reservation Expiration Sweep", () => {
     } as unknown as mongoose.mongo.Db;
 
     const result = await releaseExpiredCouponReservations(new Date(), 50, fakeDb);
-    expect(result).toEqual({ scanned: 2, released: 1, finalized: 1 });
+    expect(result).toEqual({ scanned: 2, released: 1, finalized: 1, deferred: 0 });
     expect(usagesCol.findOneAndUpdate).toHaveBeenCalledTimes(2);
     expect(couponsCol.updateOne).toHaveBeenCalled();
   });

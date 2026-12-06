@@ -186,37 +186,68 @@ describe("Task 04.1 — Financial Config, Coupon Lifecycle, Idempotency & Legacy
         status: "reserved",
       });
       couponDoc.reservedCount = 2;
-      vi.spyOn(CouponUsage, "find").mockResolvedValueOnce([
-        {
-          couponCode: "RESERVE10",
-          orderId: expiredOrderId,
-          customerEmail: "abandoned@veyora.test",
-        } as any,
-        {
-          couponCode: "RESERVE10",
-          orderId: paidExpiredOrderId,
-          customerEmail: "paid@veyora.test",
-        } as any,
-      ]);
+      vi.spyOn(CouponUsage, "find").mockReturnValueOnce({
+        sort: vi.fn().mockReturnValue({
+          limit: vi.fn().mockResolvedValueOnce([
+            {
+              _id: new mongoose.Types.ObjectId(),
+              couponCode: "RESERVE10",
+              orderId: expiredOrderId,
+              customerEmail: "abandoned@veyora.test",
+            } as any,
+            {
+              _id: new mongoose.Types.ObjectId(),
+              couponCode: "RESERVE10",
+              orderId: paidExpiredOrderId,
+              customerEmail: "paid@veyora.test",
+            } as any,
+          ]),
+        }),
+      } as any);
       vi.spyOn(Order, "findById").mockImplementation((async (id: any) => {
         if (id?.toString() === paidExpiredOrderId.toString()) {
           return { _id: paidExpiredOrderId, status: "confirmed" } as any;
         }
         return { _id: expiredOrderId, status: "pending" } as any;
       }) as any);
-      vi.spyOn(Payment, "findOne").mockResolvedValue(null);
+      vi.spyOn(Payment, "find").mockResolvedValue([]);
 
       const sweepResult = await couponService.releaseExpiredReservations(new Date());
-      expect(sweepResult).toEqual({ released: 1, finalized: 1 });
+      expect(sweepResult).toEqual({ released: 1, finalized: 1, deferred: 0 });
       expect(couponDoc.reservedCount).toBe(0);
       expect(couponDoc.usageCount).toBe(2);
 
-      // Duplicate release is idempotent
-      await couponService.releaseCouponReservation("RESERVE10", {
-        orderId: expiredOrderId.toString(),
-        reason: "expired",
+      const pendingOrderId = new mongoose.Types.ObjectId();
+      usageRecords.push({
+        couponCode: "RESERVE10",
+        orderId: pendingOrderId,
+        customerEmail: "pending@veyora.test",
+        status: "reserved",
       });
-      expect(couponDoc.reservedCount).toBe(0);
+      couponDoc.reservedCount = 1;
+      vi.spyOn(CouponUsage, "find").mockReturnValueOnce({
+        sort: vi.fn().mockReturnValue({
+          limit: vi.fn().mockResolvedValueOnce([
+            {
+              _id: new mongoose.Types.ObjectId(),
+              couponCode: "RESERVE10",
+              orderId: pendingOrderId,
+              customerEmail: "pending@veyora.test",
+            } as any,
+          ]),
+        }),
+      } as any);
+      vi.spyOn(Order, "findById").mockResolvedValueOnce({
+        _id: pendingOrderId,
+        status: "pending",
+      } as any);
+      vi.spyOn(Payment, "find").mockResolvedValueOnce([
+        { orderId: pendingOrderId, status: "pending" } as any,
+      ]);
+
+      const deferredSweep = await couponService.releaseExpiredReservations(new Date());
+      expect(deferredSweep).toEqual({ released: 0, finalized: 0, deferred: 1 });
+      expect(couponDoc.reservedCount).toBe(1);
     });
   });
 

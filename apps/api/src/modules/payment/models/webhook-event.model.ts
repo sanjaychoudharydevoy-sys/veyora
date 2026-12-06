@@ -7,7 +7,7 @@ export interface IWebhookEvent extends Document {
   provider: PaymentProvider;
   eventType: string;
   payload: Record<string, unknown>;
-  status: "processed" | "ignored" | "failed";
+  status: "processing" | "processed" | "ignored" | "failed";
   error?: string | null;
   processedAt: Date;
   createdAt: Date;
@@ -40,8 +40,8 @@ const webhookEventSchema = new Schema<IWebhookEvent>(
     },
     status: {
       type: String,
-      enum: ["processed", "ignored", "failed"],
-      default: "processed",
+      enum: ["processing", "processed", "ignored", "failed"],
+      default: "processing",
       index: true,
     },
     error: {

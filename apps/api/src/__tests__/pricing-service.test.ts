@@ -102,15 +102,21 @@ describe("PricingService — Canonical Server-Side Paise Arithmetic", () => {
     ).toThrow(/disabled/i);
 
     expect(() =>
-      pricing.calculate({
-        items: [{ productId: "p1", unitPrice: -10, quantity: 1 }],
-      })
+      pricing.calculate(
+        {
+          items: [{ productId: "p1", unitPrice: -10, quantity: 1 }],
+        },
+        DEFAULT_PRICING_CONFIG
+      )
     ).toThrow();
 
     expect(() =>
-      pricing.calculate({
-        items: [{ productId: "p1", unitPrice: 100, quantity: 0 }],
-      })
+      pricing.calculate(
+        {
+          items: [{ productId: "p1", unitPrice: 100, quantity: 0 }],
+        },
+        DEFAULT_PRICING_CONFIG
+      )
     ).toThrow();
   });
 });

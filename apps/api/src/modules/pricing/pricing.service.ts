@@ -178,8 +178,15 @@ export class PricingService {
    */
   public calculate(
     input: CanonicalPricingInput,
-    config: PricingConfigSnapshot = DEFAULT_PRICING_CONFIG
+    config: PricingConfigSnapshot
   ): CanonicalPricingResult {
+    if (!config) {
+      throw new AppError({
+        message: "Explicit pricing configuration is required.",
+        statusCode: 422,
+        code: "PRICING_CONFIGURATION_MISSING",
+      });
+    }
     const shippingMethod = input.shippingMethod || "standard";
 
     if (shippingMethod === "express" && !config.enableExpress) {

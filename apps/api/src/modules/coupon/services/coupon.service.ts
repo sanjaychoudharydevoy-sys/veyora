@@ -16,7 +16,8 @@ import {
   PaginatedCouponsDto,
   ApiCouponCode,
 } from "@veyora/types";
-import { BadRequestError, ConflictError, NotFoundError, logger } from "@veyora/utils";
+import { AppError, BadRequestError, ConflictError, NotFoundError, logger } from "@veyora/utils";
+import { env } from "../../../config/env";
 import { fromPaise, toPaise } from "../../pricing/pricing.service";
 
 export class CouponService {
@@ -246,6 +247,8 @@ export class CouponService {
       return operation(externalSession);
     }
 
+    const requiresTransaction = env.NODE_ENV === "production" || env.NODE_ENV === "staging";
+
     if (mongoose.connection.readyState === 1 && typeof mongoose.startSession === "function") {
       const mongoSession = await mongoose.startSession();
       try {
@@ -257,9 +260,18 @@ export class CouponService {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes("Transaction numbers are only allowed on a replica set")) {
+          if (requiresTransaction) {
+            throw new AppError({
+              message:
+                "MongoDB replica-set transactions are required for financial coupon mutations.",
+              statusCode: 503,
+              code: "COUPON_TRANSACTION_UNAVAILABLE",
+              cause: err,
+            });
+          }
           logger.warn(
             "COUPON",
-            "MongoDB standalone topology detected; executing coupon operation with compensating rollback."
+            "MongoDB standalone topology detected in non-deployed environment; executing with compensating rollback."
           );
           return operation(undefined);
         }
@@ -267,6 +279,14 @@ export class CouponService {
       } finally {
         await mongoSession.endSession();
       }
+    }
+
+    if (requiresTransaction) {
+      throw new AppError({
+        message: "Database connection unavailable for transactional coupon mutation.",
+        statusCode: 503,
+        code: "COUPON_TRANSACTION_UNAVAILABLE",
+      });
     }
 
     return operation(undefined);
@@ -625,47 +645,125 @@ export class CouponService {
   }
 
   /**
-   * 2d. RECOVER ABANDONED PENDING RESERVATIONS (Bounded batch + authoritative Order/Payment check)
+   * 2d. RECOVER ABANDONED PENDING RESERVATIONS (Cursor-paginated, payment-state-aware)
    */
   public async releaseExpiredReservations(
     now: Date = new Date(),
     batchSize = 50
-  ): Promise<{ released: number; finalized: number }> {
-    const query = CouponUsage.find({
-      status: "reserved",
-      expiresAt: { $lte: now },
-    });
-    const expiredDocs =
-      typeof query.limit === "function" ? await query.limit(batchSize) : await query;
-
+  ): Promise<{ released: number; finalized: number; deferred: number }> {
     let released = 0;
     let finalized = 0;
+    let deferred = 0;
+    let lastId: Types.ObjectId | null = null;
+    const maxPages = 20;
 
-    for (const doc of expiredDocs) {
-      if (!doc.orderId) continue;
-
-      const order =
-        typeof Order?.findById === "function" ? await Order.findById(doc.orderId) : null;
-      const successfulPayment =
-        typeof Payment?.findOne === "function"
-          ? await Payment.findOne({ orderId: doc.orderId, status: "successful" })
-          : null;
-
-      if (order?.status === "confirmed" || successfulPayment) {
-        await this.finalizeCouponRedemption(doc.couponCode, doc.orderId.toString());
-        finalized += 1;
-        continue;
+    for (let page = 0; page < maxPages; page++) {
+      const filter: Record<string, any> = {
+        status: "reserved",
+        expiresAt: { $lte: now },
+      };
+      if (lastId) {
+        filter._id = { $gt: lastId };
       }
 
-      await this.releaseCouponReservation(doc.couponCode, {
-        orderId: doc.orderId.toString(),
-        customerEmail: doc.customerEmail,
-        reason: "expired",
-      });
-      released += 1;
+      const query = CouponUsage.find(filter);
+      const sorted = typeof query.sort === "function" ? query.sort({ _id: 1 }) : query;
+      const expiredDocs =
+        typeof sorted.limit === "function" ? await sorted.limit(batchSize) : await sorted;
+
+      if (!expiredDocs || expiredDocs.length === 0) {
+        break;
+      }
+
+      for (const doc of expiredDocs) {
+        lastId = doc._id;
+        if (!doc.orderId) {
+          deferred += 1;
+          logger.error(
+            "COUPON_EXPIRATION_ALERT",
+            "Coupon reservation missing orderId; deferring.",
+            {
+              usageId: doc._id?.toString(),
+              couponCode: doc.couponCode,
+            }
+          );
+          continue;
+        }
+
+        const order =
+          typeof Order?.findById === "function" ? await Order.findById(doc.orderId) : null;
+        if (!order) {
+          deferred += 1;
+          logger.error(
+            "COUPON_EXPIRATION_ALERT",
+            "Order missing for expired coupon reservation; deferring.",
+            {
+              usageId: doc._id?.toString(),
+              orderId: doc.orderId.toString(),
+              couponCode: doc.couponCode,
+            }
+          );
+          continue;
+        }
+
+        const payments =
+          typeof Payment?.find === "function"
+            ? await Payment.find({ orderId: doc.orderId })
+            : typeof Payment?.findOne === "function"
+              ? [await Payment.findOne({ orderId: doc.orderId, status: "successful" })].filter(
+                  Boolean
+                )
+              : [];
+
+        const hasSuccessfulPayment =
+          order.status === "confirmed" || payments.some((p: any) => p && p.status === "successful");
+        if (hasSuccessfulPayment) {
+          await this.finalizeCouponRedemption(doc.couponCode, doc.orderId.toString());
+          finalized += 1;
+          continue;
+        }
+
+        if (order.status === "cancelled") {
+          await this.releaseCouponReservation(doc.couponCode, {
+            orderId: doc.orderId.toString(),
+            customerEmail: doc.customerEmail,
+            reason: "cancelled",
+          });
+          released += 1;
+          continue;
+        }
+
+        const hasUncertainPayment = payments.some(
+          (p: any) => p && (p.status === "pending" || p.status === "processing")
+        );
+        if (hasUncertainPayment) {
+          deferred += 1;
+          logger.warn(
+            "COUPON_EXPIRATION_DEFERRED",
+            "Deferring coupon reservation release because payment is pending/processing.",
+            {
+              orderId: doc.orderId.toString(),
+              couponCode: doc.couponCode,
+            }
+          );
+          continue;
+        }
+
+        // Either all payments definitively failed OR no payment was ever initiated for this expired pending order
+        await this.releaseCouponReservation(doc.couponCode, {
+          orderId: doc.orderId.toString(),
+          customerEmail: doc.customerEmail,
+          reason: "expired",
+        });
+        released += 1;
+      }
+
+      if (expiredDocs.length < batchSize) {
+        break;
+      }
     }
 
-    return { released, finalized };
+    return { released, finalized, deferred };
   }
 
   /**
@@ -823,7 +921,7 @@ export class CouponService {
   }
 
   /**
-   * 3. REVERT COUPON USAGE (When order is cancelled)
+   * 3. REVERT COUPON USAGE (Transactional, Idempotent reversal for applied redemptions)
    */
   public async revertCouponUsage(
     code: string,
@@ -831,35 +929,66 @@ export class CouponService {
       orderId?: string;
       customerEmail?: string;
     },
-    session?: ClientSession
+    externalSession?: ClientSession
   ): Promise<void> {
     const cleanCode = code.trim().toUpperCase();
-    const coupon = await Coupon.findOne({ code: cleanCode }).session(session || null);
-    if (!coupon) return;
 
-    if (coupon.usageCount > 0) {
-      coupon.usageCount -= 1;
-    }
-
-    if (reversal.customerEmail) {
-      const patronId = reversal.customerEmail.toLowerCase().trim();
-      const existing = coupon.customerUsage.find(
-        (u: any) => u.customerIdOrEmail.toLowerCase() === patronId
-      );
-      if (existing && existing.usageCount > 0) {
-        existing.usageCount -= 1;
+    await this.runInCouponTransaction(async (session) => {
+      let revertedUsage: any = null;
+      if (reversal.orderId && Types.ObjectId.isValid(reversal.orderId)) {
+        const orderObjId = new Types.ObjectId(reversal.orderId);
+        revertedUsage = await CouponUsage.findOneAndUpdate(
+          { couponCode: cleanCode, orderId: orderObjId, status: "applied" },
+          { $set: { status: "reverted", revertedAt: new Date() } },
+          { new: true, session }
+        );
+        if (!revertedUsage) {
+          return; // Idempotent: not applied or already reverted
+        }
       }
-    }
 
-    await coupon.save({ session });
+      const coupon = await Coupon.findOne({ code: cleanCode }).session(session || null);
+      if (!coupon) {
+        throw new NotFoundError(
+          `Coupon code "${cleanCode}" no longer exists.`,
+          undefined,
+          ApiCouponCode.COUPON_NOT_FOUND
+        );
+      }
 
-    if (reversal.orderId) {
-      await CouponUsage.updateOne(
-        { orderId: new Types.ObjectId(reversal.orderId), status: "applied" },
-        { status: "reverted", revertedAt: new Date() },
-        { session }
-      );
-    }
+      if (coupon.usageCount > 0) {
+        coupon.usageCount -= 1;
+      }
+
+      const patronId = (
+        revertedUsage?.userId?.toString() ||
+        reversal.customerEmail ||
+        revertedUsage?.customerEmail ||
+        ""
+      )
+        .toLowerCase()
+        .trim();
+      if (patronId) {
+        const existing = coupon.customerUsage.find(
+          (u: any) => u.customerIdOrEmail.toLowerCase() === patronId
+        );
+        if (existing && existing.usageCount > 0) {
+          existing.usageCount -= 1;
+        }
+      }
+
+      try {
+        await coupon.save({ session });
+      } catch (err) {
+        if (!session && revertedUsage) {
+          await CouponUsage.updateOne(
+            { _id: revertedUsage._id, status: "reverted" },
+            { $set: { status: "applied", revertedAt: null } }
+          ).catch(() => undefined);
+        }
+        throw err;
+      }
+    }, externalSession);
   }
 
   /**

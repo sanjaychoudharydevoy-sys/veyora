@@ -24,6 +24,7 @@ import {
 import crypto from "node:crypto";
 import { notificationService } from "../../notification/services/notification.service";
 import { couponService } from "../../coupon/services/coupon.service";
+import { CouponUsage } from "../../coupon/models/coupon-usage.model";
 import { emailService } from "../../email/email.service";
 import { eventPublisher } from "../../../infrastructure/events/event-publisher";
 
@@ -89,6 +90,21 @@ export class PaymentService {
         undefined,
         ApiPaymentCode.PAYMENT_ALREADY_SETTLED
       );
+    }
+
+    if (mongoose.connection.readyState === 1 && order.couponCode) {
+      const activeReservation = await CouponUsage.findOne({
+        orderId: order._id,
+        couponCode: order.couponCode,
+        status: { $in: ["reserved", "applied"] },
+      });
+      if (!activeReservation) {
+        throw new ConflictError(
+          "Order coupon reservation is missing or expired. Please retry checkout.",
+          undefined,
+          "COUPON_RESERVATION_MISSING"
+        );
+      }
     }
 
     const providerInstance = PaymentProviderFactory.getProvider(provider);
@@ -343,26 +359,72 @@ export class PaymentService {
 
     const eventType = eventPayload.event || "unknown";
 
-    // 3. Idempotency Check: reject duplicate processing
+    // 3. Atomic Idempotency & Retry Claim:
+    // - "processed" / "ignored": ACK as duplicate
+    // - "processing": reject concurrent duplicate worker with 409
+    // - "failed": atomically re-claim for safe retry
     const existingEvent = await WebhookEvent.findOne({ eventId });
-    if (existingEvent) {
-      logger.info("WEBHOOK", "Webhook event already processed (idempotent ACK).", {
-        eventId,
-        eventType,
-      });
-      return { success: true, message: "Webhook already processed.", duplicate: true };
-    }
+    let webhookDoc: any = null;
 
-    // 4. Record Webhook Event
-    const webhookDoc = new WebhookEvent({
-      eventId,
-      provider,
-      eventType,
-      payload: eventPayload,
-      status: "processed",
-      processedAt: new Date(),
-    });
-    await webhookDoc.save();
+    if (existingEvent) {
+      if (existingEvent.status === "processed" || existingEvent.status === "ignored") {
+        logger.info("WEBHOOK", "Webhook event already processed (idempotent ACK).", {
+          eventId,
+          eventType,
+        });
+        return { success: true, message: "Webhook already processed.", duplicate: true };
+      }
+
+      if (existingEvent.status === "processing") {
+        throw new ConflictError(
+          "Webhook event is currently being processed.",
+          undefined,
+          "WEBHOOK_IN_PROGRESS"
+        );
+      }
+
+      // Previously failed event: atomically transition failed -> processing
+      webhookDoc = await WebhookEvent.findOneAndUpdate(
+        { _id: existingEvent._id, status: "failed" },
+        {
+          $set: {
+            status: "processing",
+            error: null,
+            payload: eventPayload,
+            processedAt: new Date(),
+          },
+        },
+        { new: true }
+      );
+      if (!webhookDoc) {
+        throw new ConflictError(
+          "Webhook event is currently being processed.",
+          undefined,
+          "WEBHOOK_IN_PROGRESS"
+        );
+      }
+    } else {
+      try {
+        webhookDoc = new WebhookEvent({
+          eventId,
+          provider,
+          eventType,
+          payload: eventPayload,
+          status: "processing",
+          processedAt: new Date(),
+        });
+        await webhookDoc.save();
+      } catch (createErr: any) {
+        if (createErr?.code === 11000) {
+          throw new ConflictError(
+            "Webhook event is currently being processed.",
+            undefined,
+            "WEBHOOK_IN_PROGRESS"
+          );
+        }
+        throw createErr;
+      }
+    }
 
     // 5. Handle Provider Events
     try {
@@ -480,6 +542,10 @@ export class PaymentService {
           }
         }
       }
+
+      webhookDoc.status = "processed";
+      webhookDoc.processedAt = new Date();
+      await webhookDoc.save();
     } catch (err: any) {
       webhookDoc.status = "failed";
       webhookDoc.error = err.message || "Failed processing webhook event.";
