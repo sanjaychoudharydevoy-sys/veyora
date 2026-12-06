@@ -51,11 +51,12 @@ export class CheckoutService {
     const requiresTransaction = env.NODE_ENV === "production" || env.NODE_ENV === "staging";
 
     if (mongoose.connection.readyState === 1 && typeof mongoose.startSession === "function") {
-      const txSession = await mongoose.startSession();
+      let txSession: mongoose.ClientSession | null = null;
       try {
+        txSession = await mongoose.startSession();
         let result!: T;
         await txSession.withTransaction(async () => {
-          result = await operation(txSession);
+          result = await operation(txSession!);
         });
         return { result, usedTransaction: true };
       } catch (txErr) {
@@ -79,7 +80,9 @@ export class CheckoutService {
         }
         throw txErr;
       } finally {
-        await txSession.endSession();
+        if (txSession) {
+          await txSession.endSession();
+        }
       }
     }
 

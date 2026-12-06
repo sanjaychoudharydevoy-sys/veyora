@@ -250,11 +250,12 @@ export class CouponService {
     const requiresTransaction = env.NODE_ENV === "production" || env.NODE_ENV === "staging";
 
     if (mongoose.connection.readyState === 1 && typeof mongoose.startSession === "function") {
-      const mongoSession = await mongoose.startSession();
+      let mongoSession: ClientSession | null = null;
       try {
+        mongoSession = await mongoose.startSession();
         let result!: T;
         await mongoSession.withTransaction(async () => {
-          result = await operation(mongoSession);
+          result = await operation(mongoSession!);
         });
         return result;
       } catch (err) {
@@ -277,7 +278,9 @@ export class CouponService {
         }
         throw err;
       } finally {
-        await mongoSession.endSession();
+        if (mongoSession) {
+          await mongoSession.endSession();
+        }
       }
     }
 
