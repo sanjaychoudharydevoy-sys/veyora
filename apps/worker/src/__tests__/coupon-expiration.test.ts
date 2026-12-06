@@ -217,4 +217,73 @@ describe("Worker Coupon Reservation Expiration Sweep", () => {
       (mongoose.connection as any).db = prevDb;
     }
   });
+
+  it("handles missing orderId deferral outcomes (matchedCount 1, throws, matchedCount 0) while processing other actionable records", async () => {
+    const couponId = new mongoose.Types.ObjectId();
+    const cancelledOrderId = new mongoose.Types.ObjectId();
+    const missingOrderUsage = {
+      _id: new mongoose.Types.ObjectId(),
+      couponId,
+      couponCode: "MISSING-OID",
+      orderId: undefined,
+      customerEmail: "missing@veyora.test",
+      discountAmount: 50,
+      orderTotal: 500,
+      status: "reserved",
+      deferCount: 0,
+    };
+    const actionableUsage = {
+      _id: new mongoose.Types.ObjectId(),
+      couponId,
+      couponCode: "MISSING-OID",
+      orderId: cancelledOrderId,
+      customerEmail: "actionable@veyora.test",
+      discountAmount: 50,
+      orderTotal: 500,
+      status: "reserved",
+      deferCount: 0,
+    };
+
+    const usagesCol = {
+      find: vi.fn().mockReturnValue({
+        sort: vi.fn().mockReturnValue({
+          limit: vi.fn().mockReturnValue({
+            toArray: vi.fn().mockResolvedValue([missingOrderUsage, actionableUsage]),
+          }),
+        }),
+      }),
+      updateOne: vi.fn(),
+      findOneAndUpdate: vi.fn().mockResolvedValue({ ok: 1 }),
+    };
+    const couponsCol = { updateOne: vi.fn().mockResolvedValue({ modifiedCount: 1 }) };
+    const ordersCol = {
+      findOne: vi.fn().mockResolvedValue({ _id: cancelledOrderId, status: "cancelled" }),
+    };
+    const paymentsCol = {
+      find: vi.fn().mockReturnValue({ toArray: vi.fn().mockResolvedValue([]) }),
+    };
+    const fakeDb = {
+      collection: (name: string) => {
+        if (name === "couponusages") return usagesCol;
+        if (name === "coupons") return couponsCol;
+        if (name === "orders") return ordersCol;
+        return paymentsCol;
+      },
+    } as unknown as mongoose.mongo.Db;
+
+    // 1. Missing orderId + updateOne matchedCount: 1 -> deferred: 1, failed: 0, actionable released: 1
+    usagesCol.updateOne = vi.fn().mockResolvedValueOnce({ matchedCount: 1, modifiedCount: 1 });
+    const deferredRes = await releaseExpiredCouponReservations(new Date(), 50, fakeDb);
+    expect(deferredRes).toEqual({ scanned: 2, released: 1, finalized: 0, deferred: 1, failed: 0 });
+
+    // 2. Missing orderId + updateOne throws -> deferred: 0, failed: 1, actionable released: 1
+    usagesCol.updateOne = vi.fn().mockRejectedValueOnce(new Error("DB error on missing orderId"));
+    const failedRes = await releaseExpiredCouponReservations(new Date(), 50, fakeDb);
+    expect(failedRes).toEqual({ scanned: 2, released: 1, finalized: 0, deferred: 0, failed: 1 });
+
+    // 3. Missing orderId + updateOne matchedCount: 0 -> skipped (deferred: 0, failed: 0), actionable released: 1
+    usagesCol.updateOne = vi.fn().mockResolvedValueOnce({ matchedCount: 0, modifiedCount: 0 });
+    const skippedRes = await releaseExpiredCouponReservations(new Date(), 50, fakeDb);
+    expect(skippedRes).toEqual({ scanned: 2, released: 1, finalized: 0, deferred: 0, failed: 0 });
+  });
 });

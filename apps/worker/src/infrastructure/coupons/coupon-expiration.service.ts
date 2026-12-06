@@ -190,7 +190,7 @@ export async function releaseExpiredCouponReservations(
           const deferOutcome = await deferRecord(doc);
           if (deferOutcome === "deferred") {
             deferred += 1;
-          } else {
+          } else if (deferOutcome === "failed") {
             failed += 1;
           }
           logger.error(
