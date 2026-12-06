@@ -15,6 +15,10 @@ let mockUsers: any[] = [];
 
 const mockAdminSessionId = new mongoose.Types.ObjectId();
 const mockCustomerSessionId = new mongoose.Types.ObjectId();
+const mockAdminUserId = new mongoose.Types.ObjectId();
+const mockSuperadminUserId = new mongoose.Types.ObjectId();
+const mockCustomerUserId = new mongoose.Types.ObjectId();
+let failUserLookup = false;
 
 function mockQuery<T>(execFn: () => Promise<T> | T) {
   const queryObj: any = {
@@ -143,6 +147,13 @@ vi.mock("../modules/auth/models/user.model", () => ({
       }
       return Promise.resolve([]);
     }),
+    findById: vi.fn((id: any) => {
+      if (failUserLookup) {
+        return Promise.reject(new Error("MongoNetworkError: connection closed"));
+      }
+      const idStr = id?.toString ? id.toString() : String(id);
+      return Promise.resolve(mockUsers.find((u) => u._id?.toString() === idStr) || null);
+    }),
     find: vi.fn(() => mockQuery(() => [...mockUsers])),
   },
 }));
@@ -159,7 +170,33 @@ describe("Phase Q — Veyora Admin Dashboard & Analytics", () => {
     mockOrders = [];
     mockProducts = [];
     mockInventory = [];
-    mockUsers = [];
+    failUserLookup = false;
+    mockUsers = [
+      {
+        _id: mockAdminUserId,
+        email: "executive@veyora.luxury",
+        role: "admin",
+        permissions: ["read:analytics", "manage:dashboard"],
+        isActive: true,
+        createdAt: new Date(),
+      },
+      {
+        _id: mockSuperadminUserId,
+        email: "founder@veyora.luxury",
+        role: "superadmin",
+        permissions: ["*"],
+        isActive: true,
+        createdAt: new Date(),
+      },
+      {
+        _id: mockCustomerUserId,
+        email: "patron@gmail.com",
+        role: "customer",
+        permissions: [],
+        isActive: true,
+        createdAt: new Date(),
+      },
+    ];
     mockOrderAggregateImpl = null;
     mockInventoryAggregateImpl = null;
     mockUserAggregateImpl = null;
@@ -168,7 +205,7 @@ describe("Phase Q — Veyora Admin Dashboard & Analytics", () => {
 
     adminToken = jwt.sign(
       {
-        sub: new mongoose.Types.ObjectId().toString(),
+        sub: mockAdminUserId.toString(),
         email: "executive@veyora.luxury",
         role: "admin",
         permissions: ["read:analytics", "manage:dashboard"],
@@ -180,7 +217,7 @@ describe("Phase Q — Veyora Admin Dashboard & Analytics", () => {
 
     superadminToken = jwt.sign(
       {
-        sub: new mongoose.Types.ObjectId().toString(),
+        sub: mockSuperadminUserId.toString(),
         email: "founder@veyora.luxury",
         role: "superadmin",
         permissions: ["*"],
@@ -192,7 +229,7 @@ describe("Phase Q — Veyora Admin Dashboard & Analytics", () => {
 
     customerToken = jwt.sign(
       {
-        sub: new mongoose.Types.ObjectId().toString(),
+        sub: mockCustomerUserId.toString(),
         email: "patron@gmail.com",
         role: "customer",
         permissions: [],
@@ -518,6 +555,18 @@ describe("Phase Q — Veyora Admin Dashboard & Analytics", () => {
 
       expect(res.status).toBe(422);
       expect(res.body.success).toBe(false);
+    });
+
+    it("should fail closed with 503 when MongoDB User lookup is unavailable", async () => {
+      failUserLookup = true;
+
+      const res = await request(app)
+        .get("/api/v1/admin/analytics/dashboard?period=7d")
+        .set("Authorization", `Bearer ${adminToken}`);
+
+      expect(res.status).toBe(503);
+      expect(res.body.success).toBe(false);
+      expect(res.body.code).toBe("AUTH_INFRASTRUCTURE_UNAVAILABLE");
     });
   });
 });

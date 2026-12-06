@@ -137,19 +137,25 @@ describe("Worker Background Job Processors", () => {
     });
 
     it("fails closed without network call when INTERNAL_CACHE_SECRET is missing", async () => {
+      vi.stubEnv("INTERNAL_CACHE_SECRET", "");
+      vi.stubEnv("INTERNAL_REVALIDATION_SECRET", "");
       const mockFetch = vi.fn();
       global.fetch = mockFetch;
 
-      const result = await triggerStorefrontRevalidation({
-        event: "order-completed",
-        tags: ["tag:orders"],
-        storefrontUrl: "http://localhost:3000",
-        maxRetries: 1,
-      });
+      try {
+        const result = await triggerStorefrontRevalidation({
+          event: "order-completed",
+          tags: ["tag:orders"],
+          storefrontUrl: "http://localhost:3000",
+          maxRetries: 1,
+        });
 
-      expect(result.success).toBe(false);
-      expect(result.error).toContain("INTERNAL_CACHE_SECRET");
-      expect(mockFetch).not.toHaveBeenCalled();
+        expect(result.success).toBe(false);
+        expect(result.error).toContain("INTERNAL_CACHE_SECRET");
+        expect(mockFetch).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
   });
 

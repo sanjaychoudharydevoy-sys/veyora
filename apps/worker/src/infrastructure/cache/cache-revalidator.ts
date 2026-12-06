@@ -66,6 +66,10 @@ export async function triggerStorefrontRevalidation(
         signal: AbortSignal.timeout(5000),
       });
 
+      if (!response) {
+        throw new Error("Storefront cache revalidation failed: empty HTTP response");
+      }
+
       if (!response.ok) {
         const errorText = await response.text();
         throw new Error(
