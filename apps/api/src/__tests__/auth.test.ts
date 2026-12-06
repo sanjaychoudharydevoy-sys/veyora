@@ -7,6 +7,51 @@ import { passwordService } from "../modules/auth/services/password.service";
 import { tokenService } from "../modules/auth/services/token.service";
 import { otpService } from "../modules/auth/services/otp.service";
 
+vi.mock("../database/redis", () => {
+  const store = new Map<string, { value: string; expiresAt: number }>();
+  const mockClient = {
+    status: "ready",
+    set: vi.fn(async (key: string, value: string, ...args: unknown[]) => {
+      const pxIdx = args.indexOf("PX");
+      const ttl = pxIdx >= 0 ? Number(args[pxIdx + 1]) : 60000;
+      const nx = args.includes("NX");
+      const existing = store.get(key);
+      if (nx && existing && existing.expiresAt > Date.now()) {
+        return null;
+      }
+      store.set(key, { value, expiresAt: Date.now() + ttl });
+      return "OK";
+    }),
+    get: vi.fn(async (key: string) => {
+      const entry = store.get(key);
+      if (!entry || entry.expiresAt <= Date.now()) {
+        store.delete(key);
+        return null;
+      }
+      return entry.value;
+    }),
+    del: vi.fn(async (key: string) => {
+      return store.delete(key) ? 1 : 0;
+    }),
+    eval: vi.fn(async (_script: string, _numKeys: number, key: string, ownerId: string) => {
+      const entry = store.get(key);
+      if (entry && entry.value === ownerId) {
+        store.delete(key);
+        return 1;
+      }
+      return 0;
+    }),
+  };
+  return {
+    RedisService: {
+      getClient: () => mockClient,
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+      checkHealth: vi.fn(async () => ({ connected: true, status: "ready" })),
+    },
+  };
+});
+
 // In-memory data storage for integration tests
 interface MockUserDoc {
   _id: mongoose.Types.ObjectId;

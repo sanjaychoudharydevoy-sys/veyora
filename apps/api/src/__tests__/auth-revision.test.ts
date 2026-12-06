@@ -15,6 +15,7 @@ const { mockUsers, mockSessions, mockCarts, state } = vi.hoisted(() => ({
   state: {
     failNextSessionSave: false,
     failUserLookup: false,
+    failSessionLookup: false,
     failNextCartSave: false,
   },
 }));
@@ -38,10 +39,16 @@ vi.mock("../modules/auth/models/user.model", () => ({
 vi.mock("../modules/auth/models/session.model", () => ({
   Session: {
     findById: vi.fn((id: unknown) => {
+      if (state.failSessionLookup) {
+        return Promise.reject(new Error("MongoNetworkError: session lookup failed"));
+      }
       const idStr = id?.toString();
       return Promise.resolve(mockSessions.find((s) => s._id.toString() === idStr) || null);
     }),
     findOne: vi.fn((query: { refreshTokenHash?: string }) => {
+      if (state.failSessionLookup) {
+        return Promise.reject(new Error("MongoNetworkError: session lookup failed"));
+      }
       return Promise.resolve(
         mockSessions.find((s) => s.refreshTokenHash === query.refreshTokenHash) || null
       );
@@ -135,7 +142,49 @@ vi.mock("../modules/cart/models/cart.model", () => ({
 }));
 
 import { AuthService } from "../modules/auth/services/auth.service";
-import { RedisRefreshCoordinator } from "../modules/auth/services/refresh-coordinator.service";
+import {
+  CachedRotationResult,
+  IRefreshCoordinator,
+  RedisRefreshCoordinator,
+} from "../modules/auth/services/refresh-coordinator.service";
+
+class InMemoryTestRefreshCoordinator implements IRefreshCoordinator {
+  private readonly locks = new Map<string, { ownerId: string; expiresAt: number }>();
+  private readonly results = new Map<string, { value: CachedRotationResult; expiresAt: number }>();
+
+  async acquireLock(hashedToken: string, ownerId: string, ttlMs: number): Promise<boolean> {
+    const existing = this.locks.get(hashedToken);
+    if (existing && existing.expiresAt > Date.now()) return false;
+    this.locks.set(hashedToken, { ownerId, expiresAt: Date.now() + ttlMs });
+    return true;
+  }
+
+  async releaseLock(hashedToken: string, ownerId: string): Promise<void> {
+    const existing = this.locks.get(hashedToken);
+    if (existing && existing.ownerId === ownerId) this.locks.delete(hashedToken);
+  }
+
+  async setIdempotentResult(
+    hashedToken: string,
+    result: CachedRotationResult,
+    ttlMs: number
+  ): Promise<void> {
+    this.results.set(hashedToken, { value: result, expiresAt: Date.now() + ttlMs });
+  }
+
+  async getIdempotentResult(hashedToken: string): Promise<CachedRotationResult | null> {
+    const entry = this.results.get(hashedToken);
+    if (!entry || entry.expiresAt <= Date.now()) {
+      this.results.delete(hashedToken);
+      return null;
+    }
+    return entry.value;
+  }
+
+  async deleteIdempotentResult(hashedToken: string): Promise<void> {
+    this.results.delete(hashedToken);
+  }
+}
 import { tokenService } from "../modules/auth/services/token.service";
 import { passwordService } from "../modules/auth/services/password.service";
 import { cartService } from "../modules/cart/services/cart.service";
@@ -154,12 +203,13 @@ describe("Task 03 Revision — Distributed Refresh, Atomic Replacement, Cart Mer
     mockCarts.length = 0;
     state.failNextSessionSave = false;
     state.failUserLookup = false;
+    state.failSessionLookup = false;
     state.failNextCartSave = false;
   });
 
   describe("1. Multi-Instance Distributed Refresh & Atomic Replacement", () => {
     it("coordinates concurrent refresh across two independent AuthService instances without revoking active session", async () => {
-      const sharedCoordinator = new RedisRefreshCoordinator();
+      const sharedCoordinator = new InMemoryTestRefreshCoordinator();
       const setSpy = vi.spyOn(sharedCoordinator, "setIdempotentResult");
 
       const instanceA = new AuthService(sharedCoordinator);
@@ -223,7 +273,7 @@ describe("Task 03 Revision — Distributed Refresh, Atomic Replacement, Cart Mer
     });
 
     it("preserves old session when replacement session persistence fails so user can retry safely", async () => {
-      const coordinator = new RedisRefreshCoordinator();
+      const coordinator = new InMemoryTestRefreshCoordinator();
       const auth = new AuthService(coordinator);
 
       const userId = new mongoose.Types.ObjectId();
@@ -258,9 +308,10 @@ describe("Task 03 Revision — Distributed Refresh, Atomic Replacement, Cart Mer
       mockSessions.push(initialSession);
 
       state.failNextSessionSave = true;
-      await expect(auth.refreshTokens(initialTokens.refreshToken)).rejects.toThrow(
-        "Simulated MongoDB write failure"
-      );
+      await expect(auth.refreshTokens(initialTokens.refreshToken)).rejects.toMatchObject({
+        statusCode: 503,
+        code: "AUTH_INFRASTRUCTURE_UNAVAILABLE",
+      });
 
       // Old session must remain active so user is not logged out
       expect(initialSession.isRevoked).toBe(false);
@@ -401,6 +452,72 @@ describe("Task 03 Revision — Distributed Refresh, Atomic Replacement, Cart Mer
       const optRes = await request(app).get("/opt-auth").set("Authorization", `Bearer ${token}`);
       expect(optRes.status).toBe(503);
       expect(optRes.body.code).toBe("AUTH_INFRASTRUCTURE_UNAVAILABLE");
+    });
+
+    it("returns 503 on requireAuth, optionalAuth, and refreshTokens when Session lookup fails", async () => {
+      const userId = new mongoose.Types.ObjectId();
+      const sessionId = new mongoose.Types.ObjectId();
+      const userDoc: any = {
+        _id: userId,
+        email: "session-db-fail@veyora.test",
+        firstName: "Db",
+        lastName: "Fail",
+        role: "customer",
+        permissions: [],
+        isActive: true,
+        isEmailVerified: true,
+      };
+      mockUsers.push(userDoc);
+
+      const tokens = tokenService.generateTokens(userDoc, sessionId.toString(), "fam-session-fail");
+
+      const app = express();
+      app.use(cookieParser(env.COOKIE_SECRET));
+      app.get("/req-auth", requireAuth, (_req, res) => res.status(200).json({ ok: true }));
+      app.get("/opt-auth", optionalAuth, (_req, res) => res.status(200).json({ ok: true }));
+      app.use(errorHandler);
+
+      state.failSessionLookup = true;
+
+      const reqRes = await request(app)
+        .get("/req-auth")
+        .set("Authorization", `Bearer ${tokens.accessToken}`);
+      expect(reqRes.status).toBe(503);
+      expect(reqRes.body.code).toBe("AUTH_INFRASTRUCTURE_UNAVAILABLE");
+
+      const optRes = await request(app)
+        .get("/opt-auth")
+        .set("Authorization", `Bearer ${tokens.accessToken}`);
+      expect(optRes.status).toBe(503);
+      expect(optRes.body.code).toBe("AUTH_INFRASTRUCTURE_UNAVAILABLE");
+
+      const auth = new AuthService(new InMemoryTestRefreshCoordinator());
+      await expect(auth.refreshTokens(tokens.refreshToken)).rejects.toMatchObject({
+        statusCode: 503,
+        code: "AUTH_INFRASTRUCTURE_UNAVAILABLE",
+      });
+    });
+
+    it("fails closed with 503 when RedisRefreshCoordinator cannot reach Redis", async () => {
+      const redisCoordinator = new RedisRefreshCoordinator();
+      const auth = new AuthService(redisCoordinator);
+      const userId = new mongoose.Types.ObjectId();
+      const sessionId = new mongoose.Types.ObjectId();
+      const tokens = tokenService.generateTokens(
+        {
+          _id: userId,
+          email: "redis-down@veyora.test",
+          role: "customer",
+          permissions: [],
+        } as any,
+        sessionId.toString(),
+        "fam-redis-down"
+      );
+
+      await expect(auth.refreshTokens(tokens.refreshToken)).rejects.toMatchObject({
+        statusCode: 503,
+        code: "AUTH_INFRASTRUCTURE_UNAVAILABLE",
+      });
     });
   });
 });

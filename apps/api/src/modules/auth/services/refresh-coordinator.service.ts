@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import { RedisService } from "../../../database/redis";
 import { env } from "../../../config/env";
+import { logger } from "../../../config/logger";
+import { AppError } from "@veyora/utils";
 import { AuthTokens, AuthUser } from "@veyora/types";
 
 export interface CachedRotationResult {
@@ -59,10 +61,24 @@ function decryptPayload(encoded: string): CachedRotationResult | null {
 }
 
 export class RedisRefreshCoordinator implements IRefreshCoordinator {
-  private readonly fallbackLocks = new Map<string, { ownerId: string; expiresAt: number }>();
-  private readonly fallbackResults = new Map<string, { encrypted: string; expiresAt: number }>();
+  private requireReadyRedis() {
+    try {
+      const client = RedisService.getClient();
+      if (client && client.status === "ready") {
+        return client;
+      }
+    } catch {
+      // Fall through to fail-closed error
+    }
 
-  private getReadyRedis() {
+    throw new AppError({
+      message: "Distributed session coordination service is unavailable.",
+      statusCode: 503,
+      code: "AUTH_INFRASTRUCTURE_UNAVAILABLE",
+    });
+  }
+
+  private getReadyRedisOrNull() {
     try {
       const client = RedisService.getClient();
       if (client && client.status === "ready") {
@@ -75,34 +91,34 @@ export class RedisRefreshCoordinator implements IRefreshCoordinator {
   }
 
   async acquireLock(hashedToken: string, ownerId: string, ttlMs: number): Promise<boolean> {
-    const redis = this.getReadyRedis();
+    const redis = this.requireReadyRedis();
     const key = `${LOCK_PREFIX}${hashedToken}`;
-    if (redis) {
+    try {
       const res = await redis.set(key, ownerId, "PX", ttlMs, "NX");
       return res === "OK";
+    } catch (err) {
+      throw new AppError({
+        message: "Distributed session coordination service is unavailable.",
+        statusCode: 503,
+        code: "AUTH_INFRASTRUCTURE_UNAVAILABLE",
+        cause: err,
+      });
     }
-
-    const existing = this.fallbackLocks.get(key);
-    if (existing && existing.expiresAt > Date.now()) {
-      return false;
-    }
-    this.fallbackLocks.set(key, { ownerId, expiresAt: Date.now() + ttlMs });
-    return true;
   }
 
   async releaseLock(hashedToken: string, ownerId: string): Promise<void> {
-    const redis = this.getReadyRedis();
+    const redis = this.getReadyRedisOrNull();
+    if (!redis) return;
     const key = `${LOCK_PREFIX}${hashedToken}`;
-    if (redis) {
-      const script =
-        'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end';
+    const script =
+      'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end';
+    try {
       await redis.eval(script, 1, key, ownerId);
-      return;
-    }
-
-    const existing = this.fallbackLocks.get(key);
-    if (existing && existing.ownerId === ownerId) {
-      this.fallbackLocks.delete(key);
+    } catch (err) {
+      logger.warn(
+        { error: err instanceof Error ? err.message : String(err) },
+        "Failed to release Redis refresh lock; lock will expire via TTL."
+      );
     }
   }
 
@@ -113,42 +129,47 @@ export class RedisRefreshCoordinator implements IRefreshCoordinator {
   ): Promise<void> {
     const encrypted = encryptPayload(result);
     const key = `${RESULT_PREFIX}${hashedToken}`;
-    const redis = this.getReadyRedis();
-    if (redis) {
+    const redis = this.requireReadyRedis();
+    try {
       await redis.set(key, encrypted, "PX", ttlMs);
-      return;
+    } catch (err) {
+      throw new AppError({
+        message: "Distributed session coordination service is unavailable.",
+        statusCode: 503,
+        code: "AUTH_INFRASTRUCTURE_UNAVAILABLE",
+        cause: err,
+      });
     }
-
-    this.fallbackResults.set(key, { encrypted, expiresAt: Date.now() + ttlMs });
-    setTimeout(() => {
-      this.fallbackResults.delete(key);
-    }, ttlMs).unref?.();
   }
 
   async getIdempotentResult(hashedToken: string): Promise<CachedRotationResult | null> {
     const key = `${RESULT_PREFIX}${hashedToken}`;
-    const redis = this.getReadyRedis();
-    if (redis) {
+    const redis = this.requireReadyRedis();
+    try {
       const encoded = await redis.get(key);
       return encoded ? decryptPayload(encoded) : null;
+    } catch (err) {
+      throw new AppError({
+        message: "Distributed session coordination service is unavailable.",
+        statusCode: 503,
+        code: "AUTH_INFRASTRUCTURE_UNAVAILABLE",
+        cause: err,
+      });
     }
-
-    const entry = this.fallbackResults.get(key);
-    if (!entry || entry.expiresAt <= Date.now()) {
-      this.fallbackResults.delete(key);
-      return null;
-    }
-    return decryptPayload(entry.encrypted);
   }
 
   async deleteIdempotentResult(hashedToken: string): Promise<void> {
     const key = `${RESULT_PREFIX}${hashedToken}`;
-    const redis = this.getReadyRedis();
-    if (redis) {
+    const redis = this.getReadyRedisOrNull();
+    if (!redis) return;
+    try {
       await redis.del(key);
-      return;
+    } catch (err) {
+      logger.warn(
+        { error: err instanceof Error ? err.message : String(err) },
+        "Failed to delete expired idempotent rotation record from Redis."
+      );
     }
-    this.fallbackResults.delete(key);
   }
 }
 

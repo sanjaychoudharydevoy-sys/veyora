@@ -34,8 +34,26 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
       throw new UnauthorizedError("Invalid or expired authentication token.");
     }
 
+    if (typeof Session?.findById !== "function" || typeof User?.findById !== "function") {
+      throw new AppError({
+        message: "Authentication verification service is unavailable.",
+        statusCode: 503,
+        code: "AUTH_INFRASTRUCTURE_UNAVAILABLE",
+      });
+    }
+
     // Check if session is active and not revoked
-    const session = await Session.findById(payload.sessionId);
+    let session;
+    try {
+      session = await Session.findById(payload.sessionId);
+    } catch (err) {
+      throw new AppError({
+        message: "Authentication verification service is unavailable.",
+        statusCode: 503,
+        code: "AUTH_INFRASTRUCTURE_UNAVAILABLE",
+        cause: err,
+      });
+    }
     if (!session || session.isRevoked || session.expiresAt.getTime() < Date.now()) {
       throw new UnauthorizedError("Session has expired or was revoked. Please log in again.");
     }
@@ -89,7 +107,25 @@ export async function optionalAuth(req: Request, res: Response, next: NextFuncti
       if (token) {
         try {
           const payload = tokenService.verifyAccessToken(token);
-          const session = await Session.findById(payload.sessionId);
+          if (typeof Session?.findById !== "function" || typeof User?.findById !== "function") {
+            throw new AppError({
+              message: "Authentication verification service is unavailable.",
+              statusCode: 503,
+              code: "AUTH_INFRASTRUCTURE_UNAVAILABLE",
+            });
+          }
+
+          let session;
+          try {
+            session = await Session.findById(payload.sessionId);
+          } catch (dbErr) {
+            throw new AppError({
+              message: "Authentication verification service is unavailable.",
+              statusCode: 503,
+              code: "AUTH_INFRASTRUCTURE_UNAVAILABLE",
+              cause: dbErr,
+            });
+          }
           if (session && !session.isRevoked && session.expiresAt.getTime() >= Date.now()) {
             let currentUser;
             try {
