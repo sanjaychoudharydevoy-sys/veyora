@@ -76,19 +76,31 @@ export function InventoryListClient() {
   const [adjReason, setAdjReason] = React.useState("");
   const [adjNote, setAdjNote] = React.useState("");
   const [adjReferenceId, setAdjReferenceId] = React.useState("");
+  const [adjIdempotencyKey, setAdjIdempotencyKey] = React.useState("");
+  const [adjError, setAdjError] = React.useState<string | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
+
+  const generateAdjKey = () =>
+    `adj_${typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID().replace(/-/g, "") : `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`}`;
 
   const adjustStockMutation = useMutation({
     mutationFn: (payload: AdjustStockInput) => adminInventoryApi.adjustStock(payload),
+    onMutate: () => {
+      setAdjError(null);
+    },
     onSuccess: (updated) => {
       queryClient.invalidateQueries({ queryKey: adminInventoryKeys.all });
       queryClient.invalidateQueries({ queryKey: adminCatalogKeys.all });
       queryClient.invalidateQueries({ queryKey: ["admin-inventory", "stats"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-inventory", "movements"] });
       notifyApiSuccess(updated);
       setDialogOpen(false);
     },
     onError: (err: unknown) => {
       notifyApiError(err);
+      setAdjError(
+        err instanceof Error ? err.message : "Stock adjustment failed. Retry reuses the same key."
+      );
     },
     onSettled: () => {
       setSubmitting(false);
@@ -102,12 +114,14 @@ export function InventoryListClient() {
     setAdjReason("");
     setAdjNote("");
     setAdjReferenceId("");
+    setAdjError(null);
+    setAdjIdempotencyKey(generateAdjKey());
     setDialogOpen(true);
   };
 
   const handleAdjustSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedItem) return;
+    if (!selectedItem || submitting || adjustStockMutation.isPending) return;
     if (typeof adjQuantity !== "number" || adjQuantity < 0) {
       notifyWarning("Valid adjustment quantity is required.");
       return;
@@ -126,6 +140,7 @@ export function InventoryListClient() {
         reason: adjReason.trim(),
         note: adjNote.trim() || undefined,
         referenceId: adjReferenceId.trim() || undefined,
+        idempotencyKey: adjIdempotencyKey || undefined,
       };
 
       adjustStockMutation.mutate(payload);
@@ -484,12 +499,24 @@ export function InventoryListClient() {
               </div>
             </div>
 
+            {adjError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-rose-300 bg-rose-50/80 p-3 text-xs text-rose-800 space-y-1"
+              >
+                <p className="font-semibold">Adjustment Failed</p>
+                <p>{adjError}</p>
+              </div>
+            )}
+
             <div className="flex items-center justify-end gap-2 pt-3">
               <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={submitting}>
-                {submitting ? "Saving Adjustment..." : "Apply Adjustment"}
+              <Button type="submit" disabled={submitting || adjustStockMutation.isPending}>
+                {submitting || adjustStockMutation.isPending
+                  ? "Saving Adjustment..."
+                  : "Apply Adjustment"}
               </Button>
             </div>
           </form>

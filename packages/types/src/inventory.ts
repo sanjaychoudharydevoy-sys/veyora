@@ -28,10 +28,29 @@ export interface StockMovement {
   newReserved: number;
   reason: string;
   referenceId?: string;
+  operationKey?: string;
   note?: string;
   userId?: string;
   userName?: string;
   createdAt: string;
+}
+
+export type StockReservationStatus = "reserved" | "released" | "committed";
+
+export interface StockReservationDto {
+  id: string;
+  reservationId: string;
+  inventoryId: string;
+  productId: string;
+  variantId?: string;
+  sku: string;
+  referenceId: string;
+  quantity: number;
+  status: StockReservationStatus;
+  releasedAt?: string;
+  committedAt?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface InventoryItem {

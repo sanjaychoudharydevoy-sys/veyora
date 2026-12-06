@@ -1,0 +1,412 @@
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+import mongoose from "mongoose";
+import { Inventory } from "../modules/inventory/models/inventory.model";
+import { StockMovement } from "../modules/inventory/models/stock-movement.model";
+import { StockReservation } from "../modules/inventory/models/stock-reservation.model";
+import { Product } from "../modules/catalog/models/product.model";
+import { Category } from "../modules/catalog/models/category.model";
+import { Order } from "../modules/checkout/models/order.model";
+import { Cart } from "../modules/cart/models/cart.model";
+import { Setting } from "../modules/system/models/setting.model";
+import { inventoryService } from "../modules/inventory/services/inventory.service";
+import { inventoryReconciliationService } from "../modules/inventory/services/inventory-reconciliation.service";
+import { checkoutService } from "../modules/checkout/services/checkout.service";
+
+const runRealInfra = process.env["RUN_REAL_INFRA_TESTS"] === "true";
+
+describe.skipIf(!runRealInfra)(
+  "Task 05 Real Replica-Set Integration — Inventory Atomicity, Order Lifecycle & Ledger",
+  () => {
+    let categoryId: mongoose.Types.ObjectId;
+
+    beforeAll(async () => {
+      const mongoUri =
+        process.env["MONGODB_URI"] || "mongodb://127.0.0.1:27017/veyora_test?replicaSet=rs0";
+      await mongoose.connect(mongoUri);
+      await Promise.all([
+        Inventory.syncIndexes(),
+        StockMovement.syncIndexes(),
+        StockReservation.syncIndexes(),
+        Product.syncIndexes(),
+        Order.syncIndexes(),
+        Cart.syncIndexes(),
+        Setting.syncIndexes(),
+      ]);
+
+      const existingSetting = await Setting.findOne({});
+      if (!existingSetting) {
+        await Setting.create({
+          currency: "INR",
+          freeShippingThreshold: 1000,
+          standardShippingFee: 100,
+          expressShippingFee: 250,
+          taxRate: 0.18,
+          taxInclusive: false,
+          enableExpress: true,
+        });
+      }
+
+      const cat = await Category.create({
+        name: `Task05 Cat ${Date.now()}`,
+        slug: `task05-cat-${Date.now()}`,
+      });
+      categoryId = cat._id;
+    });
+
+    afterAll(async () => {
+      await mongoose.disconnect();
+    });
+
+    async function createProductAndInventory(opts: {
+      sku: string;
+      onHand?: number;
+      reserved?: number;
+      createInventory?: boolean;
+      trackQuantity?: boolean;
+      withVariant?: boolean;
+    }) {
+      const product = await Product.create({
+        title: `Product ${opts.sku}`,
+        slug: `prod-${opts.sku.toLowerCase()}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        sku: opts.withVariant ? `BASE-${opts.sku}` : opts.sku,
+        description: "Task 05 test garment",
+        price: 1000,
+        stock: opts.onHand ?? 10,
+        trackQuantity: opts.trackQuantity ?? true,
+        categoryId: categoryId,
+        status: "active",
+        variants: opts.withVariant
+          ? [
+              {
+                sku: opts.sku,
+                color: "Ivory",
+                size: "M",
+                price: 1000,
+                stock: opts.onHand ?? 10,
+              },
+            ]
+          : [],
+      });
+
+      let inventory: any = null;
+      if (opts.createInventory !== false) {
+        const variantId = opts.withVariant ? (product.variants[0] as any)._id : null;
+        inventory = await Inventory.create({
+          productId: product._id,
+          productTitle: product.title,
+          variantId,
+          sku: opts.sku,
+          onHand: opts.onHand ?? 10,
+          reserved: opts.reserved ?? 0,
+          lowStockThreshold: 3,
+          trackQuantity: opts.trackQuantity ?? true,
+        });
+      }
+
+      return { product, inventory };
+    }
+
+    it("1-3. prevents lost updates on concurrent increases, blocks negative decreases, and prevents reservation oversell", async () => {
+      const sku = `CONC-${Date.now()}`;
+      const { product, inventory } = await createProductAndInventory({
+        sku,
+        onHand: 10,
+        reserved: 0,
+      });
+
+      // Two concurrent increases (+5 and +7) -> must total 22
+      await Promise.all([
+        inventoryService.adjustStock({ sku, type: "increase", quantity: 5, reason: "Batch A" }),
+        inventoryService.adjustStock({ sku, type: "increase", quantity: 7, reason: "Batch B" }),
+      ]);
+      let updated = await Inventory.findById(inventory._id);
+      expect(updated?.onHand).toBe(22);
+      expect((await Product.findById(product._id))?.stock).toBe(22);
+
+      // Two concurrent decreases of 15 each against 22 -> only 1 succeeds
+      const decResults = await Promise.allSettled([
+        inventoryService.adjustStock({ sku, type: "decrease", quantity: 15, reason: "Dec 1" }),
+        inventoryService.adjustStock({ sku, type: "decrease", quantity: 15, reason: "Dec 2" }),
+      ]);
+      expect(decResults.filter((r) => r.status === "fulfilled").length).toBe(1);
+      expect(decResults.filter((r) => r.status === "rejected").length).toBe(1);
+      updated = await Inventory.findById(inventory._id);
+      expect(updated?.onHand).toBe(7);
+
+      // Concurrent reservations of 5 each against 7 available -> only 1 succeeds
+      const resResults = await Promise.allSettled([
+        inventoryService.reserveStock({ sku, quantity: 5, referenceId: `REF-A-${Date.now()}` }),
+        inventoryService.reserveStock({ sku, quantity: 5, referenceId: `REF-B-${Date.now()}` }),
+      ]);
+      expect(resResults.filter((r) => r.status === "fulfilled").length).toBe(1);
+      expect(resResults.filter((r) => r.status === "rejected").length).toBe(1);
+      updated = await Inventory.findById(inventory._id);
+      expect(updated?.reserved).toBe(5);
+      expect(updated?.status).toBe("low_stock");
+
+      await StockMovement.deleteMany({ sku });
+      await StockReservation.deleteMany({ sku });
+      await Inventory.deleteOne({ _id: inventory._id });
+      await Product.deleteOne({ _id: product._id });
+    });
+
+    it("4-8. enforces reservation idempotency, parameter conflict, single release/commit, and rejects correction below reserved", async () => {
+      const sku = `IDEM-${Date.now()}`;
+      const ref = `ORDER-REF-${Date.now()}`;
+      const { product, inventory } = await createProductAndInventory({
+        sku,
+        onHand: 10,
+        reserved: 0,
+      });
+
+      // Reserve 4
+      await inventoryService.reserveStock({ sku, quantity: 4, referenceId: ref });
+      // Repeat same reserve -> idempotent
+      const repeatRes = await inventoryService.reserveStock({ sku, quantity: 4, referenceId: ref });
+      expect(repeatRes.reserved).toBe(4);
+      // Same reference, different quantity -> conflict
+      await expect(
+        inventoryService.reserveStock({ sku, quantity: 3, referenceId: ref })
+      ).rejects.toThrow(/conflict/i);
+      // Correction below reserved (4) -> rejected
+      await expect(
+        inventoryService.adjustStock({ sku, type: "correction", quantity: 3, reason: "Count" })
+      ).rejects.toThrow(/cannot be lower/i);
+
+      // Release 4 twice -> only releases once
+      await inventoryService.releaseReservation({ sku, quantity: 4, referenceId: ref });
+      const repeatRel = await inventoryService.releaseReservation({
+        sku,
+        quantity: 4,
+        referenceId: ref,
+      });
+      expect(repeatRel.reserved).toBe(0);
+      expect(
+        await StockMovement.countDocuments({ referenceId: ref, sku, type: "reservation_release" })
+      ).toBe(1);
+
+      // Reserve 3 on new ref and commit twice -> decrements onHand/reserved once
+      const ref2 = `ORDER-REF2-${Date.now()}`;
+      await inventoryService.reserveStock({ sku, quantity: 3, referenceId: ref2 });
+      await inventoryService.commitReservation({ sku, quantity: 3, referenceId: ref2 });
+      const repeatCommit = await inventoryService.commitReservation({
+        sku,
+        quantity: 3,
+        referenceId: ref2,
+      });
+      expect(repeatCommit.onHand).toBe(7);
+      expect(repeatCommit.reserved).toBe(0);
+      expect((await Product.findById(product._id))?.stock).toBe(7);
+      expect(
+        await StockMovement.countDocuments({ referenceId: ref2, sku, type: "reservation_commit" })
+      ).toBe(1);
+
+      await StockMovement.deleteMany({ sku });
+      await StockReservation.deleteMany({ sku });
+      await Inventory.deleteOne({ _id: inventory._id });
+      await Product.deleteOne({ _id: product._id });
+    });
+
+    it("9-10. rolls back multi-document writes on failure and prevents duplicate Inventory creation on concurrent auto-create", async () => {
+      const sku = `RACE-INIT-${Date.now()}`;
+      const product = await Product.create({
+        title: `Race Init ${sku}`,
+        slug: `race-init-${Date.now()}`,
+        sku,
+        description: "Test",
+        price: 500,
+        stock: 10,
+        trackQuantity: true,
+        categoryId: categoryId,
+        status: "active",
+      });
+
+      // Concurrent adjustStock on uninitialized Inventory -> only 1 Inventory doc created, total onHand = 10 + 3 + 4 = 17
+      await Promise.all([
+        inventoryService.adjustStock({ sku, type: "increase", quantity: 3, reason: "R1" }),
+        inventoryService.adjustStock({ sku, type: "increase", quantity: 4, reason: "R2" }),
+      ]);
+      const invDocs = await Inventory.find({ sku });
+      expect(invDocs.length).toBe(1);
+      expect(invDocs[0]?.onHand).toBe(17);
+
+      // Inject failure in syncProductStock inside transaction -> Inventory & StockMovement must roll back!
+      const syncSpy = vi
+        .spyOn(inventoryService, "syncProductStock")
+        .mockRejectedValueOnce(new Error("Simulated Product sync failure"));
+      await expect(
+        inventoryService.adjustStock({ sku, type: "increase", quantity: 5, reason: "FailTx" })
+      ).rejects.toThrow("Simulated Product sync failure");
+      syncSpy.mockRestore();
+
+      const afterFail = await Inventory.findOne({ sku });
+      expect(afterFail?.onHand).toBe(17);
+      expect(await StockMovement.countDocuments({ sku, reason: "FailTx" })).toBe(0);
+
+      await StockMovement.deleteMany({ sku });
+      await Inventory.deleteMany({ sku });
+      await Product.deleteOne({ _id: product._id });
+    });
+
+    it("Order lifecycle: checkout reserves once, cancel races with ship, ship commits once, delivered/refunded do not mutate, return restocks once", async () => {
+      const sku = `ORD-LIFE-${Date.now()}`;
+      const { product, inventory } = await createProductAndInventory({
+        sku,
+        onHand: 10,
+        reserved: 0,
+        withVariant: true,
+      });
+      const userId = new mongoose.Types.ObjectId().toString();
+      await Cart.create({
+        userId: new mongoose.Types.ObjectId(userId),
+        ownerKey: `user:${userId}`,
+        items: [
+          {
+            id: "line_1",
+            productId: product._id,
+            variantId: (product.variants[0] as any)._id,
+            title: product.title,
+            sku,
+            price: 1000,
+            addedPrice: 1000,
+            quantity: 2,
+            subtotal: 2000,
+          },
+        ],
+        subtotal: 2000,
+        discount: 0,
+        total: 2000,
+      });
+
+      const idemKey = `chk_life_${Date.now()}`;
+      const orderDto = await checkoutService.createOrder(userId, undefined, {
+        customerEmail: "life@veyora.test",
+        customerName: "Life User",
+        shippingMethod: "standard",
+        sameAsShipping: true,
+        idempotencyKey: idemKey,
+        shippingAddress: {
+          firstName: "L",
+          lastName: "U",
+          street: "1 St",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+      });
+      // Duplicate checkout with same idempotencyKey -> no second reservation
+      await checkoutService.createOrder(userId, undefined, {
+        customerEmail: "life@veyora.test",
+        customerName: "Life User",
+        shippingMethod: "standard",
+        sameAsShipping: true,
+        idempotencyKey: idemKey,
+        shippingAddress: {
+          firstName: "L",
+          lastName: "U",
+          street: "1 St",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+      });
+      expect((await Inventory.findById(inventory._id))?.reserved).toBe(2);
+
+      // Advance pending -> confirmed -> processing
+      const admin = { id: new mongoose.Types.ObjectId().toString(), role: "admin" };
+      await checkoutService.updateOrderStatus(orderDto.id, "confirmed", admin);
+      await checkoutService.updateOrderStatus(orderDto.id, "processing", admin);
+      expect((await Inventory.findById(inventory._id))?.reserved).toBe(2);
+      expect((await Inventory.findById(inventory._id))?.onHand).toBe(10);
+
+      // Race cancel vs ship -> only one succeeds!
+      const race = await Promise.allSettled([
+        checkoutService.updateOrderStatus(orderDto.id, "shipped", admin),
+        checkoutService.cancelOrder(orderDto.id, admin.id, undefined, "Race cancel", true),
+      ]);
+      const fulfilled = race.filter((r) => r.status === "fulfilled");
+      expect(fulfilled.length).toBe(1);
+
+      const finalOrder = await Order.findById(orderDto.id);
+      if (finalOrder?.status === "shipped") {
+        // Ship won -> committed once (onHand: 8, reserved: 0)
+        expect((await Inventory.findById(inventory._id))?.onHand).toBe(8);
+        expect((await Inventory.findById(inventory._id))?.reserved).toBe(0);
+        expect((await Product.findById(product._id))?.stock).toBe(8);
+
+        // Duplicate shipped & delivered & refunded do not mutate stock
+        await checkoutService.updateOrderStatus(orderDto.id, "shipped", admin);
+        await checkoutService.updateOrderStatus(orderDto.id, "delivered", admin);
+        await checkoutService.updateOrderStatus(orderDto.id, "refund_pending", admin);
+        await checkoutService.updateOrderStatus(orderDto.id, "refunded", admin);
+        expect((await Inventory.findById(inventory._id))?.onHand).toBe(8);
+
+        // Explicit inspected return restock records once
+        await inventoryService.restockReturn({
+          sku,
+          quantity: 2,
+          referenceId: orderDto.id,
+          reason: "Inspected return",
+        });
+        await inventoryService.restockReturn({
+          sku,
+          quantity: 2,
+          referenceId: orderDto.id,
+          reason: "Inspected return",
+        });
+        expect((await Inventory.findById(inventory._id))?.onHand).toBe(10);
+      } else {
+        // Cancel won -> released once (onHand: 10, reserved: 0)
+        expect((await Inventory.findById(inventory._id))?.onHand).toBe(10);
+        expect((await Inventory.findById(inventory._id))?.reserved).toBe(0);
+      }
+
+      await StockMovement.deleteMany({ sku });
+      await StockReservation.deleteMany({ sku });
+      await Order.deleteOne({ _id: orderDto.id });
+      await Cart.deleteMany({ ownerKey: `user:${userId}` });
+      await Inventory.deleteOne({ _id: inventory._id });
+      await Product.deleteOne({ _id: product._id });
+    });
+
+    it("Legacy backfill & Reconciliation: dryRun writes nothing, real backfill is idempotent, reconciliation detects injected drift", async () => {
+      const legacySku = `LEG-${Date.now()}`;
+      const { product: legacyProd } = await createProductAndInventory({
+        sku: legacySku,
+        onHand: 12,
+        createInventory: false,
+      });
+
+      const dryReport = await inventoryReconciliationService.backfillLegacyInventory({
+        dryRun: true,
+      });
+      expect(dryReport.missingRecordsDetected).toBeGreaterThanOrEqual(1);
+      expect(await Inventory.findOne({ sku: legacySku })).toBeNull();
+
+      const applyReport = await inventoryReconciliationService.backfillLegacyInventory({
+        dryRun: false,
+      });
+      expect(applyReport.createdRecords).toBeGreaterThanOrEqual(1);
+      const createdInv = await Inventory.findOne({ sku: legacySku });
+      expect(createdInv?.onHand).toBe(12);
+
+      // Rerun is idempotent
+      const rerunReport = await inventoryReconciliationService.backfillLegacyInventory({
+        dryRun: false,
+      });
+      expect(rerunReport.createdRecords).toBe(0);
+
+      // Inject counter drift and verify reconciliation detects it
+      await Inventory.updateOne({ _id: createdInv!._id }, { $set: { reserved: 2 } });
+      const recon = await inventoryReconciliationService.reconcileInventoryLedger();
+      expect(recon.isHealthy).toBe(false);
+      expect(recon.counterVsReservationMismatches.some((m) => m.sku === legacySku)).toBe(true);
+
+      await StockMovement.deleteMany({ sku: legacySku });
+      await Inventory.deleteOne({ _id: createdInv!._id });
+      await Product.deleteOne({ _id: legacyProd._id });
+    });
+  }
+);

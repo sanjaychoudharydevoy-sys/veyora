@@ -13,6 +13,11 @@ export const adjustStockSchema = z.object({
   reason: z.string().min(2, "Reason must be at least 2 characters").trim(),
   note: z.string().trim().optional(),
   referenceId: z.string().trim().optional(),
+  idempotencyKey: z
+    .string()
+    .min(4, "Idempotency key must be at least 4 characters")
+    .trim()
+    .optional(),
 });
 
 export type AdjustStockInput = z.infer<typeof adjustStockSchema>;

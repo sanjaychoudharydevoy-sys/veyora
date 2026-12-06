@@ -7,6 +7,8 @@ import { cartService } from "../../cart/services/cart.service";
 import { Product, IProduct } from "../../catalog/models/product.model";
 import { Inventory } from "../../inventory/models/inventory.model";
 import { StockMovement } from "../../inventory/models/stock-movement.model";
+import { StockReservation } from "../../inventory/models/stock-reservation.model";
+import { inventoryService } from "../../inventory/services/inventory.service";
 import { couponService } from "../../coupon/services/coupon.service";
 import { CouponUsage } from "../../coupon/models/coupon-usage.model";
 import { pricingService } from "../../pricing/pricing.service";
@@ -33,7 +35,18 @@ import { env } from "../../../config/env";
 /**
  * Strict Order Lifecycle State Machine
  */
-export const VALID_STATUS_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
+export function computeStatus(
+  onHand: number,
+  reserved: number,
+  lowStockThreshold: number
+): "in_stock" | "low_stock" | "out_of_stock" {
+  const available = Math.max(0, onHand - reserved);
+  if (available <= 0) return "out_of_stock";
+  if (available <= lowStockThreshold) return "low_stock";
+  return "in_stock";
+}
+
+const VALID_STATUS_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   pending: ["confirmed", "cancelled"],
   confirmed: ["processing", "cancelled"],
   processing: ["shipped", "cancelled"],
@@ -651,6 +664,11 @@ export class CheckoutService {
         image: variant?.image || product.images?.[0]?.url || "",
         color: variant?.color || "",
         size: variant?.size || "",
+        stockAllocationSource: !product.trackQuantity
+          ? ("untracked" as const)
+          : inventoryDoc
+            ? ("inventory" as const)
+            : ("legacy_product" as const),
       });
 
       // 4. Queue atomic stock reservation to execute inside the checkout transaction
@@ -790,7 +808,31 @@ export class CheckoutService {
     });
 
     const persistCheckoutTransaction = async (session?: mongoose.ClientSession): Promise<void> => {
-      for (const stockItem of pendingStockReservations) {
+      // Aggregate duplicate SKUs in cart and sort deterministically by SKU to prevent lock-order deadlocks
+      const aggregatedReservations = Array.from(
+        pendingStockReservations
+          .reduce((map, item) => {
+            if (!item.trackQuantity) return map;
+            const key = `${item.productId.toString()}::${item.variantId?.toString() || "null"}::${item.sku.toUpperCase()}`;
+            const existing = map.get(key);
+            if (existing) {
+              existing.quantity += item.quantity;
+            } else {
+              map.set(key, { ...item });
+            }
+            return map;
+          }, new Map<string, (typeof pendingStockReservations)[number]>())
+          .values()
+      ).sort((a, b) => a.sku.localeCompare(b.sku));
+
+      const useReservationLedger =
+        mongoose.connection.readyState === 1 ||
+        Boolean(
+          (StockReservation.create as any)?.mock ||
+          (StockReservation.create as any)?._isMockFunction
+        );
+
+      for (const stockItem of aggregatedReservations) {
         if (!stockItem.trackQuantity) continue;
 
         if (stockItem.hasInventoryDoc) {
@@ -814,6 +856,39 @@ export class CheckoutService {
             );
           }
 
+          const computedStatus = computeStatus(
+            updatedInv.onHand,
+            updatedInv.reserved,
+            updatedInv.lowStockThreshold ?? 5
+          );
+          if (updatedInv.status !== computedStatus && typeof Inventory.updateOne === "function") {
+            await Inventory.updateOne(
+              { _id: updatedInv._id },
+              { $set: { status: computedStatus } },
+              { session }
+            );
+          }
+
+          const orderRef = order._id.toString();
+          const normalizedSku = updatedInv.sku.toUpperCase();
+
+          if (useReservationLedger) {
+            await StockReservation.create(
+              [
+                {
+                  inventoryId: updatedInv._id,
+                  productId: stockItem.productId,
+                  variantId: updatedInv.variantId || null,
+                  sku: normalizedSku,
+                  referenceId: orderRef,
+                  quantity: stockItem.quantity,
+                  status: "reserved",
+                },
+              ],
+              { session }
+            );
+          }
+
           const newReserved = updatedInv.reserved;
           const prevReserved = Math.max(0, newReserved - stockItem.quantity);
           await StockMovement.create(
@@ -822,7 +897,7 @@ export class CheckoutService {
                 inventoryId: updatedInv._id,
                 productId: stockItem.productId,
                 variantId: updatedInv.variantId || null,
-                sku: updatedInv.sku,
+                sku: normalizedSku,
                 type: "reservation",
                 quantity: stockItem.quantity,
                 previousOnHand: updatedInv.onHand,
@@ -830,6 +905,8 @@ export class CheckoutService {
                 previousReserved: prevReserved,
                 newReserved,
                 reason: `Customer Order Checkout (${input.customerEmail})`,
+                referenceId: orderRef,
+                operationKey: `reserve:${orderRef}:${normalizedSku}`,
                 userId:
                   userId && mongoose.Types.ObjectId.isValid(userId)
                     ? new Types.ObjectId(userId)
@@ -1208,6 +1285,10 @@ export class CheckoutService {
         );
       }
 
+      if (newStatus === "shipped") {
+        await this.commitOrderStock(claimedOrder, adminUser.id, session);
+      }
+
       if (newStatus === "cancelled") {
         await this.releaseOrderStock(
           claimedOrder,
@@ -1458,13 +1539,164 @@ export class CheckoutService {
     return createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
   }
 
+  private async commitOrderStock(
+    order: IOrder,
+    performerId: string,
+    session?: mongoose.ClientSession
+  ): Promise<void> {
+    const orderRef = order._id.toString();
+    const useReservationLedger =
+      mongoose.connection.readyState === 1 ||
+      Boolean(
+        (StockReservation.findOne as any)?.mock ||
+        (StockReservation.findOne as any)?._isMockFunction
+      );
+
+    for (const item of order.items) {
+      if (
+        item.stockAllocationSource === "untracked" ||
+        item.stockAllocationSource === "legacy_product"
+      ) {
+        // Legacy Product.stock fallback was already decremented at checkout; do not decrement again on shipment.
+        continue;
+      }
+
+      const invQuery: Record<string, any> = {
+        productId: item.productId,
+        variantId: item.variantId ? item.variantId : null,
+      };
+      const invFind = Inventory.findOne(invQuery);
+      const inventoryDoc =
+        invFind && typeof (invFind as any).session === "function"
+          ? await (invFind as any).session(session || null)
+          : await invFind;
+      if (!inventoryDoc || inventoryDoc.trackQuantity === false) {
+        continue;
+      }
+
+      const normalizedSku = (inventoryDoc.sku || item.sku).toUpperCase();
+      if (useReservationLedger) {
+        const resFind = StockReservation.findOne({ referenceId: orderRef, sku: normalizedSku });
+        const existingRes =
+          resFind && typeof (resFind as any).session === "function"
+            ? await (resFind as any).session(session || null)
+            : await resFind;
+
+        if (existingRes) {
+          if (existingRes.status === "committed") {
+            continue;
+          }
+          if (existingRes.status === "released") {
+            throw new ConflictError(
+              `Cannot ship order "${order.orderNumber}": reservation for "${normalizedSku}" was already released.`,
+              undefined,
+              ApiOrderCode.ORDER_STATUS_INVALID
+            );
+          }
+          const claimedRes = await StockReservation.findOneAndUpdate(
+            { _id: existingRes._id, status: "reserved" },
+            { $set: { status: "committed", committedAt: new Date() } },
+            { new: true, session }
+          );
+          if (!claimedRes) {
+            continue;
+          }
+        }
+      }
+
+      const updatedInv = await Inventory.findOneAndUpdate(
+        {
+          _id: inventoryDoc._id,
+          reserved: { $gte: item.quantity },
+          onHand: { $gte: item.quantity },
+        },
+        {
+          $inc: {
+            onHand: -item.quantity,
+            reserved: -item.quantity,
+          },
+        },
+        { new: true, session }
+      );
+
+      if (!updatedInv) {
+        throw new ConflictError(
+          `Cannot commit stock for "${normalizedSku}" on order "${order.orderNumber}": insufficient reserved or on-hand stock.`,
+          undefined,
+          ApiOrderCode.ORDER_STATUS_INVALID
+        );
+      }
+
+      const computedStatus = computeStatus(
+        updatedInv.onHand,
+        updatedInv.reserved,
+        updatedInv.lowStockThreshold ?? 5
+      );
+      if (updatedInv.status !== computedStatus && typeof Inventory.updateOne === "function") {
+        await Inventory.updateOne(
+          { _id: updatedInv._id },
+          { $set: { status: computedStatus } },
+          { session }
+        );
+        updatedInv.status = computedStatus;
+      }
+
+      await StockMovement.create(
+        [
+          {
+            inventoryId: updatedInv._id,
+            productId: item.productId,
+            variantId: updatedInv.variantId || null,
+            sku: normalizedSku,
+            type: "reservation_commit",
+            quantity: -item.quantity,
+            previousOnHand: updatedInv.onHand + item.quantity,
+            newOnHand: updatedInv.onHand,
+            previousReserved: updatedInv.reserved + item.quantity,
+            newReserved: updatedInv.reserved,
+            reason: `Order Shipped (${order.orderNumber})`,
+            referenceId: orderRef,
+            operationKey: `commit:${orderRef}:${normalizedSku}`,
+            userId: mongoose.Types.ObjectId.isValid(performerId)
+              ? new Types.ObjectId(performerId)
+              : null,
+            userName: order.customerName,
+          },
+        ],
+        { session }
+      );
+
+      await inventoryService.syncProductStock(updatedInv, session);
+    }
+
+    if (typeof Order.updateOne === "function") {
+      await Order.updateOne(
+        { _id: order._id },
+        { $set: { stockCommittedAt: new Date() } },
+        { session }
+      );
+    }
+  }
+
   private async releaseOrderStock(
     order: IOrder,
     reason: string,
     performerId: string,
     session?: mongoose.ClientSession
   ): Promise<void> {
+    const orderRef = order._id.toString();
+    const useReservationLedger =
+      mongoose.connection.readyState === 1 ||
+      Boolean(
+        (StockReservation.findOne as any)?.mock ||
+        (StockReservation.findOne as any)?._isMockFunction
+      );
+
     for (const item of order.items) {
+      if (item.stockAllocationSource === "untracked") {
+        continue;
+      }
+
       const invQuery: Record<string, any> = { productId: item.productId };
       if (item.variantId) {
         invQuery.variantId = item.variantId;
@@ -1472,28 +1704,77 @@ export class CheckoutService {
         invQuery.variantId = null;
       }
 
-      const inventoryDoc = await Inventory.findOne(invQuery).session(session || null);
+      const invFind = Inventory.findOne(invQuery);
+      const inventoryDoc =
+        invFind && typeof (invFind as any).session === "function"
+          ? await (invFind as any).session(session || null)
+          : await invFind;
       if (inventoryDoc) {
+        const normalizedSku = (inventoryDoc.sku || item.sku).toUpperCase();
+        if (useReservationLedger) {
+          const resFind = StockReservation.findOne({ referenceId: orderRef, sku: normalizedSku });
+          const existingRes =
+            resFind && typeof (resFind as any).session === "function"
+              ? await (resFind as any).session(session || null)
+              : await resFind;
+
+          if (existingRes) {
+            if (existingRes.status === "released") {
+              continue;
+            }
+            if (existingRes.status === "committed") {
+              throw new ConflictError(
+                `Cannot release stock for "${normalizedSku}": reservation already committed.`,
+                undefined,
+                ApiOrderCode.ORDER_STATUS_INVALID
+              );
+            }
+            const claimedRes = await StockReservation.findOneAndUpdate(
+              { _id: existingRes._id, status: "reserved" },
+              { $set: { status: "released", releasedAt: new Date() } },
+              { new: true, session }
+            );
+            if (!claimedRes) {
+              continue;
+            }
+          }
+        }
+
         const updatedInv = await Inventory.findOneAndUpdate(
           { _id: inventoryDoc._id, reserved: { $gte: item.quantity } },
           { $inc: { reserved: -item.quantity } },
           { new: true, session }
         );
         if (updatedInv) {
+          const computedStatus = computeStatus(
+            updatedInv.onHand,
+            updatedInv.reserved,
+            updatedInv.lowStockThreshold ?? 5
+          );
+          if (updatedInv.status !== computedStatus && typeof Inventory.updateOne === "function") {
+            await Inventory.updateOne(
+              { _id: updatedInv._id },
+              { $set: { status: computedStatus } },
+              { session }
+            );
+          }
+
           await StockMovement.create(
             [
               {
                 inventoryId: updatedInv._id,
                 productId: item.productId,
                 variantId: updatedInv.variantId || null,
-                sku: item.sku,
+                sku: normalizedSku,
                 type: "reservation_release",
-                quantity: item.quantity,
+                quantity: -item.quantity,
                 previousOnHand: updatedInv.onHand,
                 newOnHand: updatedInv.onHand,
                 previousReserved: updatedInv.reserved + item.quantity,
                 newReserved: updatedInv.reserved,
                 reason: `Order Cancellation (${order.orderNumber}): ${reason}`,
+                referenceId: orderRef,
+                operationKey: `release:${orderRef}:${normalizedSku}`,
                 userId: mongoose.Types.ObjectId.isValid(performerId)
                   ? new Types.ObjectId(performerId)
                   : null,
@@ -1504,7 +1785,16 @@ export class CheckoutService {
           );
         }
       } else {
-        // Fallback: restore product or variant stock if separate inventory record not present
+        // Fallback: restore product or variant stock only if product tracks quantity
+        const prodFind = Product.findById(item.productId);
+        const prodDoc =
+          prodFind && typeof (prodFind as any).session === "function"
+            ? await (prodFind as any).session(session || null)
+            : await prodFind;
+        if (prodDoc && prodDoc.trackQuantity === false) {
+          continue;
+        }
+
         if (item.variantId) {
           await Product.findOneAndUpdate(
             { _id: item.productId, "variants._id": item.variantId },
@@ -1519,6 +1809,14 @@ export class CheckoutService {
           );
         }
       }
+    }
+
+    if (typeof Order.updateOne === "function") {
+      await Order.updateOne(
+        { _id: order._id },
+        { $set: { stockReleasedAt: new Date() } },
+        { session }
+      );
     }
   }
 }

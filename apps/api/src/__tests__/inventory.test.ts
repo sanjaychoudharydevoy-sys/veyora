@@ -46,6 +46,7 @@ interface MockMovementDoc {
 
 let mockInventory: MockInventoryDoc[] = [];
 let mockMovements: any[] = [];
+let mockReservations: any[] = [];
 
 function makeInventoryDoc(data: Partial<MockInventoryDoc>): MockInventoryDoc {
   const onHand = data.onHand ?? 0;
@@ -124,6 +125,12 @@ function mockQuery<T>(execFn: () => Promise<T> | T) {
 
 // Mock Inventory Model
 vi.mock("../modules/inventory/models/inventory.model", () => ({
+  computeInventoryStatus: (onHand: number, reserved: number, threshold: number) => {
+    const avail = Math.max(0, onHand - reserved);
+    if (avail <= 0) return "out_of_stock";
+    if (avail <= threshold) return "low_stock";
+    return "in_stock";
+  },
   Inventory: {
     find: vi.fn((filter: any) =>
       mockQuery(() => {
@@ -171,9 +178,73 @@ vi.mock("../modules/inventory/models/inventory.model", () => ({
       })
     ),
     create: vi.fn(async (data: any) => {
-      const doc = makeInventoryDoc(data);
-      mockInventory.push(doc);
-      return doc;
+      const items = Array.isArray(data) ? data : [data];
+      const docs = items.map((d) => {
+        const doc = makeInventoryDoc(d);
+        mockInventory.push(doc);
+        return doc;
+      });
+      return Array.isArray(data) ? docs : docs[0];
+    }),
+    findOneAndUpdate: vi.fn(async (filter: any, update: any, opts: any = {}) => {
+      const item = mockInventory.find((i) => {
+        if (filter?._id && i._id.toString() !== filter._id.toString()) return false;
+        if (filter?.sku && i.sku !== filter.sku) return false;
+        if (filter?.$or) {
+          const matched = filter.$or.some((c: any) => {
+            if (c._id && i._id.toString() === c._id.toString()) return true;
+            if (c.sku && i.sku === c.sku) return true;
+            return false;
+          });
+          if (!matched) return false;
+        }
+        if (filter?.reserved?.$lte !== undefined && i.reserved > filter.reserved.$lte) return false;
+        if (filter?.reserved?.$gte !== undefined && i.reserved < filter.reserved.$gte) return false;
+        if (filter?.onHand?.$gte !== undefined && i.onHand < filter.onHand.$gte) return false;
+        if (filter?.$expr?.$gte) {
+          const needed = filter.$expr.$gte[1];
+          if (i.onHand - i.reserved < needed) return false;
+        }
+        return true;
+      });
+      if (!item) return null;
+      const before = { ...item };
+
+      const evalExpr = (expr: any): number => {
+        if (typeof expr === "number") return expr;
+        if (expr === "$onHand") return item.onHand;
+        if (expr === "$reserved") return item.reserved;
+        if (expr?.$add) return evalExpr(expr.$add[0]) + evalExpr(expr.$add[1]);
+        if (expr?.$subtract) return evalExpr(expr.$subtract[0]) - evalExpr(expr.$subtract[1]);
+        return 0;
+      };
+
+      const stages = Array.isArray(update) ? update : [{ $set: update.$set || {} }];
+      for (const stage of stages) {
+        if (stage.$set) {
+          const nextOnHand =
+            stage.$set.onHand !== undefined ? evalExpr(stage.$set.onHand) : item.onHand;
+          const nextReserved =
+            stage.$set.reserved !== undefined ? evalExpr(stage.$set.reserved) : item.reserved;
+          const nextThreshold =
+            stage.$set.lowStockThreshold !== undefined
+              ? stage.$set.lowStockThreshold
+              : item.lowStockThreshold;
+          item.onHand = nextOnHand;
+          item.reserved = nextReserved;
+          item.lowStockThreshold = nextThreshold;
+          const nextAvailable = Math.max(0, nextOnHand - nextReserved);
+          item.status =
+            nextAvailable <= 0
+              ? "out_of_stock"
+              : nextAvailable <= nextThreshold
+                ? "low_stock"
+                : "in_stock";
+          item.updatedAt = new Date();
+        }
+      }
+
+      return opts?.new === false ? before : item;
     }),
     countDocuments: vi.fn(async (filter: any) => {
       if (filter?.status) {
@@ -184,7 +255,16 @@ vi.mock("../modules/inventory/models/inventory.model", () => ({
       }
       return mockInventory.length;
     }),
-    aggregate: vi.fn(async () => {
+    aggregate: vi.fn(async (pipeline: any[]) => {
+      const hasMatch = pipeline?.find((s) => s.$match);
+      if (hasMatch) {
+        let items = [...mockInventory];
+        const statusFilter = hasMatch.$match.status;
+        if (statusFilter?.$in) {
+          items = items.filter((i) => statusFilter.$in.includes(i.status));
+        }
+        return items.sort((a, b) => a.onHand - a.reserved - (b.onHand - b.reserved));
+      }
       const totalOnHand = mockInventory.reduce((acc, i) => acc + i.onHand, 0);
       const totalReserved = mockInventory.reduce((acc, i) => acc + i.reserved, 0);
       return [{ totalUnitsOnHand: totalOnHand, totalUnitsReserved: totalReserved }];
@@ -192,9 +272,59 @@ vi.mock("../modules/inventory/models/inventory.model", () => ({
   },
 }));
 
+// Mock StockReservation Model
+vi.mock("../modules/inventory/models/stock-reservation.model", () => ({
+  StockReservation: {
+    findOne: vi.fn((filter: any) =>
+      mockQuery(
+        () =>
+          mockReservations.find((r) => {
+            if (filter?.referenceId && r.referenceId !== filter.referenceId) return false;
+            if (filter?.sku && r.sku !== filter.sku) return false;
+            return true;
+          }) || null
+      )
+    ),
+    create: vi.fn(async (data: any) => {
+      const items = Array.isArray(data) ? data : [data];
+      const docs = items.map((d) => {
+        const doc = {
+          _id: new mongoose.Types.ObjectId(),
+          reservationId: `res_${Date.now()}_${Math.random()}`,
+          status: "reserved",
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          ...d,
+        };
+        mockReservations.push(doc);
+        return doc;
+      });
+      return Array.isArray(data) ? docs : docs[0];
+    }),
+    findOneAndUpdate: vi.fn(async (filter: any, update: any) => {
+      const found = mockReservations.find((r) => {
+        if (filter?._id && r._id.toString() !== filter._id.toString()) return false;
+        if (filter?.status && r.status !== filter.status) return false;
+        return true;
+      });
+      if (!found) return null;
+      if (update?.$set) Object.assign(found, update.$set);
+      return found;
+    }),
+  },
+}));
+
 // Mock StockMovement Model
 vi.mock("../modules/inventory/models/stock-movement.model", () => ({
   StockMovement: {
+    findOne: vi.fn((filter: any) =>
+      mockQuery(
+        () =>
+          mockMovements.find((m) =>
+            filter?.operationKey ? m.operationKey === filter.operationKey : false
+          ) || null
+      )
+    ),
     find: vi.fn((filter: any) =>
       mockQuery(() => {
         let items = [...mockMovements];
@@ -212,9 +342,13 @@ vi.mock("../modules/inventory/models/stock-movement.model", () => ({
       return items.length;
     }),
     create: vi.fn(async (data: any) => {
-      const doc = makeMovementDoc(data);
-      mockMovements.push(doc);
-      return doc;
+      const items = Array.isArray(data) ? data : [data];
+      const docs = items.map((d) => {
+        const doc = makeMovementDoc(d);
+        mockMovements.push(doc);
+        return doc;
+      });
+      return Array.isArray(data) ? docs : docs[0];
     }),
   },
 }));
@@ -298,6 +432,7 @@ describe("Inventory Module Integration Tests", () => {
   beforeEach(() => {
     mockInventory = [];
     mockMovements = [];
+    mockReservations = [];
 
     adminToken = createTestToken("admin");
     customerToken = createTestToken("customer");
@@ -327,6 +462,30 @@ describe("Inventory Module Integration Tests", () => {
     });
 
     mockInventory.push(item1, item2, item3);
+    mockReservations.push(
+      {
+        _id: new mongoose.Types.ObjectId(),
+        reservationId: "res_seed_1",
+        inventoryId: item1._id,
+        productId: item1.productId,
+        variantId: null,
+        sku: "KEYBOARD-RGB-01",
+        referenceId: "EXPIRED-CART-01",
+        quantity: 2,
+        status: "reserved",
+      },
+      {
+        _id: new mongoose.Types.ObjectId(),
+        reservationId: "res_seed_2",
+        inventoryId: item1._id,
+        productId: item1.productId,
+        variantId: null,
+        sku: "KEYBOARD-RGB-01",
+        referenceId: "PAID-ORDER-8820",
+        quantity: 2,
+        status: "reserved",
+      }
+    );
   });
 
   // 1. Authorization & Security
