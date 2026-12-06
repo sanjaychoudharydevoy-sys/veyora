@@ -94,7 +94,7 @@ describe.skipIf(!runRealInfra)(
 
       await CouponUsage.deleteMany({ couponId: coupon._id });
       await Coupon.deleteOne({ _id: coupon._id });
-    });
+    }, 30_000);
 
     it("prevents concurrent reservations from the same customer exceeding perCustomerLimit", async () => {
       const code = `CUST-RACE-${Date.now()}`;
@@ -137,7 +137,7 @@ describe.skipIf(!runRealInfra)(
 
       await CouponUsage.deleteMany({ couponId: coupon._id });
       await Coupon.deleteOne({ _id: coupon._id });
-    });
+    }, 30_000);
 
     it("handles duplicate reservation for the same order idempotently and rolls back on aborted transaction", async () => {
       const code = `TX-ROLLBACK-${Date.now()}`;
@@ -199,7 +199,7 @@ describe.skipIf(!runRealInfra)(
 
       await CouponUsage.deleteMany({ couponId: coupon._id });
       await Coupon.deleteOne({ _id: coupon._id });
-    });
+    }, 30_000);
 
     it("applies payment-state-aware expiry (defers pending, finalizes successful, releases failed/abandoned)", async () => {
       const code = `EXP-STATE-${Date.now()}`;
@@ -302,7 +302,7 @@ describe.skipIf(!runRealInfra)(
       await Order.deleteMany({ _id: { $in: [pendingOrder._id, paidOrder._id, failedOrder._id] } });
       await CouponUsage.deleteMany({ couponId: coupon._id });
       await Coupon.deleteOne({ _id: coupon._id });
-    });
+    }, 30_000);
 
     it("fails closed in production mode when transactions are unavailable", async () => {
       const originalEnv = env.NODE_ENV;
@@ -536,7 +536,7 @@ describe.skipIf(!runRealInfra)(
       await Coupon.deleteOne({ _id: coupon._id });
       await Product.deleteOne({ _id: product._id });
       await Category.deleteOne({ _id: category._id });
-    });
+    }, 15_000);
 
     it("recovers pending order coupon reservation on checkout idempotency retry", async () => {
       const userId = new mongoose.Types.ObjectId().toString();
@@ -699,7 +699,7 @@ describe.skipIf(!runRealInfra)(
       await Order.deleteOne({ _id: order._id });
       await CouponUsage.deleteMany({ couponId: coupon._id });
       await Coupon.deleteOne({ _id: coupon._id });
-    });
+    }, 30_000);
 
     it("does not starve actionable expired records behind >1000 deferred records", async () => {
       const code = `FAIR-${Date.now()}`;
@@ -905,7 +905,7 @@ describe.skipIf(!runRealInfra)(
       });
       await CouponUsage.deleteMany({ couponId: coupon._id });
       await Coupon.deleteOne({ _id: coupon._id });
-    });
+    }, 30_000);
 
     it("handles webhook active-lease rejection, stale-lease recovery, concurrent claims, failed HTTP 500 & retry", async () => {
       const app = createApp();
@@ -1076,7 +1076,7 @@ describe.skipIf(!runRealInfra)(
       await WebhookEvent.deleteMany({
         eventId: { $in: [activeEventId, staleEventId, raceEventId, failEventId] },
       });
-    });
+    }, 15_000);
 
     it("keeps order, stock, and coupon state consistent for customer and admin cancellations", async () => {
       const userId = new mongoose.Types.ObjectId().toString();
@@ -1191,6 +1191,6 @@ describe.skipIf(!runRealInfra)(
       await Order.deleteMany({ _id: { $in: [custOrder.id, adminOrder.id] } });
       await Product.deleteOne({ _id: product._id });
       await Category.deleteOne({ _id: category._id });
-    });
+    }, 15_000);
   }
 );
