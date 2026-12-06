@@ -13,8 +13,12 @@ import { RefreshCw, LoaderCircle } from "lucide-react";
 
 export default function AdminSettingsPage() {
   const [storeName, setStoreName] = React.useState("Veyora Fashion Atelier");
-  const [currency, setCurrency] = React.useState("INR (₹)");
+  const [currency, setCurrency] = React.useState("INR");
   const [freeShippingThreshold, setFreeShippingThreshold] = React.useState("150");
+  const [standardShippingFee, setStandardShippingFee] = React.useState("15");
+  const [expressShippingFee, setExpressShippingFee] = React.useState("25");
+  const [taxRate, setTaxRate] = React.useState("0.08");
+  const [taxInclusive, setTaxInclusive] = React.useState(false);
   const [enableExpress, setEnableExpress] = React.useState(true);
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
@@ -25,8 +29,12 @@ export default function AdminSettingsPage() {
       const data = await adminSystemApi.getSettings();
       if (data) {
         setStoreName(data.storeName || "Veyora Fashion Atelier");
-        setCurrency(data.currency || "INR (₹)");
+        setCurrency(data.currency || "INR");
         setFreeShippingThreshold(String(data.freeShippingThreshold ?? 150));
+        setStandardShippingFee(String(data.standardShippingFee ?? 15));
+        setExpressShippingFee(String(data.expressShippingFee ?? 25));
+        setTaxRate(String(data.taxRate ?? 0.08));
+        setTaxInclusive(Boolean(data.taxInclusive));
         setEnableExpress(Boolean(data.enableExpress));
       }
     } catch (err: unknown) {
@@ -48,6 +56,10 @@ export default function AdminSettingsPage() {
         storeName: storeName.trim(),
         currency: currency.trim(),
         freeShippingThreshold: Number(freeShippingThreshold) || 0,
+        standardShippingFee: Number(standardShippingFee) || 0,
+        expressShippingFee: Number(expressShippingFee) || 0,
+        taxRate: Number(taxRate) || 0,
+        taxInclusive,
         enableExpress,
       });
       notifyApiSuccess(result);
@@ -107,28 +119,85 @@ export default function AdminSettingsPage() {
 
         <Card className="rounded-2xl border-border/80">
           <CardHeader>
-            <CardTitle className="text-base font-bold">Shipping & Logistics Rules</CardTitle>
+            <CardTitle className="text-base font-bold">Shipping & Tax Rules</CardTitle>
             <CardDescription className="text-xs">
-              Fulfillment thresholds and courier parameters.
+              Authoritative shipping fees, thresholds, and tax configuration.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold">Free Express Shipping Threshold (₹)</label>
-              <Input
-                type="number"
-                value={freeShippingThreshold}
-                onChange={(e) => setFreeShippingThreshold(e.target.value)}
-                className="rounded-xl text-xs"
-                disabled={loading}
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold">Free Shipping Threshold (₹)</label>
+                <Input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={freeShippingThreshold}
+                  onChange={(e) => setFreeShippingThreshold(e.target.value)}
+                  className="rounded-xl text-xs"
+                  disabled={loading}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold">Standard Shipping Fee (₹)</label>
+                <Input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={standardShippingFee}
+                  onChange={(e) => setStandardShippingFee(e.target.value)}
+                  className="rounded-xl text-xs"
+                  disabled={loading}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold">Express Shipping Fee (₹)</label>
+                <Input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={expressShippingFee}
+                  onChange={(e) => setExpressShippingFee(e.target.value)}
+                  className="rounded-xl text-xs"
+                  disabled={loading}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-border/60">
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold">Tax Rate (decimal, e.g. 0.18 = 18%)</label>
+                <Input
+                  type="number"
+                  min="0"
+                  max="1"
+                  step="0.01"
+                  value={taxRate}
+                  onChange={(e) => setTaxRate(e.target.value)}
+                  className="rounded-xl text-xs"
+                  disabled={loading}
+                />
+              </div>
+              <div className="flex items-center justify-between pt-4">
+                <div className="space-y-0.5">
+                  <label className="text-xs font-semibold">Tax-Inclusive Pricing</label>
+                  <p className="text-[11px] text-muted-foreground">
+                    Product prices already include tax.
+                  </p>
+                </div>
+                <Switch
+                  checked={taxInclusive}
+                  onCheckedChange={setTaxInclusive}
+                  disabled={loading}
+                />
+              </div>
             </div>
 
             <div className="flex items-center justify-between pt-2 border-t border-border/60">
               <div className="space-y-0.5">
-                <label className="text-xs font-semibold">Enable Priority Air Courier</label>
+                <label className="text-xs font-semibold">Enable Express Shipping</label>
                 <p className="text-[11px] text-muted-foreground">
-                  Offer 1-2 day express shipping option during checkout.
+                  Offer express shipping option during checkout.
                 </p>
               </div>
               <Switch

@@ -10,8 +10,10 @@ export interface ICouponUsage extends Document {
   customerEmail: string;
   discountAmount: number;
   orderTotal: number;
-  status: "applied" | "reverted";
-  appliedAt: Date;
+  status: "reserved" | "applied" | "reverted" | "expired";
+  reservedAt?: Date | null;
+  expiresAt?: Date | null;
+  appliedAt?: Date | null;
   revertedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -69,13 +71,22 @@ const couponUsageSchema = new Schema<ICouponUsage>(
     },
     status: {
       type: String,
-      enum: ["applied", "reverted"],
+      enum: ["reserved", "applied", "reverted", "expired"],
       default: "applied",
+      index: true,
+    },
+    reservedAt: {
+      type: Date,
+      default: null,
+    },
+    expiresAt: {
+      type: Date,
+      default: null,
       index: true,
     },
     appliedAt: {
       type: Date,
-      default: Date.now,
+      default: null,
     },
     revertedAt: {
       type: Date,

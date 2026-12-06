@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import mongoose, { Types } from "mongoose";
 import { Address, IAddress } from "../models/address.model";
 import { Order, IOrder, IOrderItem } from "../models/order.model";
@@ -372,23 +372,23 @@ export class CheckoutService {
     const shippingOptions: ShippingMethodOption[] = [
       {
         id: "standard",
-        name: "Standard Insured Dispatch",
+        name: "Standard Delivery",
         description:
           standardPricing.shippingCost === 0
-            ? "Complimentary express courier service"
-            : "Direct courier service with tracking",
+            ? "Complimentary standard shipping"
+            : "Standard shipping",
         price: standardPricing.shippingCost,
-        estimatedDays: "3-5 business days",
+        estimatedDays: "",
       },
     ];
 
     if (pricingConfig.enableExpress) {
       shippingOptions.push({
         id: "express",
-        name: "White Glove Priority Courier",
-        description: "Priority handling with climate-controlled guaranteed express delivery",
+        name: "Express Delivery",
+        description: "Priority express shipping",
         price: pricingConfig.expressShippingFee,
-        estimatedDays: "1-2 business days",
+        estimatedDays: "",
       });
     }
 
@@ -420,10 +420,32 @@ export class CheckoutService {
     guestId: string | undefined,
     input: CreateOrderCheckoutInput
   ): Promise<OrderDto> {
-    // 1. Idempotency Check: prevent duplicate orders if client retries or double-submits
-    if (input.idempotencyKey) {
-      const existingOrder = await Order.findOne({ idempotencyKey: input.idempotencyKey.trim() });
+    const ownerKey =
+      userId && mongoose.Types.ObjectId.isValid(userId)
+        ? `user:${userId}`
+        : guestId
+          ? `guest:${guestId}`
+          : null;
+    const cleanIdempotencyKey = input.idempotencyKey ? input.idempotencyKey.trim() : null;
+
+    // 1. Scoped Idempotency Check (preliminary fast-path)
+    if (cleanIdempotencyKey && ownerKey) {
+      const existingOrder = await Order.findOne({
+        ownerKey,
+        idempotencyKey: cleanIdempotencyKey,
+      });
       if (existingOrder) {
+        const incomingFingerprint = this.buildCheckoutFingerprint(input);
+        if (
+          existingOrder.requestFingerprint &&
+          existingOrder.requestFingerprint !== incomingFingerprint
+        ) {
+          throw new ConflictError(
+            "Idempotency key has already been used with different checkout parameters.",
+            undefined,
+            "CHECKOUT_IDEMPOTENCY_CONFLICT"
+          );
+        }
         return this.toOrderDto(existingOrder);
       }
     }
@@ -574,6 +596,7 @@ export class CheckoutService {
     }
 
     // 5. Re-validate coupon against live items and calculate canonical pricing via PricingService
+    // Legacy discountPercent without a persisted couponCode is intentionally ignored.
     const pricingConfig = await pricingService.getPricingConfig();
     let couponInfo: {
       code: string;
@@ -597,14 +620,6 @@ export class CheckoutService {
         code: couponValidation.code,
         discountType: couponValidation.discountType,
         discountAmount: couponValidation.discountAmount,
-      };
-    } else if (cartDoc.discountPercent && cartDoc.discountPercent > 0) {
-      // Legacy fallback only when discountPercent exists without couponCode
-      const rawSubtotal = pricingLineItems.reduce((acc, i) => acc + i.unitPrice * i.quantity, 0);
-      couponInfo = {
-        code: "PROMO",
-        discountType: "percentage",
-        discountAmount: Math.round(((rawSubtotal * cartDoc.discountPercent) / 100) * 100) / 100,
       };
     }
 
@@ -674,10 +689,13 @@ export class CheckoutService {
       },
     ];
 
+    const requestFingerprint = this.buildCheckoutFingerprint(input);
+
     const order = new Order({
       orderNumber,
       userId: userId && mongoose.Types.ObjectId.isValid(userId) ? new Types.ObjectId(userId) : null,
       guestId: !userId && guestId ? guestId : null,
+      ownerKey,
       customerEmail: input.customerEmail.toLowerCase().trim(),
       customerName: input.customerName.trim(),
       items: orderItems,
@@ -694,16 +712,46 @@ export class CheckoutService {
       status: "pending",
       statusHistory: initialHistory,
       tracking: {},
-      idempotencyKey: input.idempotencyKey ? input.idempotencyKey.trim() : null,
+      idempotencyKey: cleanIdempotencyKey,
+      requestFingerprint,
       customerNote: input.customerNote || null,
     });
 
-    await order.save();
+    try {
+      await order.save();
+    } catch (saveErr: any) {
+      // Handle concurrent duplicate-key race on { ownerKey, idempotencyKey }
+      if (saveErr?.code === 11000 && cleanIdempotencyKey && ownerKey) {
+        await this.releaseOrderStock(
+          order,
+          "Duplicate idempotency race rollback",
+          userId || guestId || "system"
+        ).catch(() => undefined);
+        const racedOrder = await Order.findOne({
+          ownerKey,
+          idempotencyKey: cleanIdempotencyKey,
+        });
+        if (racedOrder) {
+          if (
+            racedOrder.requestFingerprint &&
+            racedOrder.requestFingerprint !== requestFingerprint
+          ) {
+            throw new ConflictError(
+              "Idempotency key has already been used with different checkout parameters.",
+              undefined,
+              "CHECKOUT_IDEMPOTENCY_CONFLICT"
+            );
+          }
+          return this.toOrderDto(racedOrder);
+        }
+      }
+      throw saveErr;
+    }
 
-    // 8. Atomically Record Coupon Usage if coupon applied (fail & rollback order on limit conflict)
+    // 8. Atomically Reserve Coupon Capacity (finalized only upon payment confirmation)
     if (mongoose.connection.readyState === 1 && cartDoc.couponCode) {
       try {
-        await couponService.recordCouponUsage(cartDoc.couponCode, {
+        await couponService.reserveCouponUsage(cartDoc.couponCode, {
           orderId: order._id.toString(),
           orderNumber: order.orderNumber,
           userId,
@@ -712,6 +760,11 @@ export class CheckoutService {
           orderTotal: subtotal,
         });
       } catch (couponUsageErr) {
+        await this.releaseOrderStock(
+          order,
+          "Coupon reservation failure rollback",
+          userId || guestId || "system"
+        ).catch(() => undefined);
         await Order.deleteOne({ _id: order._id }).catch(() => undefined);
         throw couponUsageErr;
       }
@@ -1026,6 +1079,16 @@ export class CheckoutService {
     const previousStatus = order.status;
     await this.releaseOrderStock(order, reason || "Order cancelled", userId || guestId || "user");
 
+    if (mongoose.connection.readyState === 1 && order.couponCode) {
+      await couponService
+        .releaseCouponReservation(order.couponCode, {
+          orderId: order._id.toString(),
+          customerEmail: order.customerEmail,
+          reason: "cancelled",
+        })
+        .catch(() => undefined);
+    }
+
     order.status = "cancelled";
     order.cancelReason = reason || (isAdmin ? "Cancelled by administrator" : "Cancelled by patron");
     order.cancelledAt = new Date();
@@ -1074,19 +1137,32 @@ export class CheckoutService {
       // Non-critical background event
     }
 
-    // Revert coupon redemption if applicable
-    if (mongoose.connection.readyState === 1 && order.couponCode) {
-      try {
-        await couponService.revertCouponUsage(order.couponCode, {
-          orderId: order._id.toString(),
-          customerEmail: order.customerEmail,
-        });
-      } catch (err) {
-        console.warn(`[Checkout] Failed to revert coupon usage for ${order.couponCode}:`, err);
-      }
-    }
-
     return this.toOrderDto(order);
+  }
+
+  private buildCheckoutFingerprint(input: CreateOrderCheckoutInput): string {
+    const normalized = {
+      customerEmail: input.customerEmail.toLowerCase().trim(),
+      shippingMethod: input.shippingMethod,
+      shippingAddress: {
+        street: input.shippingAddress.street.trim(),
+        city: input.shippingAddress.city.trim(),
+        state: input.shippingAddress.state.trim(),
+        postalCode: input.shippingAddress.postalCode.trim(),
+        country: input.shippingAddress.country.trim(),
+      },
+      billingAddress:
+        input.sameAsShipping || !input.billingAddress
+          ? null
+          : {
+              street: input.billingAddress.street.trim(),
+              city: input.billingAddress.city.trim(),
+              state: input.billingAddress.state.trim(),
+              postalCode: input.billingAddress.postalCode.trim(),
+              country: input.billingAddress.country.trim(),
+            },
+    };
+    return createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
   }
 
   private async releaseOrderStock(

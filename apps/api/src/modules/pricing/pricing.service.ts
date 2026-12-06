@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 import { PricingSnapshotDto } from "@veyora/types";
-import { BadRequestError } from "@veyora/utils";
+import { AppError, BadRequestError } from "@veyora/utils";
 import { Setting } from "../system/models/setting.model";
 
 export interface PricingLineItem {
@@ -84,50 +84,65 @@ export function fromPaise(paise: number): number {
 
 export class PricingService {
   /**
-   * Loads persisted store pricing configuration from MongoDB `Setting` when available,
-   * falling back to documented system defaults if no settings document has been created.
+   * Loads persisted store pricing configuration from MongoDB `Setting`.
+   * - Never substitutes defaults on database infrastructure failure (throws 503).
+   * - Fails with PRICING_CONFIGURATION_MISSING when MongoDB is connected and no valid Setting exists.
+   * - Permits DEFAULT_PRICING_CONFIG only in isolated unit tests without a DB connection.
    */
   public async getPricingConfig(
     override?: Partial<PricingConfigSnapshot>
   ): Promise<PricingConfigSnapshot> {
-    let dbSetting: Partial<PricingConfigSnapshot> | null = null;
+    if (mongoose.connection.readyState !== 1) {
+      return {
+        ...DEFAULT_PRICING_CONFIG,
+        ...override,
+      };
+    }
+
+    let doc;
     try {
-      if (mongoose.connection.readyState === 1 && typeof Setting?.findOne === "function") {
-        const doc = await Setting.findOne({ key: "global_settings" });
-        if (doc) {
-          dbSetting = {
-            currency: doc.currency?.startsWith("INR") ? "INR" : doc.currency || "INR",
-            freeShippingThreshold:
-              typeof doc.freeShippingThreshold === "number"
-                ? doc.freeShippingThreshold
-                : DEFAULT_PRICING_CONFIG.freeShippingThreshold,
-            standardShippingFee:
-              typeof doc.standardShippingFee === "number"
-                ? doc.standardShippingFee
-                : DEFAULT_PRICING_CONFIG.standardShippingFee,
-            expressShippingFee:
-              typeof doc.expressShippingFee === "number"
-                ? doc.expressShippingFee
-                : DEFAULT_PRICING_CONFIG.expressShippingFee,
-            taxRate: typeof doc.taxRate === "number" ? doc.taxRate : DEFAULT_PRICING_CONFIG.taxRate,
-            taxInclusive:
-              typeof doc.taxInclusive === "boolean"
-                ? doc.taxInclusive
-                : DEFAULT_PRICING_CONFIG.taxInclusive,
-            enableExpress:
-              typeof doc.enableExpress === "boolean"
-                ? doc.enableExpress
-                : DEFAULT_PRICING_CONFIG.enableExpress,
-          };
-        }
-      }
-    } catch {
-      // Non-fatal in isolated unit tests without DB connection; uses explicit defaults
+      doc = await Setting.findOne({ key: "global_settings" });
+    } catch (err) {
+      throw new AppError({
+        message: "Pricing configuration service is temporarily unavailable.",
+        statusCode: 503,
+        code: "PRICING_INFRASTRUCTURE_UNAVAILABLE",
+        cause: err,
+      });
+    }
+
+    if (
+      !doc ||
+      typeof doc.freeShippingThreshold !== "number" ||
+      typeof doc.standardShippingFee !== "number" ||
+      typeof doc.expressShippingFee !== "number" ||
+      typeof doc.taxRate !== "number"
+    ) {
+      throw new AppError({
+        message:
+          "Store pricing, shipping, and tax configuration is missing or incomplete. Please configure Store Settings.",
+        statusCode: 422,
+        code: "PRICING_CONFIGURATION_MISSING",
+      });
+    }
+
+    const currency = doc.currency?.toUpperCase().startsWith("INR") ? "INR" : doc.currency;
+    if (!currency || doc.taxRate < 0 || doc.taxRate > 1 || doc.freeShippingThreshold < 0) {
+      throw new AppError({
+        message: "Store pricing configuration contains invalid bounds.",
+        statusCode: 422,
+        code: "PRICING_CONFIGURATION_INVALID",
+      });
     }
 
     return {
-      ...DEFAULT_PRICING_CONFIG,
-      ...dbSetting,
+      currency,
+      freeShippingThreshold: doc.freeShippingThreshold,
+      standardShippingFee: doc.standardShippingFee,
+      expressShippingFee: doc.expressShippingFee,
+      taxRate: doc.taxRate,
+      taxInclusive: Boolean(doc.taxInclusive),
+      enableExpress: Boolean(doc.enableExpress),
       ...override,
     };
   }

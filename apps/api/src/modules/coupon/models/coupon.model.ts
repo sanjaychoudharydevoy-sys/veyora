@@ -4,6 +4,7 @@ import { DiscountType, CouponStatus } from "@veyora/types";
 export interface ICustomerUsageRecord {
   customerIdOrEmail: string;
   usageCount: number;
+  reservedCount?: number;
   lastUsedAt: Date;
 }
 
@@ -25,6 +26,7 @@ export interface ICoupon extends Document {
   expiresAt?: Date | null;
   usageLimit?: number | null;
   usageCount: number;
+  reservedCount: number;
   perCustomerLimit?: number | null;
   customerUsage: ICustomerUsageRecord[];
   applicableProducts: Types.ObjectId[];
@@ -41,6 +43,7 @@ const customerUsageSchema = new Schema<ICustomerUsageRecord>(
   {
     customerIdOrEmail: { type: String, required: true, trim: true },
     usageCount: { type: Number, required: true, default: 1 },
+    reservedCount: { type: Number, default: 0, min: 0 },
     lastUsedAt: { type: Date, default: Date.now },
   },
   { _id: false }
@@ -105,6 +108,11 @@ const couponSchema = new Schema<ICoupon>(
       default: null,
     },
     usageCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    reservedCount: {
       type: Number,
       default: 0,
       min: 0,
