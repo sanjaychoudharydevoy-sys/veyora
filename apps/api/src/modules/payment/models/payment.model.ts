@@ -3,7 +3,8 @@ import { PaymentProvider, PaymentStatus, RefundStatus } from "@veyora/types";
 
 export interface IPaymentRefund {
   refundId: string;
-  gatewayRefundId: string;
+  gatewayRefundId?: string | null;
+  idempotencyKey?: string | null;
   amount: number;
   reason?: string;
   status: RefundStatus;
@@ -39,12 +40,13 @@ export interface IPayment extends Document {
 const paymentRefundSchema = new Schema<IPaymentRefund>(
   {
     refundId: { type: String, required: true },
-    gatewayRefundId: { type: String, required: true },
+    gatewayRefundId: { type: String, default: null },
+    idempotencyKey: { type: String, default: null },
     amount: { type: Number, required: true, min: 0 },
     reason: { type: String, default: null, trim: true },
     status: {
       type: String,
-      enum: ["pending", "processed", "failed"],
+      enum: ["intent", "pending", "processed", "failed"],
       default: "processed",
     },
     createdAt: { type: Date, default: Date.now },

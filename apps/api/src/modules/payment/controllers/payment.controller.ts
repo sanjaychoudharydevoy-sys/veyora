@@ -86,9 +86,17 @@ export class PaymentController {
   ): Promise<void> {
     try {
       const signature = (req.headers["x-razorpay-signature"] as string) || "";
+      const providerEventId =
+        (req.headers["x-razorpay-event-id"] as string | undefined)?.trim() || undefined;
       const rawBody = (req as any).rawBody || JSON.stringify(req.body);
 
-      const result = await paymentService.handleWebhook("razorpay", rawBody, signature, req.body);
+      const result = await paymentService.handleWebhook(
+        "razorpay",
+        rawBody,
+        signature,
+        req.body,
+        providerEventId
+      );
 
       // Provider-protocol compliant acknowledgement adhering to Razorpay webhook semantics
       res.status(200).json({
@@ -109,12 +117,21 @@ export class PaymentController {
     try {
       const orderId = req.params.orderId || req.body.orderId;
       const { amount, reason } = req.body;
+      const idempotencyKey =
+        (req.headers["x-idempotency-key"] as string | undefined)?.trim() ||
+        (typeof req.body.idempotencyKey === "string" ? req.body.idempotencyKey.trim() : undefined);
       const adminUser = {
         id: req.user?.id || "admin",
         email: req.user?.email,
       };
 
-      const refundDto = await paymentService.initiateRefund(orderId, amount, reason, adminUser);
+      const refundDto = await paymentService.initiateRefund(
+        orderId,
+        amount,
+        reason,
+        adminUser,
+        idempotencyKey
+      );
 
       sendSuccess(res, {
         statusCode: 200,

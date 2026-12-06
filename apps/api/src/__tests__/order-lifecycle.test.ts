@@ -168,6 +168,24 @@ vi.mock("../modules/checkout/models/order.model", () => {
     })
   );
 
+  MockOrderModel.findOneAndUpdate = vi.fn(async (filter: any, update: any) => {
+    const order = mockOrders.find((o) => {
+      if (filter?._id && o._id.toString() !== filter._id.toString()) return false;
+      if (filter?.status) {
+        if (typeof filter.status === "string" && o.status !== filter.status) return false;
+        if (filter.status.$in && !filter.status.$in.includes(o.status)) return false;
+      }
+      return true;
+    });
+    if (!order) return null;
+    if (update?.$set) Object.assign(order, update.$set);
+    if (update?.$push?.statusHistory) {
+      order.statusHistory = order.statusHistory || [];
+      order.statusHistory.push(update.$push.statusHistory);
+    }
+    return order;
+  });
+
   MockOrderModel.countDocuments = vi.fn(async (filter: any) => {
     return mockOrders.filter((o) => {
       if (filter?.status && o.status !== filter.status) return false;

@@ -47,6 +47,7 @@ export const refundPaymentSchema = z.object({
   orderId: z.string().trim().optional(),
   amount: z.coerce.number().positive("Refund amount must be positive").optional(),
   reason: z.string().max(500).trim().optional(),
+  idempotencyKey: z.string().min(1).max(128).trim().optional(),
 });
 
 export type RefundPaymentInput = z.input<typeof refundPaymentSchema>;

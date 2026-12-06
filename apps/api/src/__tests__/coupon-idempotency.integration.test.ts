@@ -18,6 +18,7 @@ import { Setting } from "../modules/system/models/setting.model";
 import { couponService } from "../modules/coupon/services/coupon.service";
 import { checkoutService } from "../modules/checkout/services/checkout.service";
 import { paymentService } from "../modules/payment/services/payment.service";
+import { PaymentProviderFactory } from "../modules/payment/providers/payment-provider.factory";
 
 const runRealInfra = process.env["RUN_REAL_INFRA_TESTS"] === "true";
 
@@ -1215,5 +1216,450 @@ describe.skipIf(!runRealInfra)(
       await Product.deleteOne({ _id: product._id });
       await Category.deleteOne({ _id: category._id });
     }, 15_000);
+
+    it("uses x-razorpay-event-id as primary webhook identity so distinct events for the same payment are not deduplicated", async () => {
+      const app = createApp();
+      const webhookSecret = env.RAZORPAY_WEBHOOK_SECRET || "rzp_webhook_secret_789";
+      const sign = (body: string) =>
+        crypto.createHmac("sha256", webhookSecret).update(body).digest("hex");
+
+      const gwOrderId = `gw_hdr_${Date.now()}`;
+      const gwPaymentId = `pay_hdr_${Date.now()}`;
+      const order = await Order.create({
+        orderNumber: `VY-HDR-${Math.floor(100000 + Math.random() * 899999)}`,
+        customerEmail: "hdr@veyora.test",
+        customerName: "Header Test",
+        items: [],
+        shippingAddress: {
+          firstName: "A",
+          lastName: "B",
+          street: "123 St",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+        billingAddress: {
+          firstName: "A",
+          lastName: "B",
+          street: "123 St",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+        shippingMethod: "standard",
+        shippingCost: 0,
+        subtotal: 1000,
+        discount: 0,
+        tax: 0,
+        total: 1000,
+        status: "pending",
+      });
+      await Payment.create({
+        orderId: order._id,
+        orderNumber: order.orderNumber,
+        amount: 1000,
+        currency: "INR",
+        provider: "razorpay",
+        gatewayOrderId: gwOrderId,
+        status: "pending",
+      });
+
+      const eventId1 = `evt_hdr_cap_${Date.now()}`;
+      const eventId2 = `evt_hdr_ref_${Date.now()}`;
+
+      // Notice neither payload has top-level `id`; both share `gwPaymentId`
+      const captureBody = JSON.stringify({
+        event: "payment.captured",
+        payload: { payment: { entity: { id: gwPaymentId, order_id: gwOrderId, amount: 100000 } } },
+      });
+      const refundBody = JSON.stringify({
+        event: "refund.processed",
+        payload: {
+          refund: {
+            entity: { id: `rfnd_hdr_${Date.now()}`, payment_id: gwPaymentId, amount: 100000 },
+          },
+        },
+      });
+
+      const res1 = await request(app)
+        .post("/api/v1/payments/webhook/razorpay")
+        .set("x-razorpay-signature", sign(captureBody))
+        .set("x-razorpay-event-id", eventId1)
+        .set("Content-Type", "application/json")
+        .send(captureBody);
+
+      expect(res1.status).toBe(200);
+      expect(res1.body.duplicate).toBeUndefined();
+      expect((await Order.findById(order._id))?.status).toBe("confirmed");
+
+      const res2 = await request(app)
+        .post("/api/v1/payments/webhook/razorpay")
+        .set("x-razorpay-signature", sign(refundBody))
+        .set("x-razorpay-event-id", eventId2)
+        .set("Content-Type", "application/json")
+        .send(refundBody);
+
+      expect(res2.status).toBe(200);
+      expect(res2.body.duplicate).toBeUndefined();
+      expect((await Order.findById(order._id))?.status).toBe("refunded");
+      expect((await Payment.findOne({ orderId: order._id }))?.status).toBe("refunded");
+
+      await WebhookEvent.deleteMany({ eventId: { $in: [eventId1, eventId2] } });
+      await Payment.deleteMany({ orderId: order._id });
+      await Order.deleteOne({ _id: order._id });
+    }, 15_000);
+
+    it("prevents double stock/coupon release on concurrent customer vs admin cancellation and duplicate cancellation", async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const category = await Category.create({
+        name: `RaceCanCat-${Date.now()}`,
+        slug: `race-can-cat-${Date.now()}`,
+      });
+      const product = await Product.create({
+        title: "Concurrent Cancel Silk",
+        slug: `race-can-silk-${Date.now()}`,
+        description: "Test",
+        price: 1500,
+        sku: `RCAN-${Date.now()}`,
+        stock: 5,
+        trackQuantity: true,
+        status: "active",
+        categoryId: category._id,
+      });
+      const inventory = await Inventory.create({
+        productId: product._id,
+        productTitle: product.title,
+        variantId: null,
+        sku: product.sku,
+        onHand: 5,
+        reserved: 0,
+        lowStockThreshold: 1,
+        trackQuantity: true,
+      });
+      const coupon = await Coupon.create({
+        code: `RCAN-${Date.now()}`,
+        discountType: "fixed",
+        discountValue: 100,
+        minimumOrderAmount: 0,
+        startsAt: new Date(Date.now() - 60_000),
+        usageLimit: 10,
+        usageCount: 0,
+        reservedCount: 0,
+        isActive: true,
+      });
+      const cart = await Cart.create({
+        userId: new mongoose.Types.ObjectId(userId),
+        couponCode: coupon.code,
+        items: [
+          {
+            id: `rcan-line-${Date.now()}`,
+            productId: product._id,
+            sku: product.sku,
+            quantity: 2,
+            addedPrice: 1500,
+          },
+        ],
+      });
+
+      const order = await checkoutService.createOrder(userId, undefined, {
+        customerEmail: "race-cancel@veyora.test",
+        customerName: "Race Cancel",
+        shippingMethod: "standard",
+        sameAsShipping: true,
+        idempotencyKey: `rcan-idem-${Date.now()}`,
+        shippingAddress: {
+          firstName: "A",
+          lastName: "B",
+          street: "123 St",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+      });
+      expect((await Inventory.findById(inventory._id))?.reserved).toBe(2);
+
+      // Concurrent customer cancel + admin cancel + duplicate customer cancel
+      const results = await Promise.allSettled([
+        checkoutService.cancelOrder(order.id, userId, undefined, "Customer cancel", false),
+        checkoutService.updateOrderStatus(
+          order.id,
+          "cancelled",
+          {
+            id: new mongoose.Types.ObjectId().toString(),
+            email: "admin@veyora.test",
+            role: "admin",
+          },
+          { reason: "Admin cancel" }
+        ),
+        checkoutService.cancelOrder(order.id, userId, undefined, "Duplicate cancel", false),
+      ]);
+
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(3);
+      expect((await Order.findById(order.id))?.status).toBe("cancelled");
+      expect((await Inventory.findById(inventory._id))?.reserved).toBe(0);
+      expect((await Coupon.findById(coupon._id))?.reservedCount).toBe(0);
+
+      const releaseMovements = await StockMovement.find({
+        inventoryId: inventory._id,
+        type: "reservation_release",
+      });
+      expect(releaseMovements).toHaveLength(1);
+      expect(releaseMovements[0]?.quantity).toBe(2);
+
+      await Cart.deleteOne({ _id: cart._id });
+      await StockMovement.deleteMany({ inventoryId: inventory._id });
+      await Inventory.deleteOne({ _id: inventory._id });
+      await CouponUsage.deleteMany({ couponId: coupon._id });
+      await Coupon.deleteOne({ _id: coupon._id });
+      await Order.deleteOne({ _id: order.id });
+      await Product.deleteOne({ _id: product._id });
+      await Category.deleteOne({ _id: category._id });
+    }, 15_000);
+
+    it("enforces durable refund intents, crash recovery, webhook reconciliation, concurrent refund protection & partial/full refunds", async () => {
+      const app = createApp();
+      const webhookSecret = env.RAZORPAY_WEBHOOK_SECRET || "rzp_webhook_secret_789";
+      const sign = (body: string) =>
+        crypto.createHmac("sha256", webhookSecret).update(body).digest("hex");
+
+      const makeConfirmedOrder = async (amount: number, suffix: string) => {
+        const order = await Order.create({
+          orderNumber: `VY-REF-${suffix}-${Math.floor(100000 + Math.random() * 899999)}`,
+          customerEmail: `refund-${suffix}@veyora.test`,
+          customerName: "Refund Patron",
+          items: [],
+          shippingAddress: {
+            firstName: "A",
+            lastName: "B",
+            street: "123 St",
+            city: "Mumbai",
+            state: "MH",
+            postalCode: "400001",
+            country: "IN",
+          },
+          billingAddress: {
+            firstName: "A",
+            lastName: "B",
+            street: "123 St",
+            city: "Mumbai",
+            state: "MH",
+            postalCode: "400001",
+            country: "IN",
+          },
+          shippingMethod: "standard",
+          shippingCost: 0,
+          subtotal: amount,
+          discount: 0,
+          tax: 0,
+          total: amount,
+          status: "confirmed",
+        });
+        const payment = await Payment.create({
+          orderId: order._id,
+          orderNumber: order.orderNumber,
+          amount,
+          currency: "INR",
+          provider: "razorpay",
+          gatewayOrderId: `gw_ord_ref_${suffix}_${Date.now()}`,
+          gatewayPaymentId: `pay_ref_${suffix}_${Date.now()}`,
+          status: "successful",
+        });
+        return { order, payment };
+      };
+
+      const adminUser = {
+        id: new mongoose.Types.ObjectId().toString(),
+        email: "admin@veyora.test",
+      };
+
+      // 1. Gateway success followed by simulated crash + retry with same idempotencyKey + repeated idempotencyKey
+      const { order: crashOrder, payment: crashPayment } = await makeConfirmedOrder(1500, "crash");
+      const gatewayCalls: any[] = [];
+      const gatewayRefundsStore: any[] = [];
+      const mockProvider = {
+        providerName: "razorpay",
+        keyId: "rzp_test",
+        createPaymentOrder: vi.fn(),
+        verifyPaymentSignature: vi.fn().mockReturnValue(true),
+        verifyWebhookSignature: (rawBody: string, signature: string) => sign(rawBody) === signature,
+        initiateRefund: vi.fn(async (params: any) => {
+          gatewayCalls.push(params);
+          const created = {
+            gatewayRefundId: `rfnd_gw_${gatewayCalls.length}_${Date.now()}`,
+            paymentId: params.paymentId,
+            amountSubunits: params.amountSubunits,
+            status: "processed",
+            receipt: params.receipt,
+            notes: params.notes,
+          };
+          gatewayRefundsStore.push(created);
+          return created;
+        }),
+        fetchRefunds: vi.fn(async (paymentId: string) =>
+          gatewayRefundsStore.filter((r) => r.paymentId === paymentId)
+        ),
+      };
+
+      const providerSpy = vi
+        .spyOn(PaymentProviderFactory, "getProvider")
+        .mockReturnValue(mockProvider as any);
+
+      // Simulate crash in Phase 3 (Order.findById throws right after gateway succeeded)
+      const crashSpy = vi.spyOn(Order, "findById").mockImplementationOnce((() => {
+        throw new Error("Simulated process crash after gateway refund");
+      }) as any);
+
+      await expect(
+        paymentService.initiateRefund(
+          crashOrder._id.toString(),
+          1500,
+          "Crash test",
+          adminUser,
+          "refund-idem-crash-1"
+        )
+      ).rejects.toThrow("Simulated process crash");
+      crashSpy.mockRestore();
+
+      // Verify durable "intent" was persisted before crash and gateway was called once
+      const afterCrashPayment = await Payment.findById(crashPayment._id);
+      expect(afterCrashPayment?.refunds).toHaveLength(1);
+      expect(afterCrashPayment?.refunds[0]?.status).toBe("intent");
+      expect(gatewayCalls).toHaveLength(1);
+
+      // Retry with same idempotencyKey: reconciles via fetchRefunds WITHOUT calling initiateRefund again
+      const recovered = await paymentService.initiateRefund(
+        crashOrder._id.toString(),
+        1500,
+        "Crash test",
+        adminUser,
+        "refund-idem-crash-1"
+      );
+      expect(recovered.status).toBe("processed");
+      expect(gatewayCalls).toHaveLength(1);
+
+      // Repeated request with same idempotencyKey: returns existing settled refund
+      const repeated = await paymentService.initiateRefund(
+        crashOrder._id.toString(),
+        1500,
+        "Crash test",
+        adminUser,
+        "refund-idem-crash-1"
+      );
+      expect(repeated.refundId).toBe(recovered.refundId);
+      expect(gatewayCalls).toHaveLength(1);
+
+      // 2. Refund webhook arriving BEFORE API response persistence
+      const { order: whFirstOrder, payment: whFirstPayment } = await makeConfirmedOrder(
+        1000,
+        "whfirst"
+      );
+      const whFirstRefundId = `rfnd_whfirst_${Date.now()}`;
+      let webhookSentDuringGateway = false;
+      mockProvider.initiateRefund.mockImplementationOnce(async (params: any) => {
+        // Simulate refund.processed webhook arriving while API gateway call is returning
+        const whBody = JSON.stringify({
+          event: "refund.processed",
+          payload: {
+            refund: {
+              entity: {
+                id: whFirstRefundId,
+                payment_id: whFirstPayment.gatewayPaymentId,
+                amount: 100000,
+                receipt: params.receipt,
+                notes: params.notes,
+              },
+            },
+          },
+        });
+        const whRes = await request(app)
+          .post("/api/v1/payments/webhook/razorpay")
+          .set("x-razorpay-signature", sign(whBody))
+          .set("x-razorpay-event-id", `evt_whfirst_${Date.now()}`)
+          .set("Content-Type", "application/json")
+          .send(whBody);
+        expect(whRes.status).toBe(200);
+        webhookSentDuringGateway = true;
+        return {
+          gatewayRefundId: whFirstRefundId,
+          paymentId: params.paymentId,
+          amountSubunits: params.amountSubunits,
+          status: "processed",
+          receipt: params.receipt,
+          notes: params.notes,
+        };
+      });
+
+      const whFirstResult = await paymentService.initiateRefund(
+        whFirstOrder._id.toString(),
+        1000,
+        "Webhook first",
+        adminUser,
+        "refund-idem-whfirst-1"
+      );
+      expect(webhookSentDuringGateway).toBe(true);
+      expect(whFirstResult.gatewayRefundId).toBe(whFirstRefundId);
+      const reloadedWhFirst = await Payment.findById(whFirstPayment._id);
+      expect(reloadedWhFirst?.refunds).toHaveLength(1);
+      expect(reloadedWhFirst?.status).toBe("refunded");
+      expect((await Order.findById(whFirstOrder._id))?.status).toBe("refunded");
+
+      // 3. Two admins attempting concurrent full refunds -> 1 succeeds, 1 rejects, no over-refunding
+      const { order: concOrder, payment: concPayment } = await makeConfirmedOrder(1200, "conc");
+      const concResults = await Promise.allSettled([
+        paymentService.initiateRefund(
+          concOrder._id.toString(),
+          undefined,
+          "Admin 1",
+          adminUser,
+          "conc-ref-1"
+        ),
+        paymentService.initiateRefund(
+          concOrder._id.toString(),
+          undefined,
+          "Admin 2",
+          adminUser,
+          "conc-ref-2"
+        ),
+      ]);
+      expect(concResults.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      expect(concResults.filter((r) => r.status === "rejected")).toHaveLength(1);
+      expect((await Payment.findById(concPayment._id))?.refunds).toHaveLength(1);
+
+      // 4. Partial and full refund reconciliation
+      const { order: partOrder, payment: partPayment } = await makeConfirmedOrder(1500, "part");
+      const part1 = await paymentService.initiateRefund(
+        partOrder._id.toString(),
+        500,
+        "Partial 1",
+        adminUser,
+        "part-ref-1"
+      );
+      expect(part1.amount).toBe(500);
+      expect((await Payment.findById(partPayment._id))?.status).toBe("partially_refunded");
+      expect((await Order.findById(partOrder._id))?.status).toBe("confirmed");
+
+      const part2 = await paymentService.initiateRefund(
+        partOrder._id.toString(),
+        1000,
+        "Partial 2 (remainder)",
+        adminUser,
+        "part-ref-2"
+      );
+      expect(part2.amount).toBe(1000);
+      expect((await Payment.findById(partPayment._id))?.status).toBe("refunded");
+      expect((await Order.findById(partOrder._id))?.status).toBe("refunded");
+
+      providerSpy.mockRestore();
+      await WebhookEvent.deleteMany({ eventId: /^evt_whfirst_/ });
+      await Payment.deleteMany({
+        _id: { $in: [crashPayment._id, whFirstPayment._id, concPayment._id, partPayment._id] },
+      });
+      await Order.deleteMany({
+        _id: { $in: [crashOrder._id, whFirstOrder._id, concOrder._id, partOrder._id] },
+      });
+    }, 20_000);
   }
 );

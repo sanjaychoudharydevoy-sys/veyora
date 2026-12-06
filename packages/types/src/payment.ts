@@ -7,7 +7,7 @@ export type PaymentProvider = "razorpay" | "stripe" | "cod";
 export type PaymentStatus =
   "pending" | "processing" | "successful" | "failed" | "refunded" | "partially_refunded";
 
-export type RefundStatus = "pending" | "processed" | "failed";
+export type RefundStatus = "intent" | "pending" | "processed" | "failed";
 
 export interface PaymentOrderInitDto {
   orderId: string;
@@ -61,7 +61,7 @@ export interface RefundPayload {
 
 export interface PaymentRefundDto {
   refundId: string;
-  gatewayRefundId: string;
+  gatewayRefundId?: string | null;
   orderId: string;
   amount: number;
   reason?: string;

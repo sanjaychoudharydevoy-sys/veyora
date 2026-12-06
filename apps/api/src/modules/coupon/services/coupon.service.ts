@@ -721,75 +721,102 @@ export class CouponService {
             continue;
           }
 
-          const order =
-            typeof Order?.findById === "function" ? await Order.findById(doc.orderId) : null;
-          if (!order) {
-            await deferRecord(doc._id);
-            deferred += 1;
-            logger.error(
-              "COUPON_EXPIRATION_ALERT",
-              "Order missing for expired coupon reservation; deferring.",
-              {
-                usageId: doc._id?.toString(),
-                orderId: doc.orderId.toString(),
-                couponCode: doc.couponCode,
-              }
+          const outcome = await this.runInCouponTransaction<
+            "finalized" | "released" | "deferred" | "noop"
+          >(async (session) => {
+            const orderQuery =
+              typeof Order?.findById === "function" ? Order.findById(doc.orderId) : null;
+            const order = orderQuery
+              ? typeof (orderQuery as any).session === "function"
+                ? await (orderQuery as any).session(session || null)
+                : await orderQuery
+              : null;
+
+            if (!order) {
+              logger.error(
+                "COUPON_EXPIRATION_ALERT",
+                "Order missing for expired coupon reservation; deferring.",
+                {
+                  usageId: doc._id?.toString(),
+                  orderId: doc.orderId!.toString(),
+                  couponCode: doc.couponCode,
+                }
+              );
+              return "deferred";
+            }
+
+            let payments: any[] = [];
+            if (typeof Payment?.find === "function") {
+              const pQuery = Payment.find({ orderId: doc.orderId });
+              payments =
+                pQuery && typeof (pQuery as any).session === "function"
+                  ? await (pQuery as any).session(session || null)
+                  : await pQuery;
+            } else if (typeof Payment?.findOne === "function") {
+              const pQuery = Payment.findOne({ orderId: doc.orderId, status: "successful" });
+              const found =
+                pQuery && typeof (pQuery as any).session === "function"
+                  ? await (pQuery as any).session(session || null)
+                  : await pQuery;
+              if (found) payments = [found];
+            }
+
+            const hasSuccessfulPayment =
+              order.status === "confirmed" ||
+              payments.some((p: any) => p && p.status === "successful");
+            if (hasSuccessfulPayment) {
+              await this.finalizeCouponRedemption(doc.couponCode, doc.orderId!.toString(), session);
+              return "finalized";
+            }
+
+            if (order.status === "cancelled") {
+              await this.releaseCouponReservation(
+                doc.couponCode,
+                {
+                  orderId: doc.orderId!.toString(),
+                  customerEmail: doc.customerEmail,
+                  reason: "cancelled",
+                },
+                session
+              );
+              return "released";
+            }
+
+            const hasUncertainPayment = payments.some(
+              (p: any) => p && (p.status === "pending" || p.status === "processing")
             );
-            continue;
-          }
+            if (hasUncertainPayment) {
+              logger.warn(
+                "COUPON_EXPIRATION_DEFERRED",
+                "Deferring coupon reservation release because payment is pending/processing.",
+                {
+                  orderId: doc.orderId!.toString(),
+                  couponCode: doc.couponCode,
+                }
+              );
+              return "deferred";
+            }
 
-          const payments =
-            typeof Payment?.find === "function"
-              ? await Payment.find({ orderId: doc.orderId })
-              : typeof Payment?.findOne === "function"
-                ? [await Payment.findOne({ orderId: doc.orderId, status: "successful" })].filter(
-                    Boolean
-                  )
-                : [];
-
-          const hasSuccessfulPayment =
-            order.status === "confirmed" ||
-            payments.some((p: any) => p && p.status === "successful");
-          if (hasSuccessfulPayment) {
-            await this.finalizeCouponRedemption(doc.couponCode, doc.orderId.toString());
-            finalized += 1;
-            continue;
-          }
-
-          if (order.status === "cancelled") {
-            await this.releaseCouponReservation(doc.couponCode, {
-              orderId: doc.orderId.toString(),
-              customerEmail: doc.customerEmail,
-              reason: "cancelled",
-            });
-            released += 1;
-            continue;
-          }
-
-          const hasUncertainPayment = payments.some(
-            (p: any) => p && (p.status === "pending" || p.status === "processing")
-          );
-          if (hasUncertainPayment) {
-            await deferRecord(doc._id);
-            deferred += 1;
-            logger.warn(
-              "COUPON_EXPIRATION_DEFERRED",
-              "Deferring coupon reservation release because payment is pending/processing.",
+            await this.releaseCouponReservation(
+              doc.couponCode,
               {
-                orderId: doc.orderId.toString(),
-                couponCode: doc.couponCode,
-              }
+                orderId: doc.orderId!.toString(),
+                customerEmail: doc.customerEmail,
+                reason: "expired",
+              },
+              session
             );
-            continue;
-          }
-
-          // Either all payments definitively failed OR no payment was ever initiated for this expired pending order
-          await this.releaseCouponReservation(doc.couponCode, {
-            orderId: doc.orderId.toString(),
-            customerEmail: doc.customerEmail,
-            reason: "expired",
+            return "released";
           });
-          released += 1;
+
+          if (outcome === "finalized") {
+            finalized += 1;
+          } else if (outcome === "released") {
+            released += 1;
+          } else if (outcome === "deferred") {
+            await deferRecord(doc._id);
+            deferred += 1;
+          }
         } catch (err) {
           failed += 1;
           await deferRecord(doc._id);

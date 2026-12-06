@@ -390,7 +390,8 @@ export class PaymentService {
     provider: PaymentProvider,
     rawBody: string,
     signature: string,
-    eventPayload: Record<string, any>
+    eventPayload: Record<string, any>,
+    providerEventId?: string
   ): Promise<{ success: boolean; message: string; duplicate?: boolean }> {
     const providerInstance = PaymentProviderFactory.getProvider(provider);
 
@@ -405,11 +406,18 @@ export class PaymentService {
       );
     }
 
-    // 2. Extract Event ID for Idempotency
+    // 2. Extract Authoritative Event ID for Idempotency:
+    // Prefer the provider's delivery event header (`x-razorpay-event-id`) or top-level `eventPayload.id`.
+    // Never fall back to `payment.entity.id` or `order.entity.id`, as different event types for the
+    // same payment (e.g. `payment.captured` vs `refund.processed`) share those entity IDs.
+    const normalizedHeaderId = providerEventId?.trim();
+    const normalizedBodyEventId =
+      typeof eventPayload.id === "string" ? eventPayload.id.trim() : undefined;
     const eventId =
-      eventPayload.id ||
-      eventPayload.payload?.payment?.entity?.id ||
-      eventPayload.payload?.order?.entity?.id ||
+      (normalizedHeaderId && normalizedHeaderId.length > 0 ? normalizedHeaderId : undefined) ||
+      (normalizedBodyEventId && normalizedBodyEventId.length > 0
+        ? normalizedBodyEventId
+        : undefined) ||
       `evt_${crypto.createHash("sha256").update(rawBody).digest("hex").slice(0, 24)}`;
 
     const eventType = eventPayload.event || "unknown";
@@ -586,13 +594,42 @@ export class PaymentService {
             const payment = await Payment.findOne({ gatewayPaymentId }).session(session || null);
             if (payment) {
               const refundAmount = Number(refundEntity.amount) / 100;
-              const existingRefund = payment.refunds.find(
-                (r) => r.gatewayRefundId === refundEntity.id
-              );
-              if (!existingRefund) {
+              const noteRefundId =
+                typeof refundEntity.notes?.refundId === "string"
+                  ? refundEntity.notes.refundId
+                  : undefined;
+              const receiptRefundId =
+                typeof refundEntity.receipt === "string" ? refundEntity.receipt : undefined;
+
+              const existingRefund =
+                payment.refunds.find((r) => r.gatewayRefundId === refundEntity.id) ||
+                (noteRefundId
+                  ? payment.refunds.find((r) => r.refundId === noteRefundId)
+                  : undefined) ||
+                (receiptRefundId
+                  ? payment.refunds.find((r) => r.refundId === receiptRefundId)
+                  : undefined) ||
+                payment.refunds.find(
+                  (r) =>
+                    r.status === "intent" &&
+                    !r.gatewayRefundId &&
+                    Math.abs(r.amount - refundAmount) < 0.01
+                );
+
+              if (existingRefund) {
+                existingRefund.gatewayRefundId = refundEntity.id;
+                existingRefund.status = "processed";
+                if (!existingRefund.reason && refundEntity.notes?.reason) {
+                  existingRefund.reason = refundEntity.notes.reason;
+                }
+              } else {
                 payment.refunds.push({
-                  refundId: `ref_${crypto.randomBytes(6).toString("hex")}`,
+                  refundId:
+                    noteRefundId ||
+                    receiptRefundId ||
+                    `ref_${crypto.randomBytes(6).toString("hex")}`,
                   gatewayRefundId: refundEntity.id,
+                  idempotencyKey: null,
                   amount: refundAmount,
                   reason: refundEntity.notes?.reason || "Webhook refund processed",
                   status: "processed",
@@ -600,25 +637,37 @@ export class PaymentService {
                 });
               }
 
-              const totalRefunded = payment.refunds.reduce((sum, r) => sum + r.amount, 0);
-              payment.status = totalRefunded >= payment.amount ? "refunded" : "partially_refunded";
+              const processedTotal = payment.refunds
+                .filter((r) => r.status === "processed")
+                .reduce((sum, r) => sum + r.amount, 0);
+              const committedTotal = payment.refunds
+                .filter((r) => r.status === "processed" || r.status === "pending")
+                .reduce((sum, r) => sum + r.amount, 0);
+
+              payment.status = processedTotal >= payment.amount ? "refunded" : "partially_refunded";
               await payment.save({ session });
 
               const order = await Order.findById(payment.orderId).session(session || null);
               if (order) {
                 const previousOrderStatus = order.status;
                 const nextOrderStatus =
-                  totalRefunded >= order.total ? "refunded" : "refund_pending";
-                order.status = nextOrderStatus;
-                order.statusHistory.push({
-                  fromStatus: previousOrderStatus,
-                  toStatus: nextOrderStatus,
-                  changedBy: "webhook",
-                  role: "system",
-                  reason: `Refund of ₹${refundAmount} confirmed via gateway webhook.`,
-                  timestamp: new Date(),
-                });
-                await order.save({ session });
+                  processedTotal >= order.total
+                    ? "refunded"
+                    : committedTotal >= order.total
+                      ? "refund_pending"
+                      : previousOrderStatus;
+                if (nextOrderStatus !== previousOrderStatus) {
+                  order.status = nextOrderStatus;
+                  order.statusHistory.push({
+                    fromStatus: previousOrderStatus,
+                    toStatus: nextOrderStatus,
+                    changedBy: "webhook",
+                    role: "system",
+                    reason: `Refund of ₹${refundAmount} confirmed via gateway webhook.`,
+                    timestamp: new Date(),
+                  });
+                  await order.save({ session });
+                }
 
                 if (order.couponCode && nextOrderStatus === "refunded") {
                   await couponService.releaseCouponReservation(
@@ -714,13 +763,14 @@ export class PaymentService {
   }
 
   /**
-   * 5. INITIATE REFUND (ADMIN OR RETURN)
+   * 5. INITIATE REFUND (ADMIN OR RETURN — Durable Intent, Gateway Idempotency & Reconciliation)
    */
   public async initiateRefund(
     orderIdOrNumber: string,
     amount: number | undefined,
     reason: string | undefined,
-    adminUser: { id: string; email?: string }
+    adminUser: { id: string; email?: string },
+    idempotencyKey?: string
   ): Promise<PaymentRefundDto> {
     const isObjectId = mongoose.Types.ObjectId.isValid(orderIdOrNumber);
     const orderQuery: Record<string, any> = isObjectId
@@ -732,118 +782,318 @@ export class PaymentService {
         }
       : { orderNumber: orderIdOrNumber.toUpperCase() };
 
-    const order = await Order.findOne(orderQuery);
-    if (!order) {
-      throw new NotFoundError(
-        "Order not found with specified identifier.",
-        undefined,
-        ApiOrderCode.ORDER_NOT_FOUND
-      );
-    }
+    const cleanIdempotencyKey = idempotencyKey?.trim() || undefined;
 
-    const payment = await Payment.findOne({
-      orderId: order._id,
-      status: { $in: ["successful", "partially_refunded", "refunded"] },
-    });
+    // Phase 1: Durable local refund intent inside MongoDB transaction (NO external gateway call)
+    const intentState = await this.runInPaymentTransaction(async (session) => {
+      const order = await Order.findOne(orderQuery).session(session || null);
+      if (!order) {
+        throw new NotFoundError(
+          "Order not found with specified identifier.",
+          undefined,
+          ApiOrderCode.ORDER_NOT_FOUND
+        );
+      }
 
-    if (!payment) {
-      throw new BadRequestError(
-        "No successful payment found to refund for this order.",
-        undefined,
-        ApiPaymentCode.PAYMENT_NOT_FOUND
-      );
-    }
+      const payment = await Payment.findOne({
+        orderId: order._id,
+        status: { $in: ["successful", "partially_refunded", "refunded"] },
+      }).session(session || null);
 
-    if (!payment.gatewayPaymentId) {
-      throw new BadRequestError(
-        "Payment does not have a valid gateway payment identifier.",
-        undefined,
-        ApiPaymentCode.REFUND_CREATION_FAILED
-      );
-    }
+      if (!payment) {
+        throw new BadRequestError(
+          "No successful payment found to refund for this order.",
+          undefined,
+          ApiPaymentCode.PAYMENT_NOT_FOUND
+        );
+      }
 
-    const currentRefunded = payment.refunds.reduce((acc, r) => acc + r.amount, 0);
-    const remainingBalance = Math.round((payment.amount - currentRefunded) * 100) / 100;
+      if (!payment.gatewayPaymentId) {
+        throw new BadRequestError(
+          "Payment does not have a valid gateway payment identifier.",
+          undefined,
+          ApiPaymentCode.REFUND_CREATION_FAILED
+        );
+      }
 
-    if (remainingBalance <= 0) {
-      throw new BadRequestError(
-        "This order has already been fully refunded.",
-        undefined,
-        ApiPaymentCode.REFUND_ALREADY_PROCESSED
-      );
-    }
+      if (cleanIdempotencyKey) {
+        const existingIntent = payment.refunds.find(
+          (r) => r.idempotencyKey === cleanIdempotencyKey && r.status !== "failed"
+        );
+        if (existingIntent) {
+          if (existingIntent.status === "processed" || existingIntent.status === "pending") {
+            return {
+              alreadySettled: {
+                refundId: existingIntent.refundId,
+                gatewayRefundId: existingIntent.gatewayRefundId || null,
+                orderId: order._id.toString(),
+                amount: existingIntent.amount,
+                reason: existingIntent.reason,
+                status: existingIntent.status,
+                createdAt: existingIntent.createdAt.toISOString(),
+              } as PaymentRefundDto,
+              orderId: order._id.toString(),
+              orderNumber: order.orderNumber,
+              customerEmail: order.customerEmail,
+              customerName: order.customerName,
+              paymentId: payment._id.toString(),
+              provider: payment.provider,
+              gatewayPaymentId: payment.gatewayPaymentId,
+              refundId: existingIntent.refundId,
+              refundAmount: existingIntent.amount,
+              reason: existingIntent.reason || "Administrator initiated refund",
+              isRecovery: false,
+            };
+          }
+          // Existing "intent" from an interrupted/crashed previous attempt: recover it
+          return {
+            alreadySettled: null,
+            orderId: order._id.toString(),
+            orderNumber: order.orderNumber,
+            customerEmail: order.customerEmail,
+            customerName: order.customerName,
+            paymentId: payment._id.toString(),
+            provider: payment.provider,
+            gatewayPaymentId: payment.gatewayPaymentId,
+            refundId: existingIntent.refundId,
+            refundAmount: existingIntent.amount,
+            reason: existingIntent.reason || reason || "Administrator initiated refund",
+            isRecovery: true,
+          };
+        }
+      }
 
-    const refundAmount = amount ? Math.min(amount, remainingBalance) : remainingBalance;
-    const amountSubunits = Math.round(refundAmount * 100);
+      const activeRefunded = payment.refunds
+        .filter((r) => r.status !== "failed")
+        .reduce((acc, r) => acc + r.amount, 0);
+      const remainingBalance = Math.round((payment.amount - activeRefunded) * 100) / 100;
 
-    const providerInstance = PaymentProviderFactory.getProvider(payment.provider);
-    const refundResult = await providerInstance.initiateRefund({
-      paymentId: payment.gatewayPaymentId,
-      amountSubunits,
-      notes: {
+      if (remainingBalance <= 0) {
+        throw new BadRequestError(
+          "This order has already been fully refunded.",
+          undefined,
+          ApiPaymentCode.REFUND_ALREADY_PROCESSED
+        );
+      }
+
+      if (amount !== undefined && amount > remainingBalance + 0.001) {
+        throw new ConflictError(
+          `Requested refund amount (₹${amount.toFixed(2)}) exceeds remaining refundable balance (₹${remainingBalance.toFixed(2)}).`,
+          undefined,
+          ApiPaymentCode.REFUND_CREATION_FAILED
+        );
+      }
+
+      const refundAmount = amount ? Math.min(amount, remainingBalance) : remainingBalance;
+      const refundId = cleanIdempotencyKey
+        ? `ref_${crypto
+            .createHash("sha256")
+            .update(`${payment._id.toString()}:${cleanIdempotencyKey}`)
+            .digest("hex")
+            .slice(0, 16)}`
+        : `ref_${crypto.randomBytes(6).toString("hex")}`;
+      const refundReason = reason || "Administrator initiated refund";
+
+      payment.refunds.push({
+        refundId,
+        gatewayRefundId: null,
+        idempotencyKey: cleanIdempotencyKey || null,
+        amount: refundAmount,
+        reason: refundReason,
+        status: "intent",
+        createdAt: new Date(),
+      });
+      await payment.save({ session });
+
+      return {
+        alreadySettled: null,
         orderId: order._id.toString(),
         orderNumber: order.orderNumber,
-        reason: reason || "Customer request",
-      },
+        customerEmail: order.customerEmail,
+        customerName: order.customerName,
+        paymentId: payment._id.toString(),
+        provider: payment.provider,
+        gatewayPaymentId: payment.gatewayPaymentId,
+        refundId,
+        refundAmount,
+        reason: refundReason,
+        isRecovery: false,
+      };
     });
 
-    const refundId = `ref_${crypto.randomBytes(6).toString("hex")}`;
-    const refundStatus: "processed" | "pending" =
-      refundResult.status === "processed" ? "processed" : "pending";
-    const refundRecord = {
-      refundId,
-      gatewayRefundId: refundResult.gatewayRefundId,
-      amount: refundAmount,
-      reason: reason || "Administrator initiated refund",
-      status: refundStatus,
-      createdAt: new Date(),
-    };
-
-    payment.refunds.push(refundRecord);
-    const newTotalRefunded = currentRefunded + refundAmount;
-    const previousOrderStatus = order.status;
-
-    if (refundStatus === "processed") {
-      if (newTotalRefunded >= payment.amount) {
-        payment.status = "refunded";
-        order.status = "refunded";
-      } else {
-        payment.status = "partially_refunded";
-      }
-    } else if (newTotalRefunded >= payment.amount) {
-      order.status = "refund_pending";
+    if (intentState.alreadySettled) {
+      return intentState.alreadySettled;
     }
 
-    order.statusHistory.push({
-      fromStatus: previousOrderStatus,
-      toStatus: order.status,
-      changedBy: adminUser.email || adminUser.id,
-      role: "admin",
-      reason: `Refund of ₹${refundAmount.toFixed(2)} ${refundStatus} (${reason || "Atelier return"})`,
-      timestamp: new Date(),
-    });
+    // Phase 2: External gateway call OUTSIDE MongoDB transaction
+    const providerInstance = PaymentProviderFactory.getProvider(intentState.provider);
+    const amountSubunits = Math.round(intentState.refundAmount * 100);
+    let refundResult: {
+      gatewayRefundId: string;
+      status: string;
+    } | null = null;
 
-    await Promise.all([payment.save(), order.save()]);
+    const findMatchingGatewayRefund = async () => {
+      if (typeof providerInstance.fetchRefunds !== "function") return null;
+      const existing = await providerInstance.fetchRefunds(intentState.gatewayPaymentId);
+      return (
+        existing.find(
+          (r) => r.receipt === intentState.refundId || r.notes?.refundId === intentState.refundId
+        ) || null
+      );
+    };
+
+    if (intentState.isRecovery) {
+      const recovered = await findMatchingGatewayRefund();
+      if (recovered) {
+        refundResult = {
+          gatewayRefundId: recovered.gatewayRefundId,
+          status: recovered.status,
+        };
+      }
+    }
+
+    if (!refundResult) {
+      try {
+        const created = await providerInstance.initiateRefund({
+          paymentId: intentState.gatewayPaymentId,
+          amountSubunits,
+          receipt: intentState.refundId,
+          notes: {
+            orderId: intentState.orderId,
+            orderNumber: intentState.orderNumber,
+            refundId: intentState.refundId,
+            reason: intentState.reason,
+          },
+        });
+        refundResult = {
+          gatewayRefundId: created.gatewayRefundId,
+          status: created.status,
+        };
+      } catch (gatewayErr) {
+        // Reconcile ambiguous gateway outcome (e.g. network timeout after gateway accepted refund)
+        const reconciled = await findMatchingGatewayRefund();
+        if (reconciled) {
+          refundResult = {
+            gatewayRefundId: reconciled.gatewayRefundId,
+            status: reconciled.status,
+          };
+        } else {
+          throw gatewayErr;
+        }
+      }
+    }
+
+    const finalRefundStatus: "processed" | "pending" =
+      refundResult.status === "processed" ? "processed" : "pending";
+
+    // Phase 3: Persist reconciled gateway outcome + Order/Coupon state inside MongoDB transaction
+    const settledDto = await this.runInPaymentTransaction(async (session) => {
+      const [payment, order] = await Promise.all([
+        Payment.findById(intentState.paymentId).session(session || null),
+        Order.findById(intentState.orderId).session(session || null),
+      ]);
+
+      if (!payment || !order) {
+        throw new NotFoundError(
+          "Payment or Order record missing during refund finalization.",
+          undefined,
+          ApiPaymentCode.PAYMENT_NOT_FOUND
+        );
+      }
+
+      const refundRecord =
+        payment.refunds.find((r) => r.refundId === intentState.refundId) ||
+        payment.refunds.find((r) => r.gatewayRefundId === refundResult!.gatewayRefundId);
+
+      if (!refundRecord) {
+        payment.refunds.push({
+          refundId: intentState.refundId,
+          gatewayRefundId: refundResult!.gatewayRefundId,
+          idempotencyKey: cleanIdempotencyKey || null,
+          amount: intentState.refundAmount,
+          reason: intentState.reason,
+          status: finalRefundStatus,
+          createdAt: new Date(),
+        });
+      } else {
+        refundRecord.gatewayRefundId = refundResult!.gatewayRefundId;
+        if (refundRecord.status !== "processed") {
+          refundRecord.status = finalRefundStatus;
+        }
+      }
+
+      const activeRecord =
+        payment.refunds.find((r) => r.refundId === intentState.refundId) ||
+        payment.refunds.find((r) => r.gatewayRefundId === refundResult!.gatewayRefundId)!;
+
+      const processedTotal = payment.refunds
+        .filter((r) => r.status === "processed")
+        .reduce((acc, r) => acc + r.amount, 0);
+      const committedTotal = payment.refunds
+        .filter((r) => r.status === "processed" || r.status === "pending")
+        .reduce((acc, r) => acc + r.amount, 0);
+
+      if (processedTotal >= payment.amount) {
+        payment.status = "refunded";
+      } else if (committedTotal > 0) {
+        payment.status = "partially_refunded";
+      }
+
+      const previousOrderStatus = order.status;
+      if (processedTotal >= payment.amount) {
+        order.status = "refunded";
+      } else if (committedTotal >= payment.amount) {
+        order.status = "refund_pending";
+      }
+
+      if (order.status !== previousOrderStatus) {
+        order.statusHistory.push({
+          fromStatus: previousOrderStatus,
+          toStatus: order.status,
+          changedBy: adminUser.email || adminUser.id,
+          role: "admin",
+          reason: `Refund of ₹${intentState.refundAmount.toFixed(2)} ${activeRecord.status} (${intentState.reason})`,
+          timestamp: new Date(),
+        });
+      }
+
+      await Promise.all([payment.save({ session }), order.save({ session })]);
+
+      if (order.couponCode && order.status === "refunded") {
+        await couponService.releaseCouponReservation(
+          order.couponCode,
+          {
+            orderId: order._id.toString(),
+            customerEmail: order.customerEmail,
+            reason: "cancelled",
+          },
+          session
+        );
+      }
+
+      return {
+        refundId: activeRecord.refundId,
+        gatewayRefundId: activeRecord.gatewayRefundId || refundResult!.gatewayRefundId,
+        orderId: order._id.toString(),
+        amount: activeRecord.amount,
+        reason: activeRecord.reason,
+        status: activeRecord.status,
+        createdAt: activeRecord.createdAt.toISOString(),
+      } as PaymentRefundDto;
+    });
 
     void emailService
       .sendOrderRefund(
-        refundId,
-        order.orderNumber,
-        order.customerEmail,
-        refundAmount,
-        order.customerName
+        settledDto.refundId,
+        intentState.orderNumber,
+        intentState.customerEmail,
+        settledDto.amount,
+        intentState.customerName
       )
       .catch(() => {});
 
-    return {
-      refundId,
-      gatewayRefundId: refundResult.gatewayRefundId,
-      orderId: order._id.toString(),
-      amount: refundAmount,
-      reason: refundRecord.reason,
-      status: refundRecord.status,
-      createdAt: refundRecord.createdAt.toISOString(),
-    };
+    return settledDto;
   }
 
   /**

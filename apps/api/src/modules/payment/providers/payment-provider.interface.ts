@@ -21,6 +21,7 @@ export interface VerifySignatureParams {
 export interface CreateRefundParams {
   paymentId: string;
   amountSubunits?: number;
+  receipt?: string;
   notes?: Record<string, string>;
 }
 
@@ -29,6 +30,8 @@ export interface GatewayRefundResult {
   paymentId: string;
   amountSubunits: number;
   status: string;
+  receipt?: string | null;
+  notes?: Record<string, string | number>;
 }
 
 export interface IPaymentProvider {
@@ -39,4 +42,5 @@ export interface IPaymentProvider {
   verifyPaymentSignature(params: VerifySignatureParams): boolean;
   verifyWebhookSignature(rawBody: string, signature: string): boolean;
   initiateRefund(params: CreateRefundParams): Promise<GatewayRefundResult>;
+  fetchRefunds?(paymentId: string): Promise<GatewayRefundResult[]>;
 }

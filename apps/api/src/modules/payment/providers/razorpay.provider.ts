@@ -200,6 +200,7 @@ export class RazorpayPaymentProvider implements IPaymentProvider {
       const refund = await this.razorpayClient.payments.refund(params.paymentId, {
         amount: params.amountSubunits,
         notes: params.notes,
+        ...(params.receipt ? { receipt: params.receipt } : {}),
       });
 
       if (!refund?.id || refund.status === "failed") {
@@ -226,6 +227,31 @@ export class RazorpayPaymentProvider implements IPaymentProvider {
         code: ApiPaymentCode.REFUND_CREATION_FAILED,
         cause: err,
       });
+    }
+  }
+
+  public async fetchRefunds(paymentId: string): Promise<GatewayRefundResult[]> {
+    if (!this.razorpayClient) {
+      return [];
+    }
+    try {
+      const res = await this.razorpayClient.payments.fetchMultipleRefund(paymentId, {
+        count: 50,
+      });
+      return (res?.items || []).map((refund) => ({
+        gatewayRefundId: refund.id,
+        paymentId,
+        amountSubunits: Number(refund.amount ?? 0),
+        status: refund.status || "pending",
+        receipt: refund.receipt ?? null,
+        notes: refund.notes as Record<string, string | number> | undefined,
+      }));
+    } catch (err) {
+      logger.warn("RAZORPAY", "Failed fetching refunds from Razorpay for reconciliation.", {
+        paymentId,
+        ...this.extractGatewayErrorContext(err),
+      });
+      return [];
     }
   }
 }

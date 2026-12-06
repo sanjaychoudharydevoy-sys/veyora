@@ -1131,92 +1131,112 @@ export class CheckoutService {
         }
       : { orderNumber: orderIdOrNumber.toUpperCase() };
 
-    const order = await Order.findOne(query);
-    if (!order) {
-      throw new NotFoundError(
-        "Order not found with specified identifier.",
-        undefined,
-        ApiOrderCode.ORDER_NOT_FOUND
-      );
-    }
-
-    const currentStatus = order.status;
-    if (currentStatus === newStatus) {
-      return this.toOrderDto(order);
-    }
-
-    const allowedNext = VALID_STATUS_TRANSITIONS[currentStatus] || [];
-    if (!allowedNext.includes(newStatus)) {
-      throw new BadRequestError(
-        `Invalid status transition from "${currentStatus}" to "${newStatus}". Allowed transitions: [${allowedNext.join(", ")}].`,
-        undefined,
-        ApiOrderCode.ORDER_STATUS_INVALID
-      );
-    }
-
-    await this.runInCheckoutTransaction(async (session) => {
-      // Cancellation releases reserved inventory
-      if (newStatus === "cancelled") {
-        await this.releaseOrderStock(
-          order,
-          options?.reason || "Admin cancelled order",
-          adminUser.id,
-          session
+    const updatedOrder = await this.runInCheckoutTransaction(async (session) => {
+      const order = await Order.findOne(query).session(session || null);
+      if (!order) {
+        throw new NotFoundError(
+          "Order not found with specified identifier.",
+          undefined,
+          ApiOrderCode.ORDER_NOT_FOUND
         );
-        order.cancelReason = options?.reason || "Cancelled by administrator";
-        order.cancelledAt = new Date();
       }
 
-      // Shipped sets tracking telemetry
+      const currentStatus = order.status;
+      if (currentStatus === newStatus) {
+        return order;
+      }
+
+      const allowedNext = VALID_STATUS_TRANSITIONS[currentStatus] || [];
+      if (!allowedNext.includes(newStatus)) {
+        throw new BadRequestError(
+          `Invalid status transition from "${currentStatus}" to "${newStatus}". Allowed transitions: [${allowedNext.join(", ")}].`,
+          undefined,
+          ApiOrderCode.ORDER_STATUS_INVALID
+        );
+      }
+
+      const now = new Date();
+      const setFields: Record<string, any> = { status: newStatus };
+
+      if (newStatus === "cancelled") {
+        setFields.cancelReason = options?.reason || "Cancelled by administrator";
+        setFields.cancelledAt = now;
+      }
+
       if (newStatus === "shipped") {
-        if (!order.tracking) {
-          order.tracking = {};
-        }
-        if (options?.carrier) order.tracking.carrier = options.carrier;
-        if (options?.trackingNumber) order.tracking.trackingNumber = options.trackingNumber;
-        if (options?.trackingUrl) order.tracking.trackingUrl = options.trackingUrl;
+        const tracking = { ...(order.tracking || {}) };
+        if (options?.carrier) tracking.carrier = options.carrier;
+        if (options?.trackingNumber) tracking.trackingNumber = options.trackingNumber;
+        if (options?.trackingUrl) tracking.trackingUrl = options.trackingUrl;
         if (options?.estimatedDeliveryDate)
-          order.tracking.estimatedDeliveryDate = options.estimatedDeliveryDate;
-        order.tracking.shippedAt = new Date();
+          tracking.estimatedDeliveryDate = options.estimatedDeliveryDate;
+        tracking.shippedAt = now;
+        setFields.tracking = tracking;
       }
 
-      // Delivered
       if (newStatus === "delivered") {
-        if (!order.tracking) order.tracking = {};
-        order.tracking.deliveredAt = new Date();
+        setFields.tracking = { ...(order.tracking || {}), deliveredAt: now };
       }
 
-      order.status = newStatus;
-      order.statusHistory.push({
+      const historyEntry = {
         fromStatus: currentStatus,
         toStatus: newStatus,
         changedBy: adminUser.email || adminUser.id,
         role: adminUser.role || "admin",
         reason: options?.reason || `Status updated to ${newStatus}`,
-        timestamp: new Date(),
-      });
+        timestamp: now,
+      };
 
-      await order.save({ session });
+      const claimedOrder = await Order.findOneAndUpdate(
+        { _id: order._id, status: currentStatus },
+        {
+          $set: setFields,
+          $push: { statusHistory: historyEntry },
+        },
+        { new: true, session }
+      );
 
-      // Release/revert coupon reservation or redemption consistently on cancellation or refund
+      if (!claimedOrder) {
+        const latest = await Order.findById(order._id).session(session || null);
+        if (latest && latest.status === newStatus) {
+          return latest;
+        }
+        throw new ConflictError(
+          `Order status changed concurrently and can no longer transition to "${newStatus}".`,
+          undefined,
+          ApiOrderCode.ORDER_STATUS_INVALID
+        );
+      }
+
+      if (newStatus === "cancelled") {
+        await this.releaseOrderStock(
+          claimedOrder,
+          options?.reason || "Admin cancelled order",
+          adminUser.id,
+          session
+        );
+      }
+
       if (
         mongoose.connection.readyState === 1 &&
         (newStatus === "refunded" || newStatus === "cancelled") &&
-        order.couponCode
+        claimedOrder.couponCode
       ) {
         await couponService.releaseCouponReservation(
-          order.couponCode,
+          claimedOrder.couponCode,
           {
-            orderId: order._id.toString(),
-            customerEmail: order.customerEmail,
+            orderId: claimedOrder._id.toString(),
+            customerEmail: claimedOrder.customerEmail,
             reason: "cancelled",
           },
           session
         );
       }
+
+      return claimedOrder;
     });
 
-    return this.toOrderDto(order);
+    return this.toOrderDto(updatedOrder.result);
   }
 
   public async cancelOrder(
@@ -1236,117 +1256,147 @@ export class CheckoutService {
         }
       : { orderNumber: orderIdOrNumber.toUpperCase() };
 
-    const order = await Order.findOne(query);
-    if (!order) {
-      throw new NotFoundError(
-        "Order not found with specified identifier.",
-        undefined,
-        ApiOrderCode.ORDER_NOT_FOUND
+    let didTransitionToCancelled = false;
+    const txResult = await this.runInCheckoutTransaction(async (session) => {
+      const order = await Order.findOne(query).session(session || null);
+      if (!order) {
+        throw new NotFoundError(
+          "Order not found with specified identifier.",
+          undefined,
+          ApiOrderCode.ORDER_NOT_FOUND
+        );
+      }
+
+      // Authorization checks
+      if (!isAdmin) {
+        if (order.userId) {
+          if (!userId || order.userId.toString() !== userId) {
+            throw new NotFoundError("Order not found.", undefined, ApiOrderCode.ORDER_NOT_FOUND);
+          }
+        } else if (order.guestId) {
+          if (!guestId || order.guestId !== guestId) {
+            throw new NotFoundError("Order not found.", undefined, ApiOrderCode.ORDER_NOT_FOUND);
+          }
+        } else {
+          throw new NotFoundError("Order not found.", undefined, ApiOrderCode.ORDER_NOT_FOUND);
+        }
+      }
+
+      // Idempotent if already cancelled
+      if (order.status === "cancelled") {
+        return order;
+      }
+
+      const cancellableStatuses: OrderStatus[] = isAdmin
+        ? ["pending", "confirmed", "processing"]
+        : ["pending", "confirmed"];
+
+      if (!cancellableStatuses.includes(order.status)) {
+        throw new BadRequestError(
+          isAdmin
+            ? `Cannot cancel order in terminal or unmodifiable "${order.status}" state.`
+            : `Order cannot be cancelled in "${order.status}" status. Please contact atelier customer care.`,
+          undefined,
+          ApiOrderCode.ORDER_CANNOT_BE_CANCELLED
+        );
+      }
+
+      const now = new Date();
+      const cancelReason =
+        reason || (isAdmin ? "Cancelled by administrator" : "Cancelled by patron");
+      const historyEntry = {
+        fromStatus: order.status,
+        toStatus: "cancelled" as OrderStatus,
+        changedBy: userId || guestId || (isAdmin ? "administrator" : "patron"),
+        role: isAdmin ? "admin" : "customer",
+        reason: reason || "Order cancelled",
+        timestamp: now,
+      };
+
+      const claimedOrder = await Order.findOneAndUpdate(
+        { _id: order._id, status: { $in: cancellableStatuses } },
+        {
+          $set: {
+            status: "cancelled",
+            cancelReason,
+            cancelledAt: now,
+          },
+          $push: { statusHistory: historyEntry },
+        },
+        { new: true, session }
       );
-    }
 
-    // Authorization checks
-    if (!isAdmin) {
-      if (order.userId) {
-        if (!userId || order.userId.toString() !== userId) {
-          throw new NotFoundError("Order not found.", undefined, ApiOrderCode.ORDER_NOT_FOUND);
+      if (!claimedOrder) {
+        const latest = await Order.findById(order._id).session(session || null);
+        if (latest && latest.status === "cancelled") {
+          return latest;
         }
-      } else if (order.guestId) {
-        if (!guestId || order.guestId !== guestId) {
-          throw new NotFoundError("Order not found.", undefined, ApiOrderCode.ORDER_NOT_FOUND);
-        }
-      } else {
-        throw new NotFoundError("Order not found.", undefined, ApiOrderCode.ORDER_NOT_FOUND);
-      }
-
-      // Customer cancellation business rule: only pending or confirmed can be cancelled
-      if (order.status !== "pending" && order.status !== "confirmed") {
         throw new BadRequestError(
-          `Order cannot be cancelled in "${order.status}" status. Please contact atelier customer care.`,
+          `Order cannot be cancelled in "${latest?.status || order.status}" status.`,
           undefined,
           ApiOrderCode.ORDER_CANNOT_BE_CANCELLED
         );
       }
-    } else {
-      const allowedNext = VALID_STATUS_TRANSITIONS[order.status] || [];
-      if (!allowedNext.includes("cancelled")) {
-        throw new BadRequestError(
-          `Cannot cancel order in terminal or unmodifiable "${order.status}" state.`,
-          undefined,
-          ApiOrderCode.ORDER_CANNOT_BE_CANCELLED
-        );
-      }
-    }
 
-    const previousStatus = order.status;
-    await this.runInCheckoutTransaction(async (session) => {
       await this.releaseOrderStock(
-        order,
+        claimedOrder,
         reason || "Order cancelled",
         userId || guestId || "user",
         session
       );
 
-      if (mongoose.connection.readyState === 1 && order.couponCode) {
+      if (mongoose.connection.readyState === 1 && claimedOrder.couponCode) {
         await couponService.releaseCouponReservation(
-          order.couponCode,
+          claimedOrder.couponCode,
           {
-            orderId: order._id.toString(),
-            customerEmail: order.customerEmail,
+            orderId: claimedOrder._id.toString(),
+            customerEmail: claimedOrder.customerEmail,
             reason: "cancelled",
           },
           session
         );
       }
 
-      order.status = "cancelled";
-      order.cancelReason =
-        reason || (isAdmin ? "Cancelled by administrator" : "Cancelled by patron");
-      order.cancelledAt = new Date();
-      order.statusHistory.push({
-        fromStatus: previousStatus,
-        toStatus: "cancelled",
-        changedBy: userId || guestId || (isAdmin ? "administrator" : "patron"),
-        role: isAdmin ? "admin" : "customer",
-        reason: reason || "Order cancelled",
-        timestamp: new Date(),
-      });
-
-      await order.save({ session });
+      didTransitionToCancelled = true;
+      return claimedOrder;
     });
 
-    // Notify customer and publish real-time cancellation
-    try {
-      if (order.userId) {
-        await notificationService.createNotification({
-          userId: order.userId.toString(),
-          type: "order",
-          title: "Order Cancelled",
-          message: `Order #${order.orderNumber} has been cancelled.`,
-          actionUrl: `/orders/${order._id.toString()}`,
-          idempotencyKey: `order-cancelled:${order._id.toString()}:${Date.now()}`,
-        });
+    const order = txResult.result;
+
+    // Notify customer and publish real-time cancellation only for the request that won the transition
+    if (didTransitionToCancelled) {
+      try {
+        if (order.userId) {
+          await notificationService.createNotification({
+            userId: order.userId.toString(),
+            type: "order",
+            title: "Order Cancelled",
+            message: `Order #${order.orderNumber} has been cancelled.`,
+            actionUrl: `/orders/${order._id.toString()}`,
+            idempotencyKey: `order-cancelled:${order._id.toString()}:${Date.now()}`,
+          });
+        }
+
+        await emailService.sendOrderCancellation(
+          order._id.toString(),
+          order.orderNumber,
+          order.customerEmail,
+          order.customerName
+        );
+
+        eventPublisher.publishOrderUpdate(
+          {
+            id: order._id.toString(),
+            orderNumber: order.orderNumber,
+            status: order.status,
+            userId: order.userId?.toString(),
+            total: order.total,
+          },
+          "cancelled"
+        );
+      } catch {
+        // Non-critical background event
       }
-
-      await emailService.sendOrderCancellation(
-        order._id.toString(),
-        order.orderNumber,
-        order.customerEmail,
-        order.customerName
-      );
-
-      eventPublisher.publishOrderUpdate(
-        {
-          id: order._id.toString(),
-          orderNumber: order.orderNumber,
-          status: order.status,
-          userId: order.userId?.toString(),
-          total: order.total,
-        },
-        "cancelled"
-      );
-    } catch {
-      // Non-critical background event
     }
 
     return this.toOrderDto(order);
