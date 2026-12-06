@@ -11,6 +11,7 @@ import {
   PaymentVerificationResultDto,
   PaymentRefundDto,
   PaymentDetailsDto,
+  RecoverableRefundIntentsResponseDto,
   ApiPaymentCode,
   ApiOrderCode,
 } from "@veyora/types";
@@ -1271,6 +1272,65 @@ export class PaymentService {
       })),
       createdAt: payment.createdAt.toISOString(),
       updatedAt: payment.updatedAt.toISOString(),
+    };
+  }
+
+  /**
+   * 7. GET RECOVERABLE REFUND INTENTS (ADMIN ONLY)
+   * Returns existing unresolved ('intent' | 'ambiguous') refund intents for an order
+   * without creating any new intent.
+   */
+  public async getRecoverableRefundIntents(
+    orderIdOrNumber: string
+  ): Promise<RecoverableRefundIntentsResponseDto> {
+    const isObjectId = mongoose.Types.ObjectId.isValid(orderIdOrNumber);
+    const orderQuery: Record<string, any> = isObjectId
+      ? {
+          $or: [
+            { _id: new Types.ObjectId(orderIdOrNumber) },
+            { orderNumber: orderIdOrNumber.toUpperCase() },
+          ],
+        }
+      : { orderNumber: orderIdOrNumber.toUpperCase() };
+
+    const order = await Order.findOne(orderQuery);
+    if (!order) {
+      throw new NotFoundError(
+        "Order not found with specified identifier.",
+        undefined,
+        ApiOrderCode.ORDER_NOT_FOUND
+      );
+    }
+
+    const payment = await Payment.findOne({ orderId: order._id }).sort({ createdAt: -1 });
+    if (!payment || payment.orderId.toString() !== order._id.toString()) {
+      throw new NotFoundError(
+        "No payment record found for this order.",
+        undefined,
+        ApiPaymentCode.PAYMENT_NOT_FOUND
+      );
+    }
+
+    const recoverableIntents = payment.refunds
+      .filter(
+        (r) => (r.status === "intent" || r.status === "ambiguous") && Boolean(r.idempotencyKey)
+      )
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .map((r) => ({
+        refundId: r.refundId,
+        idempotencyKey: r.idempotencyKey as string,
+        amount: r.amount,
+        reason: r.reason,
+        status: r.status as "intent" | "ambiguous",
+        createdAt: r.createdAt.toISOString(),
+        requiresReconciliation: r.status === "ambiguous",
+      }));
+
+    return {
+      orderId: order._id.toString(),
+      orderNumber: order.orderNumber,
+      paymentId: payment._id.toString(),
+      recoverableIntents,
     };
   }
 }

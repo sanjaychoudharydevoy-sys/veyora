@@ -58,6 +58,14 @@ router.post(
 // ADMINISTRATOR REFUND ENDPOINTS
 // ==========================================
 
+router.get(
+  "/admin/payments/:orderId/refund-intents/recoverable",
+  requireAuth,
+  requireRole("admin", "superadmin"),
+  requirePermission("payments:refund"),
+  paymentController.getRecoverableRefundIntents.bind(paymentController)
+);
+
 router.post(
   "/admin/payments/:orderId/refund",
   requireAuth,

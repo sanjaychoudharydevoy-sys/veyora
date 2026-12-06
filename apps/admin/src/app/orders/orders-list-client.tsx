@@ -34,7 +34,13 @@ import { OptimizedImage } from "@/components/ui/optimized-image";
 import { adminOrdersApi } from "@/lib/api/admin-orders-api";
 import { adminOrderKeys } from "@/lib/api/query-keys";
 import { adminPaymentApi } from "@/lib/api/admin-payment-api";
-import { OrderDto, OrderStatus, UpdateOrderStatusPayload } from "@veyora/types";
+import {
+  OrderDto,
+  OrderStatus,
+  PaymentRefundDto,
+  RecoverableRefundIntentDto,
+  UpdateOrderStatusPayload,
+} from "@veyora/types";
 import {
   Search,
   Eye,
@@ -50,6 +56,14 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { notifyApiError, notifyApiSuccess } from "@/lib/notifications";
+
+function generateRefundIdempotencyKey(): string {
+  const randomSuffix =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID().replace(/-/g, "")
+      : `${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+  return `rfnd_${randomSuffix}`;
+}
 
 const VALID_STATUS_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   pending: ["confirmed", "cancelled"],
@@ -135,6 +149,18 @@ export function OrdersListClient() {
   const [refundAmount, setRefundAmount] = React.useState("");
   const [refundReason, setRefundReason] = React.useState("");
   const [refundIdempotencyKey, setRefundIdempotencyKey] = React.useState("");
+  const [refundRecoveryStatus, setRefundRecoveryStatus] = React.useState<
+    "idle" | "loading" | "recovered" | "none" | "error"
+  >("idle");
+  const [recoverableIntents, setRecoverableIntents] = React.useState<RecoverableRefundIntentDto[]>(
+    []
+  );
+  const [selectedRecoverableIntent, setSelectedRecoverableIntent] =
+    React.useState<RecoverableRefundIntentDto | null>(null);
+  const [recoveryError, setRecoveryError] = React.useState<string | null>(null);
+  const [refundSubmissionError, setRefundSubmissionError] = React.useState<string | null>(null);
+  const [lastRefundResult, setLastRefundResult] = React.useState<PaymentRefundDto | null>(null);
+  const recoveryRequestIdRef = React.useRef(0);
 
   // Debounce search
   React.useEffect(() => {
@@ -220,36 +246,145 @@ export function OrdersListClient() {
       reason?: string;
       idempotencyKey: string;
     }) => adminPaymentApi.refundPayment(orderId, { amount, reason, idempotencyKey }),
+    onMutate: () => {
+      setRefundSubmissionError(null);
+    },
     onSuccess: (refund) => {
       queryClient.invalidateQueries({ queryKey: adminOrderKeys.all });
       queryClient.invalidateQueries({ queryKey: adminOrderKeys.unfulfilled() });
       queryClient.invalidateQueries({ queryKey: ["admin-payments"] });
-      notifyApiSuccess(refund);
-      setRefundModalOpen(false);
-      setOrderToRefund(null);
+      setLastRefundResult(refund);
       refetch();
-      if (selectedOrder) {
-        setSelectedOrder(null);
+
+      if (refund.status === "processed") {
+        notifyApiSuccess(refund);
+        setRefundModalOpen(false);
+        setOrderToRefund(null);
+        if (selectedOrder) {
+          setSelectedOrder(null);
+        }
+        return;
+      }
+
+      if (refund.status === "ambiguous" || refund.status === "intent") {
+        setRecoverableIntents((prev) =>
+          prev.map((item) =>
+            item.refundId === refund.refundId
+              ? {
+                  ...item,
+                  status: refund.status as "intent" | "ambiguous",
+                  requiresReconciliation: refund.status === "ambiguous",
+                }
+              : item
+          )
+        );
+        setSelectedRecoverableIntent((prev) =>
+          prev && prev.refundId === refund.refundId
+            ? {
+                ...prev,
+                status: refund.status as "intent" | "ambiguous",
+                requiresReconciliation: refund.status === "ambiguous",
+              }
+            : prev
+        );
+      }
+
+      if (refund.status === "failed") {
+        setRefundSubmissionError("Refund attempt failed at the gateway.");
       }
     },
     onError: (err: Error) => {
       notifyApiError(err);
+      setRefundSubmissionError(
+        err.message || "Refund request failed. Retrying will reuse the same idempotency key."
+      );
     },
   });
 
-  const handleOpenRefundModal = (order: OrderDto) => {
-    setOrderToRefund(order);
+  const selectRecoverableIntent = (intent: RecoverableRefundIntentDto) => {
+    setSelectedRecoverableIntent(intent);
+    setRefundAmount(intent.amount.toFixed(2));
+    setRefundReason(intent.reason || "");
+    setRefundIdempotencyKey(intent.idempotencyKey);
+    setRefundSubmissionError(null);
+    setLastRefundResult(null);
+  };
+
+  const loadRecoverableRefundIntents = async (order: OrderDto) => {
+    const requestId = ++recoveryRequestIdRef.current;
+    setRefundRecoveryStatus("loading");
+    setRecoveryError(null);
+    setRefundSubmissionError(null);
+    setLastRefundResult(null);
+    setRecoverableIntents([]);
+    setSelectedRecoverableIntent(null);
+    setRefundIdempotencyKey("");
     setRefundAmount(order.total.toFixed(2));
     setRefundReason("");
-    setRefundIdempotencyKey(
-      `rfnd_${typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID().replace(/-/g, "") : `${Date.now()}_${Math.random().toString(36).slice(2, 12)}`}`
-    );
+
+    try {
+      const response = await adminPaymentApi.getRecoverableRefundIntents(order.id);
+      if (requestId !== recoveryRequestIdRef.current) return;
+
+      const firstIntent = response.recoverableIntents[0];
+      if (firstIntent) {
+        setRecoverableIntents(response.recoverableIntents);
+        selectRecoverableIntent(firstIntent);
+        setRefundRecoveryStatus("recovered");
+      } else {
+        setRecoverableIntents([]);
+        setSelectedRecoverableIntent(null);
+        setRefundAmount(order.total.toFixed(2));
+        setRefundReason("");
+        setRefundIdempotencyKey(generateRefundIdempotencyKey());
+        setRefundRecoveryStatus("none");
+      }
+    } catch (err) {
+      if (requestId !== recoveryRequestIdRef.current) return;
+      setRefundRecoveryStatus("error");
+      setRecoveryError(
+        err instanceof Error
+          ? err.message
+          : "Unable to check recoverable refund intents. Please retry."
+      );
+    }
+  };
+
+  const handleOpenRefundModal = (order: OrderDto) => {
+    setOrderToRefund(order);
     setRefundModalOpen(true);
+    void loadRecoverableRefundIntents(order);
+  };
+
+  const handleRefundModalOpenChange = (open: boolean) => {
+    if (!open) {
+      recoveryRequestIdRef.current += 1;
+    }
+    setRefundModalOpen(open);
   };
 
   const handleSaveRefund = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!orderToRefund || !refundIdempotencyKey) return;
+    if (
+      !orderToRefund ||
+      !refundIdempotencyKey ||
+      refundMutation.isPending ||
+      refundRecoveryStatus === "loading" ||
+      refundRecoveryStatus === "error"
+    ) {
+      return;
+    }
+
+    if (selectedRecoverableIntent) {
+      refundMutation.mutate({
+        orderId: orderToRefund.id,
+        amount: selectedRecoverableIntent.amount,
+        reason: selectedRecoverableIntent.reason || undefined,
+        idempotencyKey: selectedRecoverableIntent.idempotencyKey,
+      });
+      return;
+    }
+
     const num = Number(refundAmount);
     refundMutation.mutate({
       orderId: orderToRefund.id,
@@ -837,7 +972,7 @@ export function OrdersListClient() {
 
       {/* 3. REFUND DIALOG */}
       {orderToRefund && (
-        <Dialog open={refundModalOpen} onOpenChange={setRefundModalOpen}>
+        <Dialog open={refundModalOpen} onOpenChange={handleRefundModalOpenChange}>
           <DialogContent className="max-w-md rounded-3xl">
             <DialogHeader>
               <DialogTitle className="text-base font-bold flex items-center gap-2 text-rose-600">
@@ -865,6 +1000,117 @@ export function OrdersListClient() {
                 </div>
               </div>
 
+              {refundRecoveryStatus === "loading" && (
+                <div
+                  role="status"
+                  className="rounded-2xl border border-border bg-muted/30 p-3 text-xs text-muted-foreground"
+                >
+                  Checking for unresolved refund intents...
+                </div>
+              )}
+
+              {refundRecoveryStatus === "error" && (
+                <div
+                  role="alert"
+                  className="rounded-2xl border border-rose-300 bg-rose-50/70 p-3 text-xs text-rose-800 space-y-2"
+                >
+                  <p className="font-semibold">Recovery Unavailable</p>
+                  <p>{recoveryError}</p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void loadRecoverableRefundIntents(orderToRefund)}
+                    className="rounded-xl text-xs"
+                  >
+                    Retry Recovery Check
+                  </Button>
+                </div>
+              )}
+
+              {refundRecoveryStatus === "recovered" && selectedRecoverableIntent && (
+                <div
+                  role="status"
+                  className="rounded-2xl border border-amber-300 bg-amber-50/80 p-3 text-xs text-amber-950 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold">
+                      {selectedRecoverableIntent.requiresReconciliation
+                        ? "Ambiguous Gateway State — Reconciliation Required"
+                        : "Recoverable Refund Intent Found"}
+                    </span>
+                    <Badge variant="outline" className="text-[10px] uppercase">
+                      {selectedRecoverableIntent.status}
+                    </Badge>
+                  </div>
+                  <div className="space-y-1 font-mono text-[11px] text-amber-900/90">
+                    <div>Refund ID: {selectedRecoverableIntent.refundId}</div>
+                    <div>Idempotency Key: {selectedRecoverableIntent.idempotencyKey}</div>
+                  </div>
+                  <p className="text-[11px] text-amber-900/80">
+                    Amount and reason are locked to match the original refund intent.
+                  </p>
+                  {recoverableIntents.length > 1 && (
+                    <div className="space-y-1 pt-1">
+                      <p className="text-[11px] font-semibold">
+                        Multiple unresolved intents ({recoverableIntents.length}):
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {recoverableIntents.map((intent) => (
+                          <Button
+                            key={intent.refundId}
+                            type="button"
+                            size="sm"
+                            variant={
+                              selectedRecoverableIntent.refundId === intent.refundId
+                                ? "default"
+                                : "outline"
+                            }
+                            onClick={() => selectRecoverableIntent(intent)}
+                            className="h-7 rounded-lg text-[10px] font-mono"
+                          >
+                            {intent.refundId} (₹{intent.amount.toFixed(2)} · {intent.status})
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {refundRecoveryStatus === "none" && (
+                <div className="rounded-2xl border border-border/60 bg-muted/20 p-2.5 text-[11px] text-muted-foreground">
+                  No unresolved refund intents found. Session key:{" "}
+                  <span className="font-mono">{refundIdempotencyKey}</span>
+                </div>
+              )}
+
+              {lastRefundResult &&
+                (lastRefundResult.status === "pending" ||
+                  lastRefundResult.status === "ambiguous" ||
+                  lastRefundResult.status === "processed") && (
+                  <div
+                    role="status"
+                    className="rounded-2xl border border-sky-300 bg-sky-50/70 p-3 text-xs text-sky-900"
+                  >
+                    Refund status:{" "}
+                    <span className="font-semibold uppercase">{lastRefundResult.status}</span>
+                  </div>
+                )}
+
+              {refundSubmissionError && (
+                <div
+                  role="alert"
+                  className="rounded-2xl border border-rose-300 bg-rose-50/80 p-3 text-xs text-rose-800 space-y-1"
+                >
+                  <p className="font-semibold">Refund Attempt Failed</p>
+                  <p>{refundSubmissionError}</p>
+                  <p className="text-[11px] font-mono">
+                    Retrying reuses key: {refundIdempotencyKey}
+                  </p>
+                </div>
+              )}
+
               <div className="space-y-1.5">
                 <Label htmlFor="refundAmount" className="text-xs font-semibold">
                   Refund Amount (INR)
@@ -877,12 +1123,19 @@ export function OrdersListClient() {
                   max={orderToRefund.total}
                   value={refundAmount}
                   onChange={(e) => setRefundAmount(e.target.value)}
+                  readOnly={Boolean(selectedRecoverableIntent)}
+                  disabled={
+                    Boolean(selectedRecoverableIntent) ||
+                    refundRecoveryStatus === "loading" ||
+                    refundRecoveryStatus === "error"
+                  }
                   className="h-10 rounded-xl text-xs font-mono"
                   required
                 />
                 <p className="text-[10px] text-muted-foreground">
-                  Leave at ₹{orderToRefund.total.toFixed(2)} for full settlement refund, or enter a
-                  partial amount.
+                  {selectedRecoverableIntent
+                    ? "Locked to original refund intent amount for idempotent recovery."
+                    : `Leave at ₹${orderToRefund.total.toFixed(2)} for full settlement refund, or enter a partial amount.`}
                 </p>
               </div>
 
@@ -895,6 +1148,12 @@ export function OrdersListClient() {
                   placeholder="e.g., Fabric fitting return, patron request, damage in transit"
                   value={refundReason}
                   onChange={(e) => setRefundReason(e.target.value)}
+                  readOnly={Boolean(selectedRecoverableIntent)}
+                  disabled={
+                    Boolean(selectedRecoverableIntent) ||
+                    refundRecoveryStatus === "loading" ||
+                    refundRecoveryStatus === "error"
+                  }
                   className="h-10 rounded-xl text-xs"
                 />
               </div>
@@ -903,17 +1162,33 @@ export function OrdersListClient() {
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => setRefundModalOpen(false)}
+                  onClick={() => handleRefundModalOpenChange(false)}
                   className="rounded-xl text-xs"
                 >
                   Dismiss
                 </Button>
                 <Button
                   type="submit"
-                  disabled={refundMutation.isPending || !refundAmount}
+                  disabled={
+                    refundMutation.isPending ||
+                    refundRecoveryStatus === "loading" ||
+                    refundRecoveryStatus === "error" ||
+                    !refundIdempotencyKey ||
+                    !refundAmount
+                  }
                   className="rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white"
                 >
-                  {refundMutation.isPending ? "Contacting Gateway..." : "Authorize Refund"}
+                  {refundMutation.isPending
+                    ? selectedRecoverableIntent?.requiresReconciliation
+                      ? "Reconciling with Gateway..."
+                      : selectedRecoverableIntent
+                        ? "Retrying Refund..."
+                        : "Contacting Gateway..."
+                    : selectedRecoverableIntent?.requiresReconciliation
+                      ? "Reconcile & Retry Refund"
+                      : selectedRecoverableIntent
+                        ? "Retry Pending Refund"
+                        : "Authorize Refund"}
                 </Button>
               </div>
             </form>

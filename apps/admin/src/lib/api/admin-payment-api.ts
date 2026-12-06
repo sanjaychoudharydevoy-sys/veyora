@@ -1,5 +1,9 @@
 import { apiClient } from "./api-client";
-import { PaymentRefundDto, PaymentDetailsDto } from "@veyora/types";
+import {
+  PaymentRefundDto,
+  PaymentDetailsDto,
+  RecoverableRefundIntentsResponseDto,
+} from "@veyora/types";
 
 export interface AdminRefundPayload {
   amount?: number;
@@ -14,6 +18,12 @@ export const adminPaymentApi = {
         "X-Idempotency-Key": payload.idempotencyKey,
       },
     });
+  },
+
+  getRecoverableRefundIntents(orderId: string): Promise<RecoverableRefundIntentsResponseDto> {
+    return apiClient.get<RecoverableRefundIntentsResponseDto>(
+      `/admin/payments/${orderId}/refund-intents/recoverable`
+    );
   },
 
   getPaymentStatus(orderId: string): Promise<PaymentDetailsDto> {

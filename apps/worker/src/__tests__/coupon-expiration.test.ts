@@ -135,9 +135,86 @@ describe("Worker Coupon Reservation Expiration Sweep", () => {
     const errRes = await releaseExpiredCouponReservations(new Date(), 50, fakeDb);
     expect(errRes).toEqual({ scanned: 2, released: 1, finalized: 0, deferred: 0, failed: 1 });
 
-    // 2. updateOne returns matchedCount: 0 (concurrent transition) -> failed === 0
+    // 2. updateOne returns matchedCount: 0 (concurrent transition) -> skipped (deferred === 0, failed === 0)
     usagesCol.updateOne = vi.fn().mockResolvedValueOnce({ matchedCount: 0, modifiedCount: 0 });
     const concRes = await releaseExpiredCouponReservations(new Date(), 50, fakeDb);
-    expect(concRes).toEqual({ scanned: 2, released: 1, finalized: 0, deferred: 1, failed: 0 });
+    expect(concRes).toEqual({ scanned: 2, released: 1, finalized: 0, deferred: 0, failed: 0 });
+
+    // 3. updateOne returns matchedCount: 1 -> deferred === 1, failed === 0
+    usagesCol.updateOne = vi.fn().mockResolvedValueOnce({ matchedCount: 1, modifiedCount: 1 });
+    const okRes = await releaseExpiredCouponReservations(new Date(), 50, fakeDb);
+    expect(okRes).toEqual({ scanned: 2, released: 1, finalized: 0, deferred: 1, failed: 0 });
+
+    // 4. updateOne unavailable -> failed === 1, deferred === 0
+    const noUpdateDb = {
+      collection: (name: string) => {
+        if (name === "couponusages") {
+          return { find: usagesCol.find, findOneAndUpdate: usagesCol.findOneAndUpdate };
+        }
+        if (name === "coupons") return couponsCol;
+        if (name === "orders") return ordersCol;
+        return paymentsCol;
+      },
+    } as unknown as mongoose.mongo.Db;
+    const unavailRes = await releaseExpiredCouponReservations(new Date(), 50, noUpdateDb);
+    expect(unavailRes).toEqual({ scanned: 2, released: 1, finalized: 0, deferred: 0, failed: 1 });
+  });
+
+  it("returns failed (never deferred) when MongoDB is disconnected without dbOverride", async () => {
+    const orderId = new mongoose.Types.ObjectId();
+    const couponId = new mongoose.Types.ObjectId();
+    const usagesCol = {
+      find: vi.fn().mockReturnValue({
+        sort: vi.fn().mockReturnValue({
+          limit: vi.fn().mockReturnValue({
+            toArray: vi.fn().mockResolvedValue([
+              {
+                _id: new mongoose.Types.ObjectId(),
+                couponId,
+                couponCode: "DISCONN",
+                orderId,
+                customerEmail: "d@veyora.test",
+                discountAmount: 50,
+                orderTotal: 500,
+                status: "reserved",
+                deferCount: 0,
+              },
+            ]),
+          }),
+        }),
+      }),
+      updateOne: async () => ({ matchedCount: 1 }),
+    };
+    const ordersCol = {
+      findOne: vi.fn().mockResolvedValue({ _id: orderId, status: "pending" }),
+    };
+    const paymentsCol = {
+      find: vi.fn().mockReturnValue({
+        toArray: vi.fn().mockResolvedValue([{ status: "pending" }]),
+      }),
+    };
+    const fakeConnDb = {
+      collection: (name: string) => {
+        if (name === "couponusages") return usagesCol;
+        if (name === "orders") return ordersCol;
+        if (name === "payments") return paymentsCol;
+        return { updateOne: vi.fn() };
+      },
+    } as unknown as mongoose.mongo.Db;
+
+    let readyStateReads = 0;
+    const readySpy = vi.spyOn(mongoose.connection, "readyState", "get").mockImplementation(() => {
+      readyStateReads += 1;
+      return readyStateReads === 1 ? 1 : 0;
+    });
+    const prevDb = (mongoose.connection as any).db;
+    (mongoose.connection as any).db = fakeConnDb;
+    try {
+      const res = await releaseExpiredCouponReservations(new Date(), 50);
+      expect(res).toEqual({ scanned: 1, released: 0, finalized: 0, deferred: 0, failed: 1 });
+    } finally {
+      readySpy.mockRestore();
+      (mongoose.connection as any).db = prevDb;
+    }
   });
 });

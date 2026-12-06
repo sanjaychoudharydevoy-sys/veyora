@@ -42,9 +42,40 @@ export async function releaseExpiredCouponReservations(
   const maxPages = options?.maxPages ?? 20;
   const deferMs = options?.deferMs ?? 5 * 60 * 1000;
 
-  const deferRecord = async (doc: Record<string, unknown>): Promise<"deferred" | "failed"> => {
+  const deferRecord = async (
+    doc: Record<string, unknown>
+  ): Promise<"deferred" | "skipped" | "failed"> => {
+    const updateOneFn = usagesCol.updateOne as unknown as {
+      mock?: unknown;
+      _isMockFunction?: boolean;
+    };
+    const isMocked = Boolean(updateOneFn?.mock || updateOneFn?._isMockFunction);
+    if (!dbOverride && mongoose.connection.readyState !== 1 && !isMocked) {
+      logger.error(
+        "COUPON_EXPIRATION_DEFER_FAILED",
+        "Worker cannot persist deferral nextAttemptAt because MongoDB is disconnected.",
+        {
+          usageId: String(doc._id),
+          orderId: doc.orderId ? String(doc.orderId) : undefined,
+          couponCode: doc.couponCode,
+          reason: "mongodb_disconnected",
+          readyState: mongoose.connection.readyState,
+        }
+      );
+      return "failed";
+    }
     if (typeof usagesCol.updateOne !== "function") {
-      return "deferred";
+      logger.error(
+        "COUPON_EXPIRATION_DEFER_FAILED",
+        "Worker cannot persist deferral nextAttemptAt because updateOne is unavailable.",
+        {
+          usageId: String(doc._id),
+          orderId: doc.orderId ? String(doc.orderId) : undefined,
+          couponCode: doc.couponCode,
+          reason: "update_one_unavailable",
+        }
+      );
+      return "failed";
     }
     try {
       const res = await usagesCol.updateOne(
@@ -54,7 +85,20 @@ export async function releaseExpiredCouponReservations(
           $inc: { deferCount: 1 },
         }
       );
-      if (res && typeof res.matchedCount === "number" && res.matchedCount === 0) {
+      if (!res || typeof res.matchedCount !== "number") {
+        logger.error(
+          "COUPON_EXPIRATION_DEFER_FAILED",
+          "Worker failed to persist deferral nextAttemptAt for coupon reservation.",
+          {
+            usageId: String(doc._id),
+            orderId: doc.orderId ? String(doc.orderId) : undefined,
+            couponCode: doc.couponCode,
+            reason: "invalid_update_result",
+          }
+        );
+        return "failed";
+      }
+      if (res.matchedCount === 0) {
         logger.info(
           "COUPON_EXPIRATION_DEFER_SKIPPED",
           "Worker coupon reservation transitioned concurrently before deferral.",
@@ -64,7 +108,7 @@ export async function releaseExpiredCouponReservations(
             couponCode: doc.couponCode,
           }
         );
-        return "deferred";
+        return "skipped";
       }
       const nextDeferCount = Number(doc.deferCount || 0) + 1;
       if (nextDeferCount >= 10) {
@@ -317,7 +361,7 @@ export async function releaseExpiredCouponReservations(
           const deferOutcome = await deferRecord(doc);
           if (deferOutcome === "deferred") {
             deferred += 1;
-          } else {
+          } else if (deferOutcome === "failed") {
             failed += 1;
           }
         }

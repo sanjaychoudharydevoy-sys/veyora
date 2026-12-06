@@ -2075,5 +2075,250 @@ describe.skipIf(!runRealInfra)(
       await Session.deleteOne({ _id: adminSession._id });
       await User.deleteOne({ _id: adminUser._id });
     }, 20_000);
+
+    it("recovers unresolved refund intent via GET /admin/payments/:orderId/refund-intents/recoverable after timeout and reconciles without creating a second refund", async () => {
+      const app = createApp();
+      const adminUser = await User.create({
+        email: `admin-rec-${Date.now()}@veyora.internal`,
+        passwordHash: "hash",
+        firstName: "Finance",
+        lastName: "Admin",
+        role: "admin",
+        permissions: ["payments:refund"],
+        isActive: true,
+      });
+      const adminSession = await Session.create({
+        userId: adminUser._id,
+        familyId: `fam_rec_${Date.now()}`,
+        refreshTokenHash: `tok_rec_${Date.now()}`,
+        expiresAt: new Date(Date.now() + 3600_000),
+      });
+      const adminToken = jwt.sign(
+        {
+          sub: adminUser._id.toString(),
+          email: adminUser.email,
+          role: "admin",
+          permissions: ["payments:refund"],
+          sessionId: adminSession._id.toString(),
+        },
+        env.JWT_ACCESS_SECRET,
+        { expiresIn: "1h" }
+      );
+
+      const order = await Order.create({
+        orderNumber: `VY-RECOV-${Math.floor(100000 + Math.random() * 899999)}`,
+        customerEmail: "recov@veyora.test",
+        customerName: "Recov Patron",
+        items: [],
+        shippingAddress: {
+          firstName: "R",
+          lastName: "P",
+          street: "10 Park St",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+        billingAddress: {
+          firstName: "R",
+          lastName: "P",
+          street: "10 Park St",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+        shippingMethod: "standard",
+        shippingCost: 0,
+        subtotal: 1200,
+        discount: 0,
+        tax: 0,
+        total: 1200,
+        status: "delivered",
+        paymentStatus: "paid",
+      });
+
+      const payment = await Payment.create({
+        orderId: order._id,
+        orderNumber: order.orderNumber,
+        provider: "razorpay",
+        gatewayOrderId: `order_recov_${Date.now()}`,
+        gatewayPaymentId: `pay_recov_${Date.now()}`,
+        amount: 1200,
+        currency: "INR",
+        status: "successful",
+        attemptCount: 1,
+        refunds: [],
+      });
+
+      let gatewayCalls = 0;
+      const gatewayRefundId = `rfnd_gw_recov_${Date.now()}`;
+      const mockProvider: any = {
+        providerName: "razorpay",
+        keyId: "rzp_test",
+        createPaymentOrder: vi.fn(),
+        verifyPaymentSignature: vi.fn().mockReturnValue(true),
+        verifyWebhookSignature: vi.fn().mockReturnValue(true),
+        initiateRefund: vi.fn(async (params: any) => {
+          gatewayCalls += 1;
+          mockProvider._lastReceipt = params?.receipt || params?.notes?.refundId;
+          throw new Error("ETIMEDOUT waiting for gateway response");
+        }),
+        fetchRefunds: vi
+          .fn()
+          .mockRejectedValueOnce(new Error("Gateway lookup timeout"))
+          .mockImplementation(async (paymentId: string) => [
+            {
+              gatewayRefundId,
+              paymentId,
+              amountSubunits: 120000,
+              status: "processed",
+              receipt: mockProvider._lastReceipt,
+              notes: { refundId: mockProvider._lastReceipt },
+            },
+          ]),
+      };
+      const providerSpy = vi
+        .spyOn(PaymentProviderFactory, "getProvider")
+        .mockReturnValue(mockProvider);
+
+      const stableKey = `rfnd_recov_${Date.now()}_01`;
+      // Initial request times out at gateway -> 503 and leaves recoverable intent in MongoDB
+      const initialRes = await request(app)
+        .post(`/api/v1/admin/payments/${order._id.toString()}/refund`)
+        .set("Authorization", `Bearer ${adminToken}`)
+        .set("X-Idempotency-Key", stableKey)
+        .send({ amount: 1200, reason: "Damaged item" });
+      expect(initialRes.status).toBe(503);
+      expect(gatewayCalls).toBe(1);
+
+      // Admin refreshes / reopens modal -> queries recoverable intents
+      const recRes = await request(app)
+        .get(`/api/v1/admin/payments/${order._id.toString()}/refund-intents/recoverable`)
+        .set("Authorization", `Bearer ${adminToken}`);
+      expect(recRes.status).toBe(200);
+      expect(recRes.body.data.recoverableIntents).toHaveLength(1);
+      const recovered = recRes.body.data.recoverableIntents[0];
+      expect(recovered.idempotencyKey).toBe(stableKey);
+      expect(recovered.amount).toBe(1200);
+      expect(recovered.reason).toBe("Damaged item");
+      expect(["intent", "ambiguous"]).toContain(recovered.status);
+
+      // Admin retries using recovered idempotencyKey -> reconciles existing gateway refund without creating a second one
+      const retryRes = await request(app)
+        .post(`/api/v1/admin/payments/${order._id.toString()}/refund`)
+        .set("Authorization", `Bearer ${adminToken}`)
+        .set("X-Idempotency-Key", recovered.idempotencyKey)
+        .send({ amount: recovered.amount, reason: recovered.reason });
+      expect(retryRes.status).toBe(200);
+      expect(retryRes.body.data.status).toBe("processed");
+      expect(retryRes.body.data.gatewayRefundId).toBe(gatewayRefundId);
+      expect(gatewayCalls).toBe(1);
+
+      // Once processed, no recoverable intents remain
+      const postRecRes = await request(app)
+        .get(`/api/v1/admin/payments/${order._id.toString()}/refund-intents/recoverable`)
+        .set("Authorization", `Bearer ${adminToken}`);
+      expect(postRecRes.status).toBe(200);
+      expect(postRecRes.body.data.recoverableIntents).toEqual([]);
+
+      providerSpy.mockRestore();
+      await Payment.deleteOne({ _id: payment._id });
+      await Order.deleteOne({ _id: order._id });
+      await Session.deleteOne({ _id: adminSession._id });
+      await User.deleteOne({ _id: adminUser._id });
+    }, 20_000);
+
+    it("fails deferral when MongoDB is disconnected and persists nextAttemptAt when connected", async () => {
+      const code = `DEFER-REAL-${Date.now()}`;
+      const coupon = await Coupon.create({
+        code,
+        discountType: "fixed",
+        discountValue: 50,
+        minimumOrderAmount: 0,
+        startsAt: new Date(Date.now() - 60_000),
+        usageLimit: 10,
+        usageCount: 0,
+        reservedCount: 1,
+        isActive: true,
+      });
+      const order = await Order.create({
+        orderNumber: `VY-DR-${Math.floor(100000 + Math.random() * 899999)}`,
+        customerEmail: "deferreal@veyora.test",
+        customerName: "Defer Real",
+        items: [],
+        shippingAddress: {
+          firstName: "D",
+          lastName: "R",
+          street: "1 St",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+        billingAddress: {
+          firstName: "D",
+          lastName: "R",
+          street: "1 St",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+        shippingMethod: "standard",
+        shippingCost: 0,
+        subtotal: 500,
+        discount: 50,
+        tax: 0,
+        total: 450,
+        couponCode: code,
+        status: "pending",
+      });
+      await Payment.create({
+        orderId: order._id,
+        orderNumber: order.orderNumber,
+        provider: "razorpay",
+        gatewayOrderId: `order_dr_${Date.now()}`,
+        amount: 450,
+        currency: "INR",
+        status: "pending",
+        attemptCount: 1,
+        refunds: [],
+      });
+      const usage = await CouponUsage.create({
+        couponId: coupon._id,
+        couponCode: code,
+        orderId: order._id,
+        customerEmail: "deferreal@veyora.test",
+        discountAmount: 50,
+        orderTotal: 450,
+        status: "reserved",
+        expiresAt: new Date(Date.now() - 10_000),
+      });
+
+      // Simulate disconnected readyState during deferral -> must report failed, NOT deferred
+      const readySpy = vi.spyOn(mongoose.connection, "readyState", "get").mockReturnValue(0);
+      try {
+        const disconnectedSweep = await couponService.releaseExpiredReservations(new Date(), 50);
+        expect(disconnectedSweep.failed).toBeGreaterThanOrEqual(1);
+        expect(disconnectedSweep.deferred).toBe(0);
+      } finally {
+        readySpy.mockRestore();
+      }
+
+      // Now connected -> persists nextAttemptAt & deferCount in MongoDB
+      const connectedSweep = await couponService.releaseExpiredReservations(new Date(), 50);
+      expect(connectedSweep.deferred).toBeGreaterThanOrEqual(1);
+      expect(connectedSweep.failed).toBe(0);
+
+      const updatedUsage = await CouponUsage.findById(usage._id);
+      expect(updatedUsage?.nextAttemptAt).toBeInstanceOf(Date);
+      expect(updatedUsage?.deferCount).toBe(1);
+
+      await Payment.deleteMany({ orderId: order._id });
+      await CouponUsage.deleteOne({ _id: usage._id });
+      await Coupon.deleteOne({ _id: coupon._id });
+      await Order.deleteOne({ _id: order._id });
+    }, 20_000);
   }
 );

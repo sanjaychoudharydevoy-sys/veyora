@@ -164,6 +164,26 @@ export class PaymentController {
       next(error);
     }
   }
+
+  public async getRecoverableRefundIntents(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const orderId = String(req.params.orderId || "");
+      const result = await paymentService.getRecoverableRefundIntents(orderId);
+
+      sendSuccess(res, {
+        statusCode: 200,
+        code: ApiPaymentCode.PAYMENT_DETAILS_FETCHED,
+        message: "Recoverable refund intents retrieved successfully.",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
 }
 
 export const paymentController = new PaymentController();

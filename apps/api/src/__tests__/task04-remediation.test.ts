@@ -250,6 +250,13 @@ describe("Task 04.1 — Financial Config, Coupon Lifecycle, Idempotency & Legacy
       vi.spyOn(Payment, "find").mockResolvedValueOnce([
         { orderId: pendingOrderId, status: "pending" } as any,
       ]);
+      vi.spyOn(CouponUsage, "updateOne").mockResolvedValueOnce({
+        acknowledged: true,
+        matchedCount: 1,
+        modifiedCount: 1,
+        upsertedCount: 0,
+        upsertedId: null,
+      } as any);
 
       const deferredSweep = await couponService.releaseExpiredReservations(new Date());
       expect(deferredSweep).toEqual({
@@ -327,7 +334,7 @@ describe("Task 04.1 — Financial Config, Coupon Lifecycle, Idempotency & Legacy
       });
       expect(releaseSpy).toHaveBeenCalledTimes(1);
 
-      // 2. updateOne returns matchedCount: 0 (concurrent transition) -> failed === 0
+      // 2. updateOne returns matchedCount: 0 (concurrent transition) -> skipped (failed === 0, deferred === 0)
       vi.spyOn(CouponUsage, "updateOne").mockResolvedValueOnce({
         acknowledged: true,
         matchedCount: 0,
@@ -340,8 +347,20 @@ describe("Task 04.1 — Financial Config, Coupon Lifecycle, Idempotency & Legacy
         scanned: 2,
         released: 1,
         finalized: 0,
-        deferred: 1,
+        deferred: 0,
         failed: 0,
+      });
+
+      // 3. MongoDB disconnected (readyState !== 1 and updateOne not mocked) -> failed === 1, deferred === 0
+      vi.spyOn(CouponUsage, "updateOne").mockRestore();
+      expect(mongoose.connection.readyState).toBe(0);
+      const disconnectedResult = await couponService.releaseExpiredReservations(new Date(), 50);
+      expect(disconnectedResult).toEqual({
+        scanned: 2,
+        released: 1,
+        finalized: 0,
+        deferred: 0,
+        failed: 1,
       });
     });
   });

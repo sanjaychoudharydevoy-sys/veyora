@@ -706,11 +706,22 @@ export class CouponService {
     const maxPages = options?.maxPages ?? 20;
     const deferMs = options?.deferMs ?? 5 * 60 * 1000;
 
-    const deferRecord = async (doc: any): Promise<"deferred" | "failed"> => {
+    const deferRecord = async (doc: any): Promise<"deferred" | "skipped" | "failed"> => {
       const updateOneFn = CouponUsage.updateOne as any;
       const isMocked = Boolean(updateOneFn?.mock || updateOneFn?._isMockFunction);
       if (mongoose.connection.readyState !== 1 && !isMocked) {
-        return "deferred";
+        logger.error(
+          "COUPON_EXPIRATION_DEFER_FAILED",
+          "Cannot persist deferral nextAttemptAt because MongoDB is disconnected.",
+          {
+            usageId: doc._id?.toString(),
+            orderId: doc.orderId?.toString(),
+            couponCode: doc.couponCode,
+            reason: "mongodb_disconnected",
+            readyState: mongoose.connection.readyState,
+          }
+        );
+        return "failed";
       }
       try {
         const res = await CouponUsage.updateOne(
@@ -720,7 +731,20 @@ export class CouponService {
             $inc: { deferCount: 1 },
           }
         );
-        if (res && typeof res.matchedCount === "number" && res.matchedCount === 0) {
+        if (!res || typeof res.matchedCount !== "number") {
+          logger.error(
+            "COUPON_EXPIRATION_DEFER_FAILED",
+            "Failed to persist deferral nextAttemptAt for coupon reservation.",
+            {
+              usageId: doc._id?.toString(),
+              orderId: doc.orderId?.toString(),
+              couponCode: doc.couponCode,
+              reason: "invalid_update_result",
+            }
+          );
+          return "failed";
+        }
+        if (res.matchedCount === 0) {
           logger.info(
             "COUPON_EXPIRATION_DEFER_SKIPPED",
             "Coupon reservation transitioned concurrently before deferral.",
@@ -730,7 +754,7 @@ export class CouponService {
               couponCode: doc.couponCode,
             }
           );
-          return "deferred";
+          return "skipped";
         }
         if ((doc.deferCount || 0) + 1 >= 10) {
           logger.error(
@@ -792,7 +816,7 @@ export class CouponService {
             const deferOutcome = await deferRecord(doc);
             if (deferOutcome === "deferred") {
               deferred += 1;
-            } else {
+            } else if (deferOutcome === "failed") {
               failed += 1;
             }
             logger.error(
@@ -902,7 +926,7 @@ export class CouponService {
             const deferOutcome = await deferRecord(doc);
             if (deferOutcome === "deferred") {
               deferred += 1;
-            } else {
+            } else if (deferOutcome === "failed") {
               failed += 1;
             }
           }

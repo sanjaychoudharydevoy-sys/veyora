@@ -69,6 +69,23 @@ export interface PaymentRefundDto {
   createdAt: string;
 }
 
+export interface RecoverableRefundIntentDto {
+  refundId: string;
+  idempotencyKey: string;
+  amount: number;
+  reason?: string;
+  status: Extract<RefundStatus, "intent" | "ambiguous">;
+  createdAt: string;
+  requiresReconciliation: boolean;
+}
+
+export interface RecoverableRefundIntentsResponseDto {
+  orderId: string;
+  orderNumber: string;
+  paymentId: string;
+  recoverableIntents: RecoverableRefundIntentDto[];
+}
+
 export interface PaymentDetailsDto {
   id: string;
   orderId: string;
