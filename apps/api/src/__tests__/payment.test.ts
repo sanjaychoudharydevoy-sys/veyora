@@ -55,6 +55,32 @@ function mockQuery<T>(execFn: () => Promise<T> | T) {
 }
 
 // 1. Mock Session model for Auth middleware
+const mockPaymentCustomerIds = new Set<string>();
+
+vi.mock("../modules/auth/models/user.model", () => ({
+  User: {
+    findById: vi.fn(async (id: any) => {
+      const idStr = id?.toString();
+      if (idStr && mockPaymentCustomerIds.has(idStr)) {
+        return {
+          _id: id,
+          email: "customer@veyora.test",
+          role: "customer",
+          permissions: [],
+          isActive: true,
+        };
+      }
+      return {
+        _id: id,
+        email: "finance@veyora.internal",
+        role: "admin",
+        permissions: ["manage:payments"],
+        isActive: true,
+      };
+    }),
+  },
+}));
+
 vi.mock("../modules/auth/models/session.model", () => ({
   Session: {
     findById: vi.fn((id: any) => {
@@ -250,7 +276,10 @@ describe("Phase K — Veyora Payment Integration Tests", () => {
   const customerId = new mongoose.Types.ObjectId().toString();
   const customerToken = jwt.sign(
     {
-      sub: customerId,
+      sub: (() => {
+        mockPaymentCustomerIds.add(customerId);
+        return customerId;
+      })(),
       email: "ananya.patel@example.com",
       role: "customer",
       permissions: [],

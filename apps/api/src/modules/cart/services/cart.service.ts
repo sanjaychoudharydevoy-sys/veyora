@@ -16,6 +16,69 @@ const ESTIMATED_TAX_RATE = 0.08;
 
 export class CartService {
   /**
+   * Idempotently merge a guest cart into an authenticated user's cart on login/verification.
+   * Uses an atomic claim on the guest cart to prevent concurrent duplication, and restores
+   * the guestId if persistence fails so the guest cart can be safely retried.
+   */
+  public async mergeGuestCartToUser(userId: string, guestId: string): Promise<void> {
+    if (!mongoose.Types.ObjectId.isValid(userId) || !guestId) {
+      return;
+    }
+
+    const claimToken = `merging:${guestId}`;
+    const claimedGuestCart = await Cart.findOneAndUpdate(
+      { guestId, userId: null },
+      { $set: { guestId: claimToken } },
+      { new: true }
+    );
+
+    if (!claimedGuestCart) {
+      return;
+    }
+
+    try {
+      const userObjId = new Types.ObjectId(userId);
+      const userCart = await Cart.findOne({ userId: userObjId });
+
+      if (!userCart) {
+        claimedGuestCart.userId = userObjId;
+        claimedGuestCart.guestId = null;
+        await claimedGuestCart.save();
+        return;
+      }
+
+      for (const guestItem of claimedGuestCart.items) {
+        const existingItem = userCart.items.find(
+          (item: ICartItem) =>
+            item.productId.toString() === guestItem.productId.toString() &&
+            (item.variantId ? item.variantId.toString() : null) ===
+              (guestItem.variantId ? guestItem.variantId.toString() : null)
+        );
+
+        if (existingItem) {
+          existingItem.quantity = Math.max(existingItem.quantity, guestItem.quantity);
+        } else {
+          userCart.items.push(guestItem);
+        }
+      }
+
+      if (!userCart.couponCode && claimedGuestCart.couponCode) {
+        userCart.couponCode = claimedGuestCart.couponCode;
+        userCart.discountPercent = claimedGuestCart.discountPercent;
+      }
+
+      await userCart.save();
+      await Cart.deleteOne({ _id: claimedGuestCart._id });
+    } catch (err) {
+      await Cart.updateOne(
+        { _id: claimedGuestCart._id, guestId: claimToken },
+        { $set: { guestId } }
+      ).catch(() => undefined);
+      throw err;
+    }
+  }
+
+  /**
    * Find or create active cart for user or guest
    */
   public async getOrCreateCart(userId?: string, guestId?: string): Promise<ICart> {

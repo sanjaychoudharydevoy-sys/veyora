@@ -37,6 +37,23 @@ function mockQuery<T>(execFn: () => Promise<T> | T) {
 }
 
 // 1. Mock Session Model
+const mockShippingTokenUsers = new Map<string, { role: string; permissions: string[] }>();
+
+vi.mock("../modules/auth/models/user.model", () => ({
+  User: {
+    findById: vi.fn(async (id: any) => {
+      const entry = mockShippingTokenUsers.get(id?.toString());
+      return {
+        _id: id,
+        email: "shipping-test@veyora.luxury",
+        role: entry?.role || "customer",
+        permissions: entry?.permissions || [],
+        isActive: true,
+      };
+    }),
+  },
+}));
+
 vi.mock("../modules/auth/models/session.model", () => ({
   Session: {
     findById: vi.fn((id: any) => {
@@ -212,9 +229,14 @@ describe("Phase O — Veyora Shipping & Order Fulfillment Integration Tests", ()
     const secret = env.JWT_ACCESS_SECRET;
     customerId = new mongoose.Types.ObjectId();
 
+    const adminSub = new mongoose.Types.ObjectId().toString();
+    mockShippingTokenUsers.set(adminSub, {
+      role: "admin",
+      permissions: ["manage:shipping", "manage:orders"],
+    });
     adminToken = jwt.sign(
       {
-        sub: new mongoose.Types.ObjectId().toString(),
+        sub: adminSub,
         email: "logistics.manager@veyora.luxury",
         role: "admin",
         permissions: ["manage:shipping", "manage:orders"],
@@ -224,9 +246,14 @@ describe("Phase O — Veyora Shipping & Order Fulfillment Integration Tests", ()
       { expiresIn: "1h" }
     );
 
+    const limitedStaffSub = new mongoose.Types.ObjectId().toString();
+    mockShippingTokenUsers.set(limitedStaffSub, {
+      role: "admin",
+      permissions: ["customers:read"],
+    });
     limitedStaffToken = jwt.sign(
       {
-        sub: new mongoose.Types.ObjectId().toString(),
+        sub: limitedStaffSub,
         email: "support.staff@veyora.luxury",
         role: "admin",
         permissions: ["customers:read"],
@@ -236,6 +263,10 @@ describe("Phase O — Veyora Shipping & Order Fulfillment Integration Tests", ()
       { expiresIn: "1h" }
     );
 
+    mockShippingTokenUsers.set(customerId.toString(), {
+      role: "customer",
+      permissions: [],
+    });
     customerToken = jwt.sign(
       {
         sub: customerId.toString(),

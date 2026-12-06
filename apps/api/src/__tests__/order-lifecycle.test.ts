@@ -34,6 +34,32 @@ function mockQuery<T>(execFn: () => Promise<T> | T) {
 }
 
 // Mock Session model for Auth
+const mockOrderCustomerIds = new Set<string>();
+
+vi.mock("../modules/auth/models/user.model", () => ({
+  User: {
+    findById: vi.fn(async (id: any) => {
+      const idStr = id?.toString();
+      if (idStr && mockOrderCustomerIds.has(idStr)) {
+        return {
+          _id: id,
+          email: "customer@veyora.test",
+          role: "customer",
+          permissions: [],
+          isActive: true,
+        };
+      }
+      return {
+        _id: id,
+        email: "admin@veyora.internal",
+        role: "admin",
+        permissions: ["manage:orders"],
+        isActive: true,
+      };
+    }),
+  },
+}));
+
 vi.mock("../modules/auth/models/session.model", () => ({
   Session: {
     findById: vi.fn((id: any) => {
@@ -216,7 +242,10 @@ describe("Phase J — Order Management & Lifecycle State Machine Integration Tes
   const customerId = new mongoose.Types.ObjectId().toString();
   const customerToken = jwt.sign(
     {
-      sub: customerId,
+      sub: (() => {
+        mockOrderCustomerIds.add(customerId);
+        return customerId;
+      })(),
       email: "priya.sharma@example.com",
       role: "customer",
       permissions: [],

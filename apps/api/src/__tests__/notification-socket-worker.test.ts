@@ -38,6 +38,18 @@ function mockQuery<T>(execFn: () => Promise<T> | T) {
 }
 
 // 1. Mock Session Model
+vi.mock("../modules/auth/models/user.model", () => ({
+  User: {
+    findById: vi.fn(async (id: any) => ({
+      _id: id,
+      email: "notif-test@veyora.test",
+      role: "customer",
+      permissions: [],
+      isActive: true,
+    })),
+  },
+}));
+
 vi.mock("../modules/auth/models/session.model", () => ({
   Session: {
     findById: vi.fn((id: any) => {

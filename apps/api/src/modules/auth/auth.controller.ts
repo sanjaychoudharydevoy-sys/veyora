@@ -16,7 +16,6 @@ import {
 } from "./services/guest-session.service";
 import { tokenService } from "./services/token.service";
 import { cartService } from "../cart/services/cart.service";
-import mongoose from "mongoose";
 
 export { setRefreshTokenCookie, clearRefreshTokenCookie };
 const COOKIE_NAME = AUTH_COOKIE_NAME;
@@ -64,10 +63,8 @@ export class AuthController {
 
       const guestCookie = req.cookies?.[GUEST_COOKIE_NAME] as string | undefined;
       const verifiedGuestId = verifySignedGuestToken(guestCookie);
-      if (verifiedGuestId && mongoose.connection.readyState === 1) {
-        await cartService.getOrCreateCart(user.id, verifiedGuestId).catch(() => undefined);
-      }
-      if (guestCookie) {
+      if (verifiedGuestId) {
+        await cartService.mergeGuestCartToUser(user.id, verifiedGuestId);
         clearGuestCookie(res);
       }
 
@@ -114,10 +111,8 @@ export class AuthController {
 
       const guestCookie = req.cookies?.[GUEST_COOKIE_NAME] as string | undefined;
       const verifiedGuestId = verifySignedGuestToken(guestCookie);
-      if (verifiedGuestId && mongoose.connection.readyState === 1) {
-        await cartService.getOrCreateCart(user.id, verifiedGuestId).catch(() => undefined);
-      }
-      if (guestCookie) {
+      if (verifiedGuestId) {
+        await cartService.mergeGuestCartToUser(user.id, verifiedGuestId);
         clearGuestCookie(res);
       }
 

@@ -10,6 +10,18 @@ import { createSignedGuestToken } from "../modules/auth/services/guest-session.s
 const mockUserASessionId = new mongoose.Types.ObjectId();
 const mockUserBSessionId = new mongoose.Types.ObjectId();
 
+vi.mock("../modules/auth/models/user.model", () => ({
+  User: {
+    findById: vi.fn(async (id: any) => ({
+      _id: id,
+      email: "checkout-test@veyora.test",
+      role: "customer",
+      permissions: [],
+      isActive: true,
+    })),
+  },
+}));
+
 vi.mock("../modules/auth/models/session.model", () => ({
   Session: {
     findById: vi.fn((id: any) => {

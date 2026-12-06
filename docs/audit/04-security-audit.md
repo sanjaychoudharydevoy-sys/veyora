@@ -54,8 +54,8 @@ All findings below are verified directly against source files. No actual secrets
    - **Mitigation:** Replaced raw `x-guest-id` trust with HMAC-SHA256 signed `HttpOnly` `guest_id` cookies verified via `timingSafeEqual`; cleared on login/verifyEmail after cart association.
 
 7. **[FIXED] Refresh Token 15s Grace Window Replay & Race Vulnerability**
-   - **Location:** [auth.service.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/api/src/modules/auth/services/auth.service.ts)
-   - **Mitigation:** Replaced hash-overwriting grace window with atomic CAS (`Session.findOneAndUpdate`), single-flight concurrent coalescing, 5s read-only unrotated result cache, and immediate family-wide revocation on replay.
+   - **Location:** [auth.service.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/api/src/modules/auth/services/auth.service.ts), [refresh-coordinator.service.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/api/src/modules/auth/services/refresh-coordinator.service.ts)
+   - **Mitigation:** Replaced process-local maps with Redis distributed locking, AES-256-GCM encrypted 5s idempotent result cache, Mongoose transactional session replacement (`replacedBySessionId`), and family-wide revocation on confirmed replay.
 
 8. **[FIXED] Missing Granular Permission Checks on Admin Routes**
    - **Location:** [system.router.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/api/src/modules/system/system.router.ts), [customer.router.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/api/src/modules/customer/customer.router.ts)

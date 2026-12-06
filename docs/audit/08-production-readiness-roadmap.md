@@ -14,7 +14,7 @@ Recommended implementation order prior to production launch (for Task 02+ planni
 4. **[DONE in Task 03] Remove Hardcoded Cache Secret Fallbacks:** Removed `"veyora_internal_revalidation_secret_dev"` fallback in `apps/web` and `apps/worker`; both fail closed.
 5. **[DONE in Task 03] Sign/Validate Guest Identity & Fix Auth/RBAC Gaps:**
    - Issued HMAC-signed `HttpOnly` `guest_id` cookies; rejected arbitrary `x-guest-id` spoofing.
-   - Replaced 15s refresh grace hash overwrite with atomic CAS rotation + concurrent coalescing + replay revocation.
+   - Replaced 15s refresh grace hash overwrite with Redis distributed locking, AES-256-GCM encrypted 5s idempotency cache, transactional session replacement, and replay revocation.
    - Added `requirePermission` to `/admin/settings` and `/admin/customers/:id/activity`.
    - `requireAuth` enforces `User.isActive` and fresh DB permissions; staff deactivation & role updates revoke active sessions.
 

@@ -478,7 +478,7 @@ describe("Centralized Zod Validation Suite", () => {
         RAZORPAY_MODE: "live",
         JWT_ACCESS_SECRET: "a_very_strong_custom_production_jwt_access_secret_123",
         JWT_REFRESH_SECRET: "a_very_strong_custom_production_jwt_refresh_secret_123",
-        COOKIE_SECRET: "a_very_strong_cookie_secret_123",
+        COOKIE_SECRET: "a_very_strong_cookie_secret_1234567890",
         CORS_ORIGIN: "https://veyora.luxury,https://admin.veyora.luxury",
         RAZORPAY_KEY_ID: "rzp_live_production_key",
         RAZORPAY_KEY_SECRET: "production_razorpay_secret",

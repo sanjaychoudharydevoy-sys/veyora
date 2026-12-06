@@ -32,6 +32,32 @@ function mockQuery<T>(execFn: () => Promise<T> | T) {
 }
 
 // 1. Mock Session model for Auth
+const mockCouponCustomerIds = new Set<string>();
+
+vi.mock("../modules/auth/models/user.model", () => ({
+  User: {
+    findById: vi.fn(async (id: any) => {
+      const idStr = id?.toString();
+      if (idStr && mockCouponCustomerIds.has(idStr)) {
+        return {
+          _id: id,
+          email: "priya.verma@example.com",
+          role: "customer",
+          permissions: [],
+          isActive: true,
+        };
+      }
+      return {
+        _id: id,
+        email: "marketing@veyora.internal",
+        role: "admin",
+        permissions: ["manage:coupons"],
+        isActive: true,
+      };
+    }),
+  },
+}));
+
 vi.mock("../modules/auth/models/session.model", () => ({
   Session: {
     findById: vi.fn((id: any) => {
@@ -222,7 +248,10 @@ describe("Phase L — Veyora Coupons & Promotions Integration Tests", () => {
   const customerId = new mongoose.Types.ObjectId().toString();
   const customerToken = jwt.sign(
     {
-      sub: customerId,
+      sub: (() => {
+        mockCouponCustomerIds.add(customerId);
+        return customerId;
+      })(),
       email: "priya.verma@example.com",
       role: "customer",
       permissions: [],

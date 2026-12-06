@@ -11,7 +11,7 @@ export const apiEnvSchema = z
     CORS_ORIGIN: z.string().default("*"),
     COOKIE_SECRET: z
       .string()
-      .min(16, "COOKIE_SECRET must be at least 16 characters long")
+      .min(32, "COOKIE_SECRET must be at least 32 characters long")
       .default("veyora_secure_cookie_secret_dev_32chars"),
     COOKIE_DOMAIN: z.string().optional(),
     COOKIE_SAME_SITE: z.enum(["lax", "none", "strict"]).optional().default("lax"),
@@ -102,6 +102,16 @@ export const apiEnvSchema = z
       }
     }
 
+    if (data.NODE_ENV === "production" || data.NODE_ENV === "staging") {
+      if (data.COOKIE_SECRET === "veyora_secure_cookie_secret_dev_32chars") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["COOKIE_SECRET"],
+          message: `${data.NODE_ENV} environment cannot use default fallback COOKIE_SECRET`,
+        });
+      }
+    }
+
     if (data.NODE_ENV === "production") {
       if (data.RAZORPAY_MODE !== "live") {
         ctx.addIssue({
@@ -122,13 +132,6 @@ export const apiEnvSchema = z
           code: z.ZodIssueCode.custom,
           path: ["JWT_REFRESH_SECRET"],
           message: "Production environment cannot use default fallback JWT_REFRESH_SECRET",
-        });
-      }
-      if (data.COOKIE_SECRET === "veyora_secure_cookie_secret_dev_32chars") {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["COOKIE_SECRET"],
-          message: "Production environment cannot use default fallback COOKIE_SECRET",
         });
       }
       if (data.CORS_ORIGIN === "*") {

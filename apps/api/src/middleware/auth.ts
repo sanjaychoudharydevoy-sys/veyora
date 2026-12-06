@@ -1,7 +1,6 @@
 import { Request, Response, NextFunction } from "express";
-import mongoose from "mongoose";
 import { UserRole, UserPermission } from "@veyora/types";
-import { UnauthorizedError, ForbiddenError } from "@veyora/utils";
+import { AppError, UnauthorizedError, ForbiddenError } from "@veyora/utils";
 import { tokenService } from "../modules/auth/services/token.service";
 import { Session } from "../modules/auth/models/session.model";
 import { User } from "../modules/auth/models/user.model";
@@ -12,13 +11,6 @@ import {
   setGuestCookie,
   verifySignedGuestToken,
 } from "../modules/auth/services/guest-session.service";
-
-function isUserModelAvailable(): boolean {
-  return (
-    mongoose.connection.readyState === 1 ||
-    typeof (User.findById as unknown as { mock?: unknown })?.mock === "object"
-  );
-}
 
 /**
  * Enforce valid Bearer Access Token and active, unrevoked session
@@ -48,20 +40,24 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
       throw new UnauthorizedError("Session has expired or was revoked. Please log in again.");
     }
 
-    let resolvedRole = payload.role;
-    let resolvedPermissions = payload.permissions || [];
+    let currentUser;
+    try {
+      currentUser = await User.findById(payload.sub);
+    } catch (err) {
+      throw new AppError({
+        message: "Authentication verification service is unavailable.",
+        statusCode: 503,
+        code: "AUTH_INFRASTRUCTURE_UNAVAILABLE",
+        cause: err,
+      });
+    }
 
-    if (isUserModelAvailable()) {
-      const currentUser = await User.findById(payload.sub);
-      if (!currentUser || !currentUser.isActive) {
-        throw new UnauthorizedError(
-          "User account is inactive or not found.",
-          undefined,
-          "ACCOUNT_INACTIVE"
-        );
-      }
-      resolvedRole = currentUser.role;
-      resolvedPermissions = currentUser.permissions || [];
+    if (!currentUser || !currentUser.isActive) {
+      throw new UnauthorizedError(
+        "User account is inactive or not found.",
+        undefined,
+        "ACCOUNT_INACTIVE"
+      );
     }
 
     req.user = {
@@ -69,8 +65,8 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
       email: payload.email,
       firstName: "",
       lastName: "",
-      role: resolvedRole,
-      permissions: resolvedPermissions,
+      role: currentUser.role,
+      permissions: currentUser.permissions || [],
       isEmailVerified: true,
     };
     req.sessionId = payload.sessionId;
@@ -95,34 +91,35 @@ export async function optionalAuth(req: Request, res: Response, next: NextFuncti
           const payload = tokenService.verifyAccessToken(token);
           const session = await Session.findById(payload.sessionId);
           if (session && !session.isRevoked && session.expiresAt.getTime() >= Date.now()) {
-            let resolvedRole = payload.role;
-            let resolvedPermissions = payload.permissions || [];
-            let userActive = true;
-
-            if (isUserModelAvailable()) {
-              const currentUser = await User.findById(payload.sub);
-              if (!currentUser || !currentUser.isActive) {
-                userActive = false;
-              } else {
-                resolvedRole = currentUser.role;
-                resolvedPermissions = currentUser.permissions || [];
-              }
+            let currentUser;
+            try {
+              currentUser = await User.findById(payload.sub);
+            } catch (dbErr) {
+              throw new AppError({
+                message: "Authentication verification service is unavailable.",
+                statusCode: 503,
+                code: "AUTH_INFRASTRUCTURE_UNAVAILABLE",
+                cause: dbErr,
+              });
             }
 
-            if (userActive) {
+            if (currentUser && currentUser.isActive) {
               req.user = {
                 id: payload.sub,
                 email: payload.email,
                 firstName: "",
                 lastName: "",
-                role: resolvedRole,
-                permissions: resolvedPermissions,
+                role: currentUser.role,
+                permissions: currentUser.permissions || [],
                 isEmailVerified: true,
               };
               req.sessionId = payload.sessionId;
             }
           }
-        } catch {
+        } catch (err) {
+          if (err instanceof AppError && err.statusCode === 503) {
+            throw err;
+          }
           // Token expired or invalid - ignore for optional auth, fallback to guest
         }
       }

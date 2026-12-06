@@ -96,4 +96,49 @@ describe("apiEnvSchema — Real Payment & Environment Guardrails", () => {
       expect(result.error.issues.map((i) => i.path.join("."))).toContain("RAZORPAY_KEY_ID");
     }
   });
+
+  it("rejects missing or predictable COOKIE_SECRET in staging and production", () => {
+    for (const nodeEnv of ["staging", "production"] as const) {
+      const missingRes = apiEnvSchema.safeParse({
+        ...validProductionBase,
+        NODE_ENV: nodeEnv,
+        COOKIE_SECRET: undefined,
+      });
+      expect(missingRes.success).toBe(false);
+      if (!missingRes.success) {
+        expect(missingRes.error.issues.map((i) => i.path.join("."))).toContain("COOKIE_SECRET");
+      }
+
+      const predictableRes = apiEnvSchema.safeParse({
+        ...validProductionBase,
+        NODE_ENV: nodeEnv,
+        COOKIE_SECRET: "veyora_secure_cookie_secret_dev_32chars",
+      });
+      expect(predictableRes.success).toBe(false);
+      if (!predictableRes.success) {
+        expect(predictableRes.error.issues.map((i) => i.path.join("."))).toContain("COOKIE_SECRET");
+      }
+    }
+  });
+
+  it("accepts explicit high-entropy COOKIE_SECRET in staging, production, and local development", () => {
+    const stagingRes = apiEnvSchema.safeParse({
+      ...validProductionBase,
+      NODE_ENV: "staging",
+      RAZORPAY_MODE: "test",
+      RAZORPAY_KEY_ID: "rzp_test_staging_12345",
+      COOKIE_SECRET: "staging_random_64_hex_cookie_secret_1234567890abcdef1234567890",
+    });
+    expect(stagingRes.success).toBe(true);
+
+    const devRes = apiEnvSchema.safeParse({
+      NODE_ENV: "development",
+      RAZORPAY_MODE: "test",
+      RAZORPAY_KEY_ID: "rzp_test_dev_custom_12345",
+      RAZORPAY_KEY_SECRET: "dev_custom_secret_12345",
+      RAZORPAY_WEBHOOK_SECRET: "dev_custom_webhook_12345",
+      COOKIE_SECRET: "local_dev_random_cookie_secret_32chars_minimum",
+    });
+    expect(devRes.success).toBe(true);
+  });
 });
