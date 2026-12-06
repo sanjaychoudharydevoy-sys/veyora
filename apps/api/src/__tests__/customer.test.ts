@@ -13,6 +13,7 @@ let mockAddresses: any[] = [];
 let mockActivities: any[] = [];
 
 const mockAdminSessionId = new mongoose.Types.ObjectId();
+const mockAdminUserId = new mongoose.Types.ObjectId();
 const mockCustomerSessionId = new mongoose.Types.ObjectId();
 
 function mockQuery<T>(execFn: () => Promise<T> | T) {
@@ -81,6 +82,15 @@ vi.mock("../modules/auth/models/user.model", () => ({
     ),
     findById: vi.fn((id: any) => {
       const idStr = id?.toString ? id.toString() : String(id);
+      if (idStr === mockAdminUserId.toString()) {
+        return Promise.resolve({
+          _id: mockAdminUserId,
+          email: "admin@veyora.com",
+          role: "admin",
+          permissions: ["read:users", "write:users"],
+          isActive: true,
+        });
+      }
       const user = mockUsers.find((u) => u._id.toString() === idStr);
       return Promise.resolve(user || null);
     }),
@@ -351,7 +361,7 @@ describe("Phase M — Veyora Customer Management Tests", () => {
 
     adminToken = jwt.sign(
       {
-        sub: new mongoose.Types.ObjectId().toString(),
+        sub: mockAdminUserId.toString(),
         email: "admin@veyora.com",
         role: "admin",
         permissions: ["read:users", "write:users"],

@@ -11,12 +11,12 @@ Recommended implementation order prior to production launch (for Task 02+ planni
 3. **[DONE in Task 02] Fix Critical IDORs (`apps/api`):**
    - `checkout.service.ts` (`assertAddressOwnership`): Strictly isolates authenticated `userId` and guest `guestId` addresses.
    - `shipping.router.ts` & `shipping.service.ts`: `GET /shipping/orders/:orderId` requires `requireAuth` + owner/admin (`shipping:read`) verification; `GET /shipping/track/:identifier` returns `PublicShipmentTrackingDto` with zero PII.
-4. **Remove Hardcoded Cache Secret Fallbacks:** Require `INTERNAL_CACHE_SECRET` in `apps/web` and `apps/worker` (fail closed if missing in production).
-5. **Sign/Validate `x-guest-id` & Fix Auth Gaps:**
-   - Issue HMAC-signed `httpOnly` guest cookie or signed guest token; reject arbitrary `x-guest-id` spoofing.
-   - Fix `auth.service.ts` 15s refresh grace window so stolen token replay revokes the session family.
-   - Add `requirePermission` to `system.router.ts` (`/admin/settings`) and `customer.router.ts` (`/admin/customers/:id/activity`).
-   - Check `User.isActive` in `requireAuth` and revoke active `Session`s when staff are deactivated or roles change.
+4. **[DONE in Task 03] Remove Hardcoded Cache Secret Fallbacks:** Removed `"veyora_internal_revalidation_secret_dev"` fallback in `apps/web` and `apps/worker`; both fail closed.
+5. **[DONE in Task 03] Sign/Validate Guest Identity & Fix Auth/RBAC Gaps:**
+   - Issued HMAC-signed `HttpOnly` `guest_id` cookies; rejected arbitrary `x-guest-id` spoofing.
+   - Replaced 15s refresh grace hash overwrite with atomic CAS rotation + concurrent coalescing + replay revocation.
+   - Added `requirePermission` to `/admin/settings` and `/admin/customers/:id/activity`.
+   - `requireAuth` enforces `User.isActive` and fresh DB permissions; staff deactivation & role updates revoke active sessions.
 
 ## Phase 2: Concurrency, Atomicity & Business Logic Fixes (P1)
 

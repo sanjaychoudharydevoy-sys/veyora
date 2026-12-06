@@ -43,9 +43,15 @@ function verifyInternalSecret(headerSecret: string | null | undefined): boolean 
   if (!headerSecret) return false;
 
   const configuredSecret =
-    process.env.INTERNAL_CACHE_SECRET ||
-    process.env.INTERNAL_REVALIDATION_SECRET ||
-    "veyora_internal_revalidation_secret_dev";
+    process.env.INTERNAL_CACHE_SECRET || process.env.INTERNAL_REVALIDATION_SECRET;
+
+  if (
+    !configuredSecret ||
+    configuredSecret.trim().length < 16 ||
+    configuredSecret === "veyora_internal_revalidation_secret_dev"
+  ) {
+    return false;
+  }
 
   const secretBuffer = Buffer.from(configuredSecret, "utf-8");
   const headerBuffer = Buffer.from(headerSecret, "utf-8");
@@ -77,10 +83,7 @@ export async function POST(req: NextRequest) {
     req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
 
   if (!verifyInternalSecret(authHeader)) {
-    return NextResponse.json(
-      { success: false, error: "Unauthorized: invalid or missing internal cache secret" },
-      { status: 401 }
-    );
+    return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
   }
 
   // 3. Parse and validate JSON payload

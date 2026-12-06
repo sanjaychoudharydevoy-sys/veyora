@@ -5,6 +5,7 @@ import mongoose from "mongoose";
 import jwt from "jsonwebtoken";
 import { createApp } from "../app";
 import { env } from "../config/env";
+import { createSignedGuestToken } from "../modules/auth/services/guest-session.service";
 
 // In-memory data store for tests
 interface MockVariant {
@@ -202,7 +203,10 @@ function createTestToken(userId: string = new mongoose.Types.ObjectId().toString
 
 describe("Cart Module Integration & Rigorous Validation", () => {
   let app: any;
-  const guestHeader = { "x-guest-id": "test-guest-session-123" };
+  const { signedToken: testGuestToken } = createSignedGuestToken(
+    "11111111-1111-4111-8111-111111111111"
+  );
+  const guestHeader = { "x-guest-id": testGuestToken };
 
   let activeProduct: MockProduct;
   let variantProduct: MockProduct;

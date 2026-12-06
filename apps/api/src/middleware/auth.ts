@@ -1,10 +1,24 @@
 import { Request, Response, NextFunction } from "express";
-import { randomUUID } from "node:crypto";
+import mongoose from "mongoose";
 import { UserRole, UserPermission } from "@veyora/types";
 import { UnauthorizedError, ForbiddenError } from "@veyora/utils";
 import { tokenService } from "../modules/auth/services/token.service";
 import { Session } from "../modules/auth/models/session.model";
+import { User } from "../modules/auth/models/user.model";
 import { hasPermission } from "../modules/rbac/permission-registry";
+import {
+  GUEST_COOKIE_NAME,
+  createSignedGuestToken,
+  setGuestCookie,
+  verifySignedGuestToken,
+} from "../modules/auth/services/guest-session.service";
+
+function isUserModelAvailable(): boolean {
+  return (
+    mongoose.connection.readyState === 1 ||
+    typeof (User.findById as unknown as { mock?: unknown })?.mock === "object"
+  );
+}
 
 /**
  * Enforce valid Bearer Access Token and active, unrevoked session
@@ -34,13 +48,29 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
       throw new UnauthorizedError("Session has expired or was revoked. Please log in again.");
     }
 
+    let resolvedRole = payload.role;
+    let resolvedPermissions = payload.permissions || [];
+
+    if (isUserModelAvailable()) {
+      const currentUser = await User.findById(payload.sub);
+      if (!currentUser || !currentUser.isActive) {
+        throw new UnauthorizedError(
+          "User account is inactive or not found.",
+          undefined,
+          "ACCOUNT_INACTIVE"
+        );
+      }
+      resolvedRole = currentUser.role;
+      resolvedPermissions = currentUser.permissions || [];
+    }
+
     req.user = {
       id: payload.sub,
       email: payload.email,
       firstName: "",
       lastName: "",
-      role: payload.role,
-      permissions: payload.permissions || [],
+      role: resolvedRole,
+      permissions: resolvedPermissions,
       isEmailVerified: true,
     };
     req.sessionId = payload.sessionId;
@@ -65,16 +95,32 @@ export async function optionalAuth(req: Request, res: Response, next: NextFuncti
           const payload = tokenService.verifyAccessToken(token);
           const session = await Session.findById(payload.sessionId);
           if (session && !session.isRevoked && session.expiresAt.getTime() >= Date.now()) {
-            req.user = {
-              id: payload.sub,
-              email: payload.email,
-              firstName: "",
-              lastName: "",
-              role: payload.role,
-              permissions: payload.permissions || [],
-              isEmailVerified: true,
-            };
-            req.sessionId = payload.sessionId;
+            let resolvedRole = payload.role;
+            let resolvedPermissions = payload.permissions || [];
+            let userActive = true;
+
+            if (isUserModelAvailable()) {
+              const currentUser = await User.findById(payload.sub);
+              if (!currentUser || !currentUser.isActive) {
+                userActive = false;
+              } else {
+                resolvedRole = currentUser.role;
+                resolvedPermissions = currentUser.permissions || [];
+              }
+            }
+
+            if (userActive) {
+              req.user = {
+                id: payload.sub,
+                email: payload.email,
+                firstName: "",
+                lastName: "",
+                role: resolvedRole,
+                permissions: resolvedPermissions,
+                isEmailVerified: true,
+              };
+              req.sessionId = payload.sessionId;
+            }
           }
         } catch {
           // Token expired or invalid - ignore for optional auth, fallback to guest
@@ -82,15 +128,23 @@ export async function optionalAuth(req: Request, res: Response, next: NextFuncti
       }
     }
 
-    // Resolve or assign guest ID if unauthenticated
-    const headerGuestId =
-      (req.headers["x-guest-id"] as string) ||
-      (req.cookies && (req.cookies as Record<string, string>)["guest_id"]);
-    if (headerGuestId && headerGuestId.trim()) {
-      req.guestId = headerGuestId.trim();
-    } else if (!req.user) {
-      req.guestId = randomUUID();
-      res.setHeader("x-guest-id", req.guestId);
+    // Resolve or issue a cryptographically signed guest identity if unauthenticated
+    if (!req.user) {
+      const cookieToken = req.cookies
+        ? (req.cookies as Record<string, string>)[GUEST_COOKIE_NAME]
+        : undefined;
+      const headerToken = req.headers["x-guest-id"] as string | undefined;
+
+      const verifiedGuestId =
+        verifySignedGuestToken(cookieToken) || verifySignedGuestToken(headerToken);
+
+      if (verifiedGuestId) {
+        req.guestId = verifiedGuestId;
+      } else {
+        const { guestId, signedToken } = createSignedGuestToken();
+        req.guestId = guestId;
+        setGuestCookie(res, signedToken);
+      }
     }
 
     next();

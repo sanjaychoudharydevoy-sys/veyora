@@ -2,6 +2,7 @@
 import mongoose from "mongoose";
 import { Role, IRole } from "../models/role.model";
 import { User } from "../../auth/models/user.model";
+import { Session } from "../../auth/models/session.model";
 import { CreateRoleInput, RoleDto, UpdateRoleInput, ApiRbacCode } from "@veyora/types";
 import { BadRequestError, NotFoundError, ForbiddenError } from "@veyora/utils";
 import { auditLogService, LogActor } from "./audit-log.service";
@@ -308,6 +309,32 @@ export class RoleService {
     }
 
     await role.save();
+
+    if (input.permissions !== undefined) {
+      const affectedStaff = await User.find({
+        role: { $in: ["admin", "superadmin"] },
+        assignedRoles: role._id,
+      }).populate("assignedRoles");
+
+      if (affectedStaff.length > 0) {
+        const affectedIds = [];
+        for (const staffUser of affectedStaff) {
+          const rolePerms = ((staffUser.assignedRoles as any[]) || []).flatMap(
+            (r) => r?.permissions || []
+          );
+          staffUser.permissions = Array.from(
+            new Set([...rolePerms, ...(staffUser.customPermissions || [])])
+          ) as any;
+          await staffUser.save();
+          affectedIds.push(staffUser._id);
+        }
+
+        await Session.updateMany(
+          { userId: { $in: affectedIds }, isRevoked: false },
+          { isRevoked: true }
+        );
+      }
+    }
 
     await auditLogService.log(actor, "ROLE_UPDATED", "role", role._id.toString(), {
       name: role.name,

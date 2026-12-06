@@ -69,6 +69,7 @@ router.get(
   "/admin/customers/:id/activity",
   requireAuth,
   requireRole("admin", "superadmin"),
+  requirePermission("customers:read"),
   customerController.getCustomerActivity.bind(customerController)
 );
 

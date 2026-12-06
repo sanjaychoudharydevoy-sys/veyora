@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import mongoose from "mongoose";
 import { User, IUser } from "../../auth/models/user.model";
+import { Session } from "../../auth/models/session.model";
 import { Role, IRole } from "../models/role.model";
 import { passwordService } from "../../auth/services/password.service";
 import {
@@ -439,6 +440,14 @@ export class StaffService {
 
     await user.save();
 
+    if (
+      input.isActive === false ||
+      input.assignedRoleIds !== undefined ||
+      input.customPermissions !== undefined
+    ) {
+      await Session.updateMany({ userId: user._id, isRevoked: false }, { isRevoked: true });
+    }
+
     await auditLogService.log(actor, "STAFF_UPDATED", "staff", user._id.toString(), {
       email: user.email,
       ...changes,
@@ -503,6 +512,10 @@ export class StaffService {
     user.statusReason = statusReason || null;
     await user.save();
 
+    if (!isActive) {
+      await Session.updateMany({ userId: user._id, isRevoked: false }, { isRevoked: true });
+    }
+
     await auditLogService.log(
       actor,
       isActive ? "STAFF_ACTIVATED" : "STAFF_DEACTIVATED",
@@ -565,6 +578,7 @@ export class StaffService {
     }
 
     await User.findByIdAndDelete(id);
+    await Session.updateMany({ userId: user._id, isRevoked: false }, { isRevoked: true });
 
     await auditLogService.log(actor, "STAFF_DELETED", "staff", id, {
       email: user.email,

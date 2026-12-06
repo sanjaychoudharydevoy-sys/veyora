@@ -60,7 +60,8 @@ describe("Task 14 — Server Actions & Cache Revalidation", () => {
   });
 
   describe("Internal Cache Revalidation Route Handler (/api/internal/cache/revalidate)", () => {
-    const validSecret = "veyora_internal_revalidation_secret_dev";
+    const validSecret = "test_internal_cache_secret_32chars_min";
+    process.env.INTERNAL_CACHE_SECRET = validSecret;
 
     it("rejects request without internal secret with HTTP 401", async () => {
       const req = new NextRequest("http://localhost:3000/api/internal/cache/revalidate", {

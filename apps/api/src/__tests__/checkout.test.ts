@@ -5,6 +5,7 @@ import mongoose from "mongoose";
 import jwt from "jsonwebtoken";
 import { createApp } from "../app";
 import { env } from "../config/env";
+import { createSignedGuestToken } from "../modules/auth/services/guest-session.service";
 
 const mockUserASessionId = new mongoose.Types.ObjectId();
 const mockUserBSessionId = new mongoose.Types.ObjectId();
@@ -338,7 +339,10 @@ vi.mock("../modules/checkout/models/order.model", () => {
 
 describe("Phase I — Checkout & Address System Integration Tests", () => {
   let app: any;
-  const guestHeader = { "x-guest-id": "atelier-patron-guest-888" };
+  const { guestId: checkoutGuestId, signedToken: checkoutGuestToken } = createSignedGuestToken(
+    "22222222-2222-4222-8222-222222222222"
+  );
+  const guestHeader = { "x-guest-id": checkoutGuestToken };
 
   let testProduct: any;
   let testInventory: any;
@@ -384,7 +388,7 @@ describe("Phase I — Checkout & Address System Integration Tests", () => {
     // Seed guest cart with 1 kurti ($200)
     mockCarts.push({
       _id: new mongoose.Types.ObjectId(),
-      guestId: "atelier-patron-guest-888",
+      guestId: checkoutGuestId,
       items: [
         {
           _id: new mongoose.Types.ObjectId(),
@@ -442,7 +446,7 @@ describe("Phase I — Checkout & Address System Integration Tests", () => {
     it("should list addresses for guest session with canonical envelope", async () => {
       mockAddresses.push({
         _id: new mongoose.Types.ObjectId(),
-        guestId: "atelier-patron-guest-888",
+        guestId: checkoutGuestId,
         firstName: "Ananya",
         lastName: "Roy",
         street: "74 Park Street",
@@ -467,7 +471,7 @@ describe("Phase I — Checkout & Address System Integration Tests", () => {
       const addrId = new mongoose.Types.ObjectId();
       const addrDoc = {
         _id: addrId,
-        guestId: "atelier-patron-guest-888",
+        guestId: checkoutGuestId,
         firstName: "Ananya",
         lastName: "Roy",
         street: "Old Street",
@@ -500,7 +504,7 @@ describe("Phase I — Checkout & Address System Integration Tests", () => {
       const addrId = new mongoose.Types.ObjectId();
       const addrDoc = {
         _id: addrId,
-        guestId: "atelier-patron-guest-888",
+        guestId: checkoutGuestId,
         firstName: "Ananya",
         lastName: "Roy",
         street: "Park Street",
@@ -570,7 +574,7 @@ describe("Phase I — Checkout & Address System Integration Tests", () => {
       const addrId = new mongoose.Types.ObjectId();
       const addrDoc = {
         _id: addrId,
-        guestId: "atelier-patron-guest-888",
+        guestId: checkoutGuestId,
         firstName: "Ananya",
         lastName: "Roy",
         street: "Park Street",
@@ -685,17 +689,20 @@ describe("Phase I — Checkout & Address System Integration Tests", () => {
       it("5. prevents Guest A from updating or deleting Guest B's address", async () => {
         const addr = makeAddr({ userId: null, guestId: "guest-b" });
         mockAddresses.push(addr);
+        const guestAToken = createSignedGuestToken(
+          "33333333-3333-4333-8333-333333333333"
+        ).signedToken;
 
         const updateRes = await request(app)
           .put(`/api/v1/addresses/${addr._id.toString()}`)
-          .set("x-guest-id", "guest-a")
+          .set("x-guest-id", guestAToken)
           .send({ street: "Tampered" });
         expect(updateRes.status).toBe(400);
         expect(updateRes.body.code).toBe("CUSTOMER_ADDRESS_UNAUTHORIZED");
 
         const deleteRes = await request(app)
           .delete(`/api/v1/addresses/${addr._id.toString()}`)
-          .set("x-guest-id", "guest-a");
+          .set("x-guest-id", guestAToken);
         expect(deleteRes.status).toBe(400);
         expect(deleteRes.body.code).toBe("CUSTOMER_ADDRESS_UNAUTHORIZED");
       });
@@ -703,35 +710,38 @@ describe("Phase I — Checkout & Address System Integration Tests", () => {
       it("6. prevents guest from updating or deleting an authenticated user's address", async () => {
         const addr = makeAddr({ userId: userAId, guestId: null });
         mockAddresses.push(addr);
+        const attackerToken = createSignedGuestToken(
+          "44444444-4444-4444-8444-444444444444"
+        ).signedToken;
 
         const updateRes = await request(app)
           .put(`/api/v1/addresses/${addr._id.toString()}`)
-          .set("x-guest-id", "guest-attacker")
+          .set("x-guest-id", attackerToken)
           .send({ street: "Tampered" });
         expect(updateRes.status).toBe(400);
         expect(updateRes.body.code).toBe("CUSTOMER_ADDRESS_UNAUTHORIZED");
 
         const deleteRes = await request(app)
           .delete(`/api/v1/addresses/${addr._id.toString()}`)
-          .set("x-guest-id", "guest-attacker");
+          .set("x-guest-id", attackerToken);
         expect(deleteRes.status).toBe(400);
         expect(deleteRes.body.code).toBe("CUSTOMER_ADDRESS_UNAUTHORIZED");
       });
 
       it("7. allows valid guest to update and delete their own address", async () => {
-        const addr = makeAddr({ userId: null, guestId: "guest-owner-1" });
+        const addr = makeAddr({ userId: null, guestId: checkoutGuestId });
         mockAddresses.push(addr);
 
         const updateRes = await request(app)
           .put(`/api/v1/addresses/${addr._id.toString()}`)
-          .set("x-guest-id", "guest-owner-1")
+          .set(guestHeader)
           .send({ street: "Guest Updated Street" });
         expect(updateRes.status).toBe(200);
         expect(updateRes.body.data.street).toBe("Guest Updated Street");
 
         const deleteRes = await request(app)
           .delete(`/api/v1/addresses/${addr._id.toString()}`)
-          .set("x-guest-id", "guest-owner-1");
+          .set(guestHeader);
         expect(deleteRes.status).toBe(200);
         expect(mockAddresses.length).toBe(0);
       });
@@ -915,7 +925,7 @@ describe("Phase I — Checkout & Address System Integration Tests", () => {
       mockOrders.push({
         _id: orderId,
         orderNumber: "VY-ORD-999999",
-        guestId: "atelier-patron-guest-888",
+        guestId: checkoutGuestId,
         customerEmail: "patron@haute-couture.com",
         customerName: "Ananya Roy",
         items: [],

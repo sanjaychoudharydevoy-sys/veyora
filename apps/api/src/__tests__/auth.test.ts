@@ -152,6 +152,28 @@ vi.mock("../modules/auth/models/session.model", () => ({
       const idStr = id?.toString();
       return mockSessions.find((s) => s._id.toString() === idStr) || null;
     }),
+    findOneAndUpdate: vi.fn(
+      async (
+        filter: { _id?: unknown; refreshTokenHash?: string; isRevoked?: boolean },
+        update: { $set?: { isRevoked?: boolean } }
+      ) => {
+        const idStr = filter._id?.toString();
+        const found = mockSessions.find((s) => {
+          if (idStr && s._id.toString() !== idStr) return false;
+          if (filter.refreshTokenHash && s.refreshTokenHash !== filter.refreshTokenHash) {
+            return false;
+          }
+          if (filter.isRevoked !== undefined && s.isRevoked !== filter.isRevoked) return false;
+          if (s.expiresAt.getTime() <= Date.now()) return false;
+          return true;
+        });
+        if (!found) return null;
+        if (update.$set?.isRevoked !== undefined) {
+          found.isRevoked = update.$set.isRevoked;
+        }
+        return found;
+      }
+    ),
     find: vi.fn((query: { userId?: unknown; isRevoked?: boolean }) => {
       const userIdStr = query.userId?.toString();
       const filtered = mockSessions.filter((s) => {

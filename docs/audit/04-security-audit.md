@@ -43,31 +43,27 @@ All findings below are verified directly against source files. No actual secrets
 
 ---
 
-## High Findings
+## High Findings (Resolved on `fix/task-03-auth-security`)
 
-5. **Hardcoded Fallback Secret for Internal Cache Revalidation**
-   - **Location:** [apps/web/src/app/api/internal/cache/revalidate/route.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/web/src/app/api/internal/cache/revalidate/route.ts) (L45-48), [apps/worker/src/infrastructure/cache/cache-revalidator.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/worker/src/infrastructure/cache/cache-revalidator.ts) (L28-30)
-   - **Evidence:** Both default to `"veyora_internal_revalidation_secret_dev"` if `INTERNAL_CACHE_SECRET` and `INTERNAL_REVALIDATION_SECRET` are unset.
-   - **Impact:** Anyone can forge `x-internal-secret` to trigger arbitrary Next.js cache revalidations if the env var is omitted in production.
+5. **[FIXED] Hardcoded Fallback Secret for Internal Cache Revalidation**
+   - **Location:** [revalidate/route.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/web/src/app/api/internal/cache/revalidate/route.ts), [cache-revalidator.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/worker/src/infrastructure/cache/cache-revalidator.ts)
+   - **Mitigation:** Removed `"veyora_internal_revalidation_secret_dev"` fallback; both fail closed on missing/weak/legacy secrets.
 
-6. **Unsanitized / Unsigned Guest Session Identifier (`x-guest-id`)**
-   - **Location:** [apps/api/src/middleware/auth.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/api/src/middleware/auth.ts) (`optionalAuth` L86-94)
-   - **Evidence:** Accepts arbitrary `req.headers["x-guest-id"]` or `req.cookies["guest_id"]` without HMAC signature, format validation, or entropy checks.
-   - **Impact:** Attackers can impersonate any guest session to read/modify guest carts, addresses, or orders.
+6. **[FIXED] Unsanitized / Unsigned Guest Session Identifier (`x-guest-id`)**
+   - **Location:** [auth.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/api/src/middleware/auth.ts), [guest-session.service.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/api/src/modules/auth/services/guest-session.service.ts), [api-client.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/web/src/lib/api/api-client.ts)
+   - **Mitigation:** Replaced raw `x-guest-id` trust with HMAC-SHA256 signed `HttpOnly` `guest_id` cookies verified via `timingSafeEqual`; cleared on login/verifyEmail after cart association.
 
-7. **Refresh Token 15s Grace Window Replay & Race Vulnerability**
-   - **Location:** [apps/api/src/modules/auth/services/auth.service.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/api/src/modules/auth/services/auth.service.ts) (`refreshTokens` L357-390)
-   - **Evidence:** Presenting a revoked refresh token within 15s of rotation finds the `activeSession` in the same `familyId` and overwrites `activeSession.refreshTokenHash`.
-   - **Impact:** A stolen refresh token replayed within 15s mints new tokens instead of triggering family-wide revocation.
+7. **[FIXED] Refresh Token 15s Grace Window Replay & Race Vulnerability**
+   - **Location:** [auth.service.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/api/src/modules/auth/services/auth.service.ts)
+   - **Mitigation:** Replaced hash-overwriting grace window with atomic CAS (`Session.findOneAndUpdate`), single-flight concurrent coalescing, 5s read-only unrotated result cache, and immediate family-wide revocation on replay.
 
-8. **Missing Granular Permission Checks on Admin Routes**
-   - **Location:** [apps/api/src/modules/system/system.router.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/api/src/modules/system/system.router.ts) (L13-26), [apps/api/src/modules/customer/customer.router.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/api/src/modules/customer/customer.router.ts) (L68-73)
-   - **Evidence:** `GET/PUT /admin/settings` only checks `requireRole("admin", "superadmin")` without `requirePermission("settings:read" | "settings:write")`. `GET /admin/customers/:id/activity` omits `requirePermission("customers:read")`.
-   - **Impact:** Horizontal privilege escalation across staff roles (e.g., support staff modifying global store settings).
+8. **[FIXED] Missing Granular Permission Checks on Admin Routes**
+   - **Location:** [system.router.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/api/src/modules/system/system.router.ts), [customer.router.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/api/src/modules/customer/customer.router.ts)
+   - **Mitigation:** Added `requirePermission("settings:read")`, `requirePermission("settings:write")`, and `requirePermission("customers:read")`.
 
-9. **Stale JWT Permissions & Unrevoked Sessions on Staff Deactivation / Role Edit**
-   - **Location:** [apps/api/src/middleware/auth.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/api/src/middleware/auth.ts) (`requireAuth` L12-52), [staff.service.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/api/src/modules/rbac/services/staff.service.ts) (L438), [role.service.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/api/src/modules/rbac/services/role.service.ts) (L310)
-   - **Evidence:** `requireAuth` trusts JWT `payload.permissions` and does not check `User.isActive`; `updateStaff` does not revoke active `Session`s on deactivation.
+9. **[FIXED] Stale JWT Permissions & Unrevoked Sessions on Staff Deactivation / Role Edit**
+   - **Location:** [auth.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/api/src/middleware/auth.ts), [staff.service.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/api/src/modules/rbac/services/staff.service.ts), [role.service.ts](file:///c:/Users/Sanjay/Desktop/veyora/apps/api/src/modules/rbac/services/role.service.ts)
+   - **Mitigation:** `requireAuth` checks `User.isActive` and loads fresh DB permissions; deactivation and role/permission changes revoke active `Session`s immediately.
 
 10. **Non-Atomic Inventory & Concurrent Refund Races**
     - **Location:** `checkout.service.ts:458-530`, `inventory.service.ts:162-384`, `payment.service.ts:485-585`
