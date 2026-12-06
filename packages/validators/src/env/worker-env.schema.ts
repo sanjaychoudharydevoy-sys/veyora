@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isPlaceholderSecret } from "./env-helpers";
 
 /**
  * Background Worker Environment Schema
@@ -39,6 +40,42 @@ export const workerEnvSchema = z
         code: z.ZodIssueCode.custom,
         path: ["INTERNAL_CACHE_SECRET"],
         message: "INTERNAL_CACHE_SECRET cannot use the legacy hardcoded dev secret",
+      });
+    }
+
+    if (data.NODE_ENV !== "test") {
+      for (const key of [
+        "INTERNAL_CACHE_SECRET",
+        "RESEND_API_KEY",
+        "BREVO_API_KEY",
+        "SMTP_PASSWORD",
+      ] as const) {
+        if (isPlaceholderSecret(data[key])) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [key],
+            message: `${key} cannot use a template placeholder value`,
+          });
+        }
+      }
+    }
+
+    if (
+      (data.NODE_ENV === "production" || data.NODE_ENV === "staging") &&
+      !data.INTERNAL_CACHE_SECRET
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["INTERNAL_CACHE_SECRET"],
+        message: `${data.NODE_ENV} environment requires INTERNAL_CACHE_SECRET`,
+      });
+    }
+
+    if (data.SMTP_HOST && (!data.SMTP_EMAIL || !data.SMTP_PASSWORD)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["SMTP_HOST"],
+        message: "SMTP_HOST requires both SMTP_EMAIL and SMTP_PASSWORD to be set",
       });
     }
   });

@@ -49,3 +49,25 @@ export function createRedisConnection(): Redis {
 }
 
 export const redisConnection = createRedisConnection();
+
+/**
+ * Verifies Redis connectivity before registering workers or emitting WORKER_READY.
+ */
+export async function ensureRedisReady(
+  client: Redis = redisConnection,
+  timeoutMs = 5000
+): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      client.ping(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`Redis readiness check timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}

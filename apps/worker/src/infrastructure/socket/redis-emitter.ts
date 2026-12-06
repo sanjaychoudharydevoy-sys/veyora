@@ -1,18 +1,29 @@
 import { Emitter } from "@socket.io/redis-emitter";
+import Redis from "ioredis";
 import { createRedisConnection } from "../../queues/connection";
 import { logger } from "@veyora/utils";
 import { SOCKET_ROOMS, SOCKET_EVENTS } from "@veyora/config";
 import { NotificationDto } from "@veyora/types";
 
 let emitterInstance: Emitter | null = null;
+let emitterRedisClient: Redis | null = null;
 
 export function getRedisEmitter(): Emitter {
   if (!emitterInstance) {
-    const client = createRedisConnection();
-    emitterInstance = new Emitter(client);
+    emitterRedisClient = createRedisConnection();
+    emitterInstance = new Emitter(emitterRedisClient);
     logger.info("WORKER_SOCKET", "Redis Socket.IO Emitter initialized for cross-process events");
   }
   return emitterInstance;
+}
+
+export async function closeRedisEmitter(): Promise<void> {
+  if (emitterRedisClient) {
+    await emitterRedisClient.quit();
+    emitterRedisClient = null;
+    emitterInstance = null;
+    logger.info("WORKER_SOCKET", "Redis Socket.IO Emitter connection closed");
+  }
 }
 
 export const workerSocketEmitter = {

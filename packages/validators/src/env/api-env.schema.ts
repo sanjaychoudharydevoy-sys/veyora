@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isPlaceholderSecret } from "./env-helpers";
 
 /**
  * API Service Environment Schema
@@ -67,6 +68,28 @@ export const apiEnvSchema = z
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV !== "test") {
+      const secretKeys = [
+        "COOKIE_SECRET",
+        "JWT_ACCESS_SECRET",
+        "JWT_REFRESH_SECRET",
+        "RAZORPAY_KEY_ID",
+        "RAZORPAY_KEY_SECRET",
+        "RAZORPAY_WEBHOOK_SECRET",
+        "CLOUDINARY_CLOUD_NAME",
+        "CLOUDINARY_API_KEY",
+        "CLOUDINARY_API_SECRET",
+      ] as const;
+
+      for (const key of secretKeys) {
+        if (isPlaceholderSecret(data[key])) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [key],
+            message: `${key} cannot use a template placeholder value`,
+          });
+        }
+      }
+
       const razorpayDefaults = [
         ["RAZORPAY_KEY_ID", "rzp_test_U3As5vXTcofA3X"],
         ["RAZORPAY_KEY_SECRET", "uNn0vIaNUov5gtKr6fl6cVUo"],
@@ -85,19 +108,19 @@ export const apiEnvSchema = z
     }
 
     if (data.RAZORPAY_MODE === "live") {
-      if (data.RAZORPAY_KEY_ID.startsWith("rzp_test_")) {
+      if (!data.RAZORPAY_KEY_ID.startsWith("rzp_live_")) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ["RAZORPAY_KEY_ID"],
-          message: "RAZORPAY_MODE=live cannot use a Razorpay test key (rzp_test_*)",
+          message: "RAZORPAY_MODE=live requires a Razorpay live key (rzp_live_*)",
         });
       }
     } else if (data.RAZORPAY_MODE === "test" && data.NODE_ENV !== "test") {
-      if (data.RAZORPAY_KEY_ID.startsWith("rzp_live_")) {
+      if (!data.RAZORPAY_KEY_ID.startsWith("rzp_test_")) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ["RAZORPAY_KEY_ID"],
-          message: "RAZORPAY_MODE=test cannot use a Razorpay live key (rzp_live_*)",
+          message: "RAZORPAY_MODE=test requires a Razorpay test key (rzp_test_*)",
         });
       }
     }

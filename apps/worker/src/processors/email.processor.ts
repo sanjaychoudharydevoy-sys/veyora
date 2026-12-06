@@ -8,6 +8,13 @@ import { EmailDeliveryModel } from "../models/email-delivery.model";
 
 let cachedTransporter: Transporter | null = null;
 
+export function closeEmailTransporter(): void {
+  if (cachedTransporter) {
+    cachedTransporter.close();
+    cachedTransporter = null;
+  }
+}
+
 export function isWorkerSmtpConfigured(): boolean {
   return Boolean(
     env.RESEND_API_KEY ||
