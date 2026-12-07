@@ -27,7 +27,7 @@ import {
 } from "@/components/ui/form";
 import { notifyApiError, notifyApiSuccess } from "@/lib/notifications";
 import { ApiClientError } from "@/lib/api/api-client";
-import { Mail, LoaderCircle, ArrowLeft } from "lucide-react";
+import { Mail, Loader, ArrowLeft } from "lucide-react";
 
 export default function ForgotPasswordPage() {
   const router = useRouter();
