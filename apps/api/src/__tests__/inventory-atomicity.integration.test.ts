@@ -2465,5 +2465,75 @@ describe.skipIf(!runRealInfra)(
       await Inventory.deleteMany({ _id: { $in: cleanupInvIds } });
       await Product.deleteMany({ _id: { $in: cleanupProductIds } });
     });
+
+    it("Task 05.5: strict external session requires active transaction, preserves owner lifecycle, and keeps non-strict fallback intact", async () => {
+      const extSku = `T055-EXTTX-${Date.now()}`;
+      const { product: extProd, inventory: extInv } = await createProductAndInventory({
+        sku: extSku,
+        onHand: 10,
+        reserved: 0,
+      });
+
+      // 1. Inactive external session must fail closed under strict mode and not run callback
+      const idleSession = await mongoose.startSession();
+      let strictCallbackRan = false;
+      try {
+        await expect(
+          inventoryService.runInStrictInventoryTransaction(async () => {
+            strictCallbackRan = true;
+            return "should-not-run";
+          }, idleSession)
+        ).rejects.toMatchObject({
+          statusCode: 503,
+          code: "INVENTORY_TRANSACTION_UNAVAILABLE",
+        });
+        expect(strictCallbackRan).toBe(false);
+
+        // Non-strict mode preserves existing external-session support
+        let nonStrictRan = false;
+        await inventoryService.runInInventoryTransaction(async (s) => {
+          nonStrictRan = true;
+          expect(s).toBe(idleSession);
+        }, idleSession);
+        expect(nonStrictRan).toBe(true);
+      } finally {
+        await idleSession.endSession();
+      }
+
+      // 2. Active external transaction succeeds, does not auto-commit/abort, and owner can commit
+      const commitSession = await mongoose.startSession();
+      commitSession.startTransaction();
+      try {
+        await inventoryService.runInStrictInventoryTransaction(async (s) => {
+          expect(s).toBe(commitSession);
+          expect(s.inTransaction()).toBe(true);
+          await Inventory.updateOne({ _id: extInv._id }, { $inc: { onHand: 5 } }, { session: s });
+        }, commitSession);
+
+        // Owner still controls transaction lifecycle
+        expect(commitSession.inTransaction()).toBe(true);
+        await commitSession.commitTransaction();
+      } finally {
+        await commitSession.endSession();
+      }
+      expect((await Inventory.findById(extInv._id))?.onHand).toBe(15);
+
+      // 3. Active external transaction owner can abort normally and roll back writes
+      const abortSession = await mongoose.startSession();
+      abortSession.startTransaction();
+      try {
+        await inventoryService.runInStrictInventoryTransaction(async (s) => {
+          await Inventory.updateOne({ _id: extInv._id }, { $inc: { onHand: 10 } }, { session: s });
+        }, abortSession);
+        expect(abortSession.inTransaction()).toBe(true);
+        await abortSession.abortTransaction();
+      } finally {
+        await abortSession.endSession();
+      }
+      expect((await Inventory.findById(extInv._id))?.onHand).toBe(15);
+
+      await Inventory.deleteMany({ _id: extInv._id });
+      await Product.deleteMany({ _id: extProd._id });
+    });
   }
 );

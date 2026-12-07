@@ -134,6 +134,18 @@ export class InventoryService {
     options?: { requireTransaction?: boolean }
   ): Promise<T> {
     if (externalSession) {
+      if (options?.requireTransaction) {
+        const inTx =
+          typeof externalSession.inTransaction === "function" &&
+          externalSession.inTransaction() === true;
+        if (!inTx) {
+          throw new AppError(
+            "External MongoDB session must be inside an active transaction for strict inventory operations.",
+            503,
+            "INVENTORY_TRANSACTION_UNAVAILABLE"
+          );
+        }
+      }
       return operation(externalSession);
     }
 
