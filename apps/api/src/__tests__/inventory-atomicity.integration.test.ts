@@ -760,7 +760,12 @@ describe.skipIf(!runRealInfra)(
       // Explicit auditable historical recovery allows safe cancellation afterwards
       await inventoryReconciliationService.reconcileHistoricalOrderStockAllocation(
         unkMissOrder._id.toString(),
-        { dryRun: false, source: "legacy_product", reason: "Verified pre-Task05 legacy order" }
+        {
+          dryRun: false,
+          actor: admin.id,
+          mappings: [{ sku: unkMissSku, source: "legacy_product" }],
+          reason: "Verified pre-Task05 legacy order",
+        }
       );
       await checkoutService.cancelOrder(
         unkMissOrder._id.toString(),
@@ -821,7 +826,7 @@ describe.skipIf(!runRealInfra)(
       });
       await expect(
         checkoutService.updateOrderStatus(unkInvOrder._id.toString(), "shipped", admin)
-      ).rejects.toThrow(/StockReservation/i);
+      ).rejects.toThrow(/stockAllocationSource/i);
       await expect(
         checkoutService.cancelOrder(
           unkInvOrder._id.toString(),
@@ -830,7 +835,7 @@ describe.skipIf(!runRealInfra)(
           "Cancel unki",
           true
         )
-      ).rejects.toThrow(/StockReservation/i);
+      ).rejects.toThrow(/stockAllocationSource/i);
       expect((await Inventory.findById(unkInvDoc._id))?.reserved).toBe(2);
 
       // C. StockReservation identity mismatch checks (inventoryId, productId, variantId, quantity)
@@ -1004,7 +1009,7 @@ describe.skipIf(!runRealInfra)(
         )
       ).toBe(true);
 
-      // F. Concurrent adjustments with same idempotencyKey cannot double-apply
+      // F. Concurrent adjustments with same idempotencyKey both fulfill with authoritative balance
       const idemAdjSku = `CONCADJ-${Date.now()}`;
       const { product: idemAdjProd, inventory: idemAdjInv } = await createProductAndInventory({
         sku: idemAdjSku,
@@ -1012,7 +1017,7 @@ describe.skipIf(!runRealInfra)(
         reserved: 0,
       });
       const sharedAdjKey = `adj_concurrent_same_${Date.now()}`;
-      await Promise.allSettled([
+      const [adj1, adj2] = await Promise.all([
         inventoryService.adjustStock({
           sku: idemAdjSku,
           type: "increase",
@@ -1028,8 +1033,39 @@ describe.skipIf(!runRealInfra)(
           idempotencyKey: sharedAdjKey,
         }),
       ]);
+      expect(adj1.onHand).toBe(15);
+      expect(adj2.onHand).toBe(15);
       expect((await Inventory.findById(idemAdjInv._id))?.onHand).toBe(15);
       expect(await StockMovement.countDocuments({ operationKey: `adjust:${sharedAdjKey}` })).toBe(
+        1
+      );
+
+      // Concurrent same idempotencyKey with conflicting payload rejects the mismatch
+      const conflictAdjKey = `adj_concurrent_conflict_${Date.now()}`;
+      const conflictResults = await Promise.allSettled([
+        inventoryService.adjustStock({
+          sku: idemAdjSku,
+          type: "increase",
+          quantity: 3,
+          reason: "Concurrent conflict A",
+          idempotencyKey: conflictAdjKey,
+        }),
+        inventoryService.adjustStock({
+          sku: idemAdjSku,
+          type: "increase",
+          quantity: 7,
+          reason: "Concurrent conflict B",
+          idempotencyKey: conflictAdjKey,
+        }),
+      ]);
+      const fulfilledAdj = conflictResults.filter((r) => r.status === "fulfilled");
+      const rejectedAdj = conflictResults.filter((r) => r.status === "rejected");
+      expect(fulfilledAdj).toHaveLength(1);
+      expect(rejectedAdj).toHaveLength(1);
+      expect(String((rejectedAdj[0] as PromiseRejectedResult).reason?.message || "")).toMatch(
+        /different stock adjustment/i
+      );
+      expect(await StockMovement.countDocuments({ operationKey: `adjust:${conflictAdjKey}` })).toBe(
         1
       );
 
@@ -1061,6 +1097,619 @@ describe.skipIf(!runRealInfra)(
             idemAdjProd._id,
           ],
         },
+      });
+    });
+
+    it("Task 05.2: stockAllocationSource remains authoritative even when trackQuantity changes after checkout", async () => {
+      const adminId = new mongoose.Types.ObjectId().toString();
+      const adminActor = { id: adminId, role: "admin" };
+      const createdProductIds: mongoose.Types.ObjectId[] = [];
+      const createdOrderIds: mongoose.Types.ObjectId[] = [];
+      const createdCartKeys: string[] = [];
+      const createdSkus: string[] = [];
+
+      // 1. Legacy product (variant) order: Product.trackQuantity becomes false after checkout
+      const legVarSku = `T052-LEGVAR-${Date.now()}`;
+      createdSkus.push(legVarSku);
+      const { product: legVarProd } = await createProductAndInventory({
+        sku: legVarSku,
+        onHand: 10,
+        createInventory: false,
+        withVariant: true,
+      });
+      createdProductIds.push(legVarProd._id);
+      const legVariantId = (legVarProd.variants[0] as any)!._id;
+
+      const legUser = new mongoose.Types.ObjectId().toString();
+      createdCartKeys.push(`user:${legUser}`);
+      await Cart.create({
+        userId: new mongoose.Types.ObjectId(legUser),
+        ownerKey: `user:${legUser}`,
+        items: [
+          {
+            id: "t052_leg_1",
+            productId: legVarProd._id,
+            variantId: legVariantId,
+            sku: legVarSku,
+            title: legVarProd.title,
+            price: 1000,
+            addedPrice: 1000,
+            quantity: 3,
+            subtotal: 3000,
+          },
+        ],
+        subtotal: 3000,
+        discount: 0,
+        total: 3000,
+      });
+      const legOrder = await checkoutService.createOrder(legUser, undefined, {
+        customerEmail: "t052leg@veyora.test",
+        customerName: "T052 Leg",
+        shippingAddress: {
+          firstName: "T052",
+          lastName: "Leg",
+          street: "Street 1",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+        shippingMethod: "standard",
+        sameAsShipping: true,
+        idempotencyKey: `idem_legvar_${Date.now()}`,
+      });
+      createdOrderIds.push(new mongoose.Types.ObjectId(legOrder.id));
+      expect((await Product.findById(legVarProd._id))?.variants[0]?.stock).toBe(7);
+
+      // Disable trackQuantity on Product AFTER checkout
+      await Product.updateOne({ _id: legVarProd._id }, { $set: { trackQuantity: false } });
+
+      // Cancel must still restore legacy variant stock (7 -> 10)
+      await checkoutService.cancelOrder(
+        legOrder.id,
+        adminId,
+        undefined,
+        "Cancel after untracked",
+        true
+      );
+      const restoredLegProd = await Product.findById(legVarProd._id);
+      expect(restoredLegProd?.variants[0]?.stock).toBe(10);
+      expect(restoredLegProd?.stock).toBe(10);
+
+      // 2. Legacy order backfilled into Inventory after checkout + trackQuantity toggled false
+      const bfLegSku = `T052-BFLEG-${Date.now()}`;
+      createdSkus.push(bfLegSku);
+      const { product: bfLegProd } = await createProductAndInventory({
+        sku: bfLegSku,
+        onHand: 12,
+        createInventory: false,
+      });
+      createdProductIds.push(bfLegProd._id);
+
+      const bfUser = new mongoose.Types.ObjectId().toString();
+      createdCartKeys.push(`user:${bfUser}`);
+      await Cart.create({
+        userId: new mongoose.Types.ObjectId(bfUser),
+        ownerKey: `user:${bfUser}`,
+        items: [
+          {
+            id: "t052_bf_1",
+            productId: bfLegProd._id,
+            sku: bfLegSku,
+            title: bfLegProd.title,
+            price: 1000,
+            addedPrice: 1000,
+            quantity: 4,
+            subtotal: 4000,
+          },
+        ],
+        subtotal: 4000,
+        discount: 0,
+        total: 4000,
+      });
+      const bfOrder = await checkoutService.createOrder(bfUser, undefined, {
+        customerEmail: "t052bf@veyora.test",
+        customerName: "T052 BF",
+        shippingAddress: {
+          firstName: "T052",
+          lastName: "BF",
+          street: "Street 1",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+        shippingMethod: "standard",
+        sameAsShipping: true,
+        idempotencyKey: `idem_bfleg_${Date.now()}`,
+      });
+      createdOrderIds.push(new mongoose.Types.ObjectId(bfOrder.id));
+
+      // Backfill creates Inventory with onHand=8, reserved=0, then disable trackQuantity on both
+      await inventoryReconciliationService.backfillLegacyInventory({ dryRun: false });
+      await Product.updateOne({ _id: bfLegProd._id }, { $set: { trackQuantity: false } });
+      await Inventory.updateOne({ sku: bfLegSku }, { $set: { trackQuantity: false } });
+
+      await checkoutService.cancelOrder(bfOrder.id, adminId, undefined, "Cancel backfilled", true);
+      const bfInvAfter = await Inventory.findOne({ sku: bfLegSku });
+      expect(bfInvAfter?.onHand).toBe(12);
+      expect(bfInvAfter?.reserved).toBe(0);
+      expect((await Product.findById(bfLegProd._id))?.stock).toBe(12);
+      expect(
+        await StockMovement.countDocuments({
+          operationKey: `legacy-release:${bfOrder.id}:${bfLegSku}`,
+        })
+      ).toBe(1);
+
+      // 3. Inventory-backed order: Inventory.trackQuantity toggled false after checkout -> commit & release still execute
+      const invShipSku = `T052-INVSHIP-${Date.now()}`;
+      const invRelSku = `T052-INVREL-${Date.now()}`;
+      createdSkus.push(invShipSku, invRelSku);
+      const { product: shipProd, inventory: shipInv } = await createProductAndInventory({
+        sku: invShipSku,
+        onHand: 10,
+        reserved: 0,
+      });
+      const { product: relProd, inventory: relInv } = await createProductAndInventory({
+        sku: invRelSku,
+        onHand: 10,
+        reserved: 0,
+      });
+      createdProductIds.push(shipProd._id, relProd._id);
+
+      const invUser = new mongoose.Types.ObjectId().toString();
+      createdCartKeys.push(`user:${invUser}`);
+      await Cart.create({
+        userId: new mongoose.Types.ObjectId(invUser),
+        ownerKey: `user:${invUser}`,
+        items: [
+          {
+            id: "t052_inv_1",
+            productId: shipProd._id,
+            sku: invShipSku,
+            title: shipProd.title,
+            price: 1000,
+            addedPrice: 1000,
+            quantity: 2,
+            subtotal: 2000,
+          },
+        ],
+        subtotal: 2000,
+        discount: 0,
+        total: 2000,
+      });
+      const shipOrder = await checkoutService.createOrder(invUser, undefined, {
+        customerEmail: "t052inv1@veyora.test",
+        customerName: "T052 Inv1",
+        shippingAddress: {
+          firstName: "T052",
+          lastName: "Inv1",
+          street: "Street 1",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+        shippingMethod: "standard",
+        sameAsShipping: true,
+        idempotencyKey: `idem_invship_${Date.now()}`,
+      });
+      createdOrderIds.push(new mongoose.Types.ObjectId(shipOrder.id));
+
+      const invRelUser = new mongoose.Types.ObjectId().toString();
+      createdCartKeys.push(`user:${invRelUser}`);
+      await Cart.create({
+        userId: new mongoose.Types.ObjectId(invRelUser),
+        ownerKey: `user:${invRelUser}`,
+        items: [
+          {
+            id: "t052_inv_2",
+            productId: relProd._id,
+            sku: invRelSku,
+            title: relProd.title,
+            price: 1000,
+            addedPrice: 1000,
+            quantity: 3,
+            subtotal: 3000,
+          },
+        ],
+        subtotal: 3000,
+        discount: 0,
+        total: 3000,
+      });
+      const relOrder = await checkoutService.createOrder(invRelUser, undefined, {
+        customerEmail: "t052inv2@veyora.test",
+        customerName: "T052 Inv2",
+        shippingAddress: {
+          firstName: "T052",
+          lastName: "Inv2",
+          street: "Street 1",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+        shippingMethod: "standard",
+        sameAsShipping: true,
+        idempotencyKey: `idem_invrel_${Date.now()}`,
+      });
+      createdOrderIds.push(new mongoose.Types.ObjectId(relOrder.id));
+
+      // Disable Inventory.trackQuantity AFTER checkout
+      await Inventory.updateMany(
+        { _id: { $in: [shipInv._id, relInv._id] } },
+        { $set: { trackQuantity: false } }
+      );
+
+      await checkoutService.updateOrderStatus(shipOrder.id, "confirmed", adminActor, {
+        reason: "Confirm",
+      });
+      await checkoutService.updateOrderStatus(shipOrder.id, "processing", adminActor, {
+        reason: "Process",
+      });
+      await checkoutService.updateOrderStatus(shipOrder.id, "shipped", adminActor, {
+        reason: "Ship",
+      });
+
+      const committedInv = await Inventory.findById(shipInv._id);
+      expect(committedInv?.onHand).toBe(8);
+      expect(committedInv?.reserved).toBe(0);
+      expect((await Product.findById(shipProd._id))?.stock).toBe(8);
+      expect(
+        (await StockReservation.findOne({ referenceId: shipOrder.id, sku: invShipSku }))?.status
+      ).toBe("committed");
+      expect(
+        await StockMovement.countDocuments({
+          referenceId: shipOrder.id,
+          type: "reservation_commit",
+        })
+      ).toBe(1);
+
+      await checkoutService.cancelOrder(relOrder.id, adminId, undefined, "Cancel inv", true);
+      const releasedInv = await Inventory.findById(relInv._id);
+      expect(releasedInv?.onHand).toBe(10);
+      expect(releasedInv?.reserved).toBe(0);
+      expect(
+        (await StockReservation.findOne({ referenceId: relOrder.id, sku: invRelSku }))?.status
+      ).toBe("released");
+      expect(
+        await StockMovement.countDocuments({
+          referenceId: relOrder.id,
+          type: "reservation_release",
+        })
+      ).toBe(1);
+
+      // 4. Untracked order remains untracked even if trackQuantity becomes true later
+      const untSku = `T052-UNT-${Date.now()}`;
+      createdSkus.push(untSku);
+      const { product: untProd, inventory: untInv } = await createProductAndInventory({
+        sku: untSku,
+        onHand: 10,
+        reserved: 0,
+        trackQuantity: false,
+      });
+      createdProductIds.push(untProd._id);
+      const untUser = new mongoose.Types.ObjectId().toString();
+      createdCartKeys.push(`user:${untUser}`);
+      await Cart.create({
+        userId: new mongoose.Types.ObjectId(untUser),
+        ownerKey: `user:${untUser}`,
+        items: [
+          {
+            id: "t052_unt_1",
+            productId: untProd._id,
+            sku: untSku,
+            title: untProd.title,
+            price: 1000,
+            addedPrice: 1000,
+            quantity: 2,
+            subtotal: 2000,
+          },
+        ],
+        subtotal: 2000,
+        discount: 0,
+        total: 2000,
+      });
+      const untOrder = await checkoutService.createOrder(untUser, undefined, {
+        customerEmail: "t052unt@veyora.test",
+        customerName: "T052 Unt",
+        shippingAddress: {
+          firstName: "T052",
+          lastName: "Unt",
+          street: "Street 1",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+        shippingMethod: "standard",
+        sameAsShipping: true,
+        idempotencyKey: `idem_unt_${Date.now()}`,
+      });
+      createdOrderIds.push(new mongoose.Types.ObjectId(untOrder.id));
+
+      await Product.updateOne({ _id: untProd._id }, { $set: { trackQuantity: true } });
+      await Inventory.updateOne({ _id: untInv._id }, { $set: { trackQuantity: true } });
+      await checkoutService.cancelOrder(untOrder.id, adminId, undefined, "Cancel untracked", true);
+      expect((await Inventory.findById(untInv._id))?.onHand).toBe(10);
+      expect((await Product.findById(untProd._id))?.stock).toBe(10);
+
+      // 5. Historical order with undefined stockAllocationSource fails closed even when trackQuantity is false
+      const unkHistOrder = await Order.create({
+        orderNumber: `VY-T052UNK-${Math.floor(100000 + Math.random() * 899999)}`,
+        customerEmail: "t052unk@veyora.test",
+        customerName: "T052 Unk",
+        items: [
+          {
+            id: "t052_unk_1",
+            productId: untProd._id,
+            sku: untSku,
+            title: untProd.title,
+            price: 1000,
+            quantity: 1,
+            subtotal: 1000,
+          },
+        ],
+        subtotal: 1000,
+        shippingCost: 100,
+        tax: 180,
+        total: 1280,
+        paymentMethod: "cod",
+        paymentStatus: "pending",
+        status: "processing",
+        shippingAddress: {
+          firstName: "T052",
+          lastName: "Unk",
+          phone: "9999999999",
+          street: "Street 1",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+        billingAddress: {
+          firstName: "T052",
+          lastName: "Unk",
+          phone: "9999999999",
+          street: "Street 1",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+      });
+      createdOrderIds.push(unkHistOrder._id);
+      await Inventory.updateOne({ _id: untInv._id }, { $set: { trackQuantity: false } });
+      await expect(
+        checkoutService.updateOrderStatus(unkHistOrder._id.toString(), "shipped", adminActor, {
+          reason: "Ship",
+        })
+      ).rejects.toThrow(/stockAllocationSource/i);
+
+      await StockMovement.deleteMany({ sku: { $in: createdSkus } });
+      await StockReservation.deleteMany({ sku: { $in: createdSkus } });
+      await Order.deleteMany({ _id: { $in: createdOrderIds } });
+      await Cart.deleteMany({ ownerKey: { $in: createdCartKeys } });
+      await Inventory.deleteMany({ sku: { $in: createdSkus } });
+      await Product.deleteMany({ _id: { $in: createdProductIds } });
+    });
+
+    it("Task 05.2: backfillLegacyInventory opening-movement recovery & historical order per-item reconciliation", async () => {
+      const adminId = new mongoose.Types.ObjectId().toString();
+
+      // 1. Backfill opening movement when existing Inventory has totalMovements === 0 -> recovers once
+      const recSku = `T052-BFREC-${Date.now()}`;
+      const { product: recProd, inventory: recInv } = await createProductAndInventory({
+        sku: recSku,
+        onHand: 15,
+        reserved: 0,
+      });
+
+      const bfRec1 = await inventoryReconciliationService.backfillLegacyInventory({
+        dryRun: false,
+      });
+      const recItem1 = bfRec1.items.find((i) => i.sku === recSku);
+      expect(recItem1?.action).toBe("recovered_opening_movement");
+      expect(await StockMovement.countDocuments({ operationKey: `backfill:${recSku}` })).toBe(1);
+
+      // Re-run: opening movement exists -> skipped_existing, no duplicate
+      const bfRec2 = await inventoryReconciliationService.backfillLegacyInventory({
+        dryRun: false,
+      });
+      expect(bfRec2.items.find((i) => i.sku === recSku)?.action).toBe("skipped_existing");
+      expect(await StockMovement.countDocuments({ operationKey: `backfill:${recSku}` })).toBe(1);
+
+      // 2. Existing Inventory missing backfill:${sku} BUT later movements exist -> manual_reconciliation_required
+      const laterSku = `T052-BFLATE-${Date.now()}`;
+      const { product: laterProd, inventory: laterInv } = await createProductAndInventory({
+        sku: laterSku,
+        onHand: 20,
+        reserved: 0,
+      });
+      await StockMovement.create({
+        inventoryId: laterInv._id,
+        productId: laterProd._id,
+        variantId: null,
+        sku: laterSku,
+        type: "restock",
+        quantity: 5,
+        previousOnHand: 15,
+        newOnHand: 20,
+        previousReserved: 0,
+        newReserved: 0,
+        reason: "Later manual restock",
+        operationKey: `adjust:later_${Date.now()}`,
+      });
+      const bfLater = await inventoryReconciliationService.backfillLegacyInventory({
+        dryRun: false,
+      });
+      expect(bfLater.manualReconciliationRequired).toBeGreaterThanOrEqual(1);
+      expect(bfLater.items.find((i) => i.sku === laterSku)?.action).toBe(
+        "manual_reconciliation_required"
+      );
+      expect(await StockMovement.countDocuments({ operationKey: `backfill:${laterSku}` })).toBe(0);
+
+      // 3. Per-item historical order reconciliation: dry-run, reject ambiguous/unverified, apply valid
+      const recOrdInvSku = `T052-ORDINV-${Date.now()}`;
+      const recOrdLegSku = `T052-ORDLEG-${Date.now()}`;
+      const { product: ordInvProd, inventory: ordInvDoc } = await createProductAndInventory({
+        sku: recOrdInvSku,
+        onHand: 10,
+        reserved: 2,
+      });
+      const { product: ordLegProd } = await createProductAndInventory({
+        sku: recOrdLegSku,
+        onHand: 8,
+        createInventory: false,
+      });
+
+      const histOrder = await Order.create({
+        orderNumber: `VY-T052REC-${Math.floor(100000 + Math.random() * 899999)}`,
+        customerEmail: "t052rec@veyora.test",
+        customerName: "T052 Rec",
+        items: [
+          {
+            id: "t052_rec_1",
+            productId: ordInvProd._id,
+            sku: recOrdInvSku,
+            title: ordInvProd.title,
+            price: 1000,
+            quantity: 2,
+            subtotal: 2000,
+          },
+          {
+            id: "t052_rec_2",
+            productId: ordLegProd._id,
+            sku: recOrdLegSku,
+            title: ordLegProd.title,
+            price: 1000,
+            quantity: 1,
+            subtotal: 1000,
+          },
+        ],
+        subtotal: 3000,
+        shippingCost: 0,
+        tax: 0,
+        total: 3000,
+        paymentMethod: "cod",
+        paymentStatus: "pending",
+        status: "pending",
+        shippingAddress: {
+          firstName: "T052",
+          lastName: "Rec",
+          phone: "9999999999",
+          street: "Street 1",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+        billingAddress: {
+          firstName: "T052",
+          lastName: "Rec",
+          phone: "9999999999",
+          street: "Street 1",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+      });
+
+      // Unverified "inventory" mapping (no StockReservation yet) must reject apply
+      const dryUnverified =
+        await inventoryReconciliationService.reconcileHistoricalOrderStockAllocation(
+          histOrder._id.toString(),
+          {
+            dryRun: true,
+            actor: adminId,
+            reason: "Check evidence",
+            mappings: [
+              { sku: recOrdInvSku, source: "inventory" },
+              { sku: recOrdLegSku, source: "legacy_product" },
+            ],
+          }
+        );
+      expect(dryUnverified.rejectedItems).toBe(1);
+      expect(dryUnverified.items.find((i) => i.sku === recOrdInvSku)?.action).toBe(
+        "rejected_insufficient_evidence"
+      );
+      await expect(
+        inventoryReconciliationService.reconcileHistoricalOrderStockAllocation(
+          histOrder._id.toString(),
+          {
+            dryRun: false,
+            actor: adminId,
+            reason: "Apply without reservation",
+            mappings: [
+              { sku: recOrdInvSku, source: "inventory" },
+              { sku: recOrdLegSku, source: "legacy_product" },
+            ],
+          }
+        )
+      ).rejects.toThrow(/failed validation/i);
+
+      // Ambiguous duplicate mappings reject apply
+      const dryAmbiguous =
+        await inventoryReconciliationService.reconcileHistoricalOrderStockAllocation(
+          histOrder._id.toString(),
+          {
+            dryRun: true,
+            actor: adminId,
+            reason: "Ambiguous check",
+            mappings: [
+              { sku: recOrdLegSku, source: "legacy_product" },
+              { sku: recOrdLegSku, source: "untracked" },
+            ],
+          }
+        );
+      expect(dryAmbiguous.items.find((i) => i.sku === recOrdLegSku)?.action).toBe(
+        "rejected_ambiguous_mapping"
+      );
+
+      // Add matching StockReservation and apply per-item mappings
+      const resRec = await StockReservation.create({
+        inventoryId: ordInvDoc._id,
+        productId: ordInvProd._id,
+        variantId: null,
+        sku: recOrdInvSku,
+        referenceId: histOrder._id.toString(),
+        quantity: 2,
+        status: "reserved",
+      });
+
+      const applyReport =
+        await inventoryReconciliationService.reconcileHistoricalOrderStockAllocation(
+          histOrder._id.toString(),
+          {
+            dryRun: false,
+            actor: adminId,
+            reason: "Verified reservation + legacy item",
+            mappings: [
+              { sku: recOrdInvSku, source: "inventory" },
+              { sku: recOrdLegSku, source: "legacy_product" },
+            ],
+          }
+        );
+      expect(applyReport.applied).toBe(true);
+      expect(applyReport.updatedItems).toBe(2);
+      expect(applyReport.rejectedItems).toBe(0);
+
+      const updatedHistOrder = await Order.findById(histOrder._id);
+      expect(updatedHistOrder?.items[0]?.stockAllocationSource).toBe("inventory");
+      expect(updatedHistOrder?.items[1]?.stockAllocationSource).toBe("legacy_product");
+      expect(updatedHistOrder?.statusHistory.some((h) => h.reason?.includes("reconciled"))).toBe(
+        true
+      );
+
+      await StockMovement.deleteMany({
+        sku: { $in: [recSku, laterSku, recOrdInvSku, recOrdLegSku] },
+      });
+      await StockReservation.deleteMany({ _id: resRec._id });
+      await Order.deleteMany({ _id: histOrder._id });
+      await Inventory.deleteMany({ _id: { $in: [recInv._id, laterInv._id, ordInvDoc._id] } });
+      await Product.deleteMany({
+        _id: { $in: [recProd._id, laterProd._id, ordInvProd._id, ordLegProd._id] },
       });
     });
   }

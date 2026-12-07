@@ -6,6 +6,7 @@
     "dev": "tsx watch src/server.ts",
     "seed": "tsx src/database/seed.ts",
     "inventory:backfill": "tsx src/scripts/backfill-legacy-inventory.ts",
+    "inventory:reconcile-order": "tsx src/scripts/reconcile-historical-order.ts",
     "build": "tsup src/server.ts --format cjs,esm --clean",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",

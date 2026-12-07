@@ -1634,6 +1634,14 @@ export class CheckoutService {
         continue;
       }
 
+      if (!item.stockAllocationSource) {
+        throw new ConflictError(
+          `Cannot ship order "${order.orderNumber}": unknown historical stockAllocationSource for "${item.sku}". Reconcile historical order allocation before shipping.`,
+          undefined,
+          ApiOrderCode.ORDER_STATUS_INVALID
+        );
+      }
+
       const invQuery: Record<string, any> = {
         productId: item.productId,
         variantId: item.variantId ? item.variantId : null,
@@ -1646,18 +1654,11 @@ export class CheckoutService {
       if (!inventoryDoc) {
         if (useReservationLedger || item.stockAllocationSource === "inventory") {
           throw new ConflictError(
-            `Cannot ship order "${order.orderNumber}": ${
-              !item.stockAllocationSource
-                ? `unknown historical stockAllocationSource and missing Inventory record for "${item.sku}". Reconcile historical order allocation before shipping.`
-                : `missing Inventory record for "${item.sku}".`
-            }`,
+            `Cannot ship order "${order.orderNumber}": missing Inventory record for "${item.sku}".`,
             undefined,
             ApiOrderCode.ORDER_STATUS_INVALID
           );
         }
-        continue;
-      }
-      if (inventoryDoc.trackQuantity === false) {
         continue;
       }
 
@@ -1791,17 +1792,10 @@ export class CheckoutService {
     performerId: string,
     session?: mongoose.ClientSession
   ): Promise<void> {
-    const prodFind = Product.findById(item.productId);
-    const prodDoc =
-      prodFind && typeof (prodFind as any).session === "function"
-        ? await (prodFind as any).session(session || null)
-        : await prodFind;
-    if (prodDoc && prodDoc.trackQuantity === false) {
-      return;
-    }
-
-    // If a legacy product was backfilled into Inventory after checkout, restore Inventory.onHand + Product projection
-    // without touching Inventory.reserved (since the legacy order never incremented Inventory.reserved).
+    // stockAllocationSource === "legacy_product" is authoritative: checkout already decremented
+    // Product.stock / variant.stock, so cancellation must restore it even if trackQuantity was
+    // disabled after checkout. If a legacy product was backfilled into Inventory after checkout,
+    // restore Inventory.onHand + Product projection without touching Inventory.reserved.
     const invFind = Inventory.findOne({
       productId: item.productId,
       variantId: item.variantId ? item.variantId : null,
@@ -1811,7 +1805,7 @@ export class CheckoutService {
         ? await (invFind as any).session(session || null)
         : await invFind;
 
-    if (backfilledInv && backfilledInv.trackQuantity !== false) {
+    if (backfilledInv) {
       const updatedInv = await Inventory.findOneAndUpdate(
         { _id: backfilledInv._id },
         { $inc: { onHand: item.quantity } },
@@ -1901,6 +1895,14 @@ export class CheckoutService {
         continue;
       }
 
+      if (!item.stockAllocationSource) {
+        throw new ConflictError(
+          `Cannot release stock for order "${order.orderNumber}": unknown historical stockAllocationSource for "${item.sku}". Reconcile historical order allocation before releasing.`,
+          undefined,
+          ApiOrderCode.ORDER_STATUS_INVALID
+        );
+      }
+
       const invQuery: Record<string, any> = {
         productId: item.productId,
         variantId: item.variantId ? item.variantId : null,
@@ -1912,23 +1914,11 @@ export class CheckoutService {
           : await invFind;
 
       if (!inventoryDoc) {
-        if (useReservationLedger || item.stockAllocationSource === "inventory") {
-          throw new ConflictError(
-            `Cannot release stock for order "${order.orderNumber}": ${
-              !item.stockAllocationSource
-                ? `unknown historical stockAllocationSource and missing Inventory record for "${item.sku}". Reconcile historical order allocation before releasing.`
-                : `missing Inventory record for "${item.sku}".`
-            }`,
-            undefined,
-            ApiOrderCode.ORDER_STATUS_INVALID
-          );
-        }
-        await this.restoreLegacyProductStock(item, order, reason, performerId, session);
-        continue;
-      }
-
-      if (inventoryDoc.trackQuantity === false) {
-        continue;
+        throw new ConflictError(
+          `Cannot release stock for order "${order.orderNumber}": missing Inventory record for "${item.sku}".`,
+          undefined,
+          ApiOrderCode.ORDER_STATUS_INVALID
+        );
       }
 
       const normalizedSku = (inventoryDoc.sku || item.sku).toUpperCase();

@@ -6,7 +6,7 @@ import { StockReservation } from "../models/stock-reservation.model";
 import { Product } from "../../catalog/models/product.model";
 import { Order } from "../../checkout/models/order.model";
 import { inventoryService } from "./inventory.service";
-import { NotFoundError, logger } from "@veyora/utils";
+import { BadRequestError, ConflictError, NotFoundError, logger } from "@veyora/utils";
 import { ApiOrderCode } from "@veyora/types";
 
 export interface InventoryReconciliationReport {
@@ -57,6 +57,7 @@ export interface LegacyBackfillReport {
   missingRecordsDetected: number;
   createdRecords: number;
   recoveredOpeningMovements: number;
+  manualReconciliationRequired: number;
   skippedExisting: number;
   duplicateSkus: string[];
   mappingErrors: Array<{ productId: string; sku: string; reason: string }>;
@@ -70,10 +71,49 @@ export interface LegacyBackfillReport {
       | "would_create"
       | "created"
       | "recovered_opening_movement"
+      | "manual_reconciliation_required"
       | "skipped_existing"
       | "skipped_duplicate"
       | "skipped_invalid";
   }>;
+}
+
+export type StockAllocationSource = "inventory" | "legacy_product" | "untracked";
+
+export interface HistoricalOrderItemMapping {
+  itemId?: string;
+  sku?: string;
+  variantId?: string | null;
+  source: StockAllocationSource;
+}
+
+export interface HistoricalOrderReconcileItemReport {
+  itemId: string;
+  sku: string;
+  variantId: string | null;
+  quantity: number;
+  existingSource: StockAllocationSource | undefined;
+  proposedSource: StockAllocationSource | null;
+  evidence: string;
+  action:
+    | "already_set"
+    | "would_update"
+    | "updated"
+    | "rejected_missing_mapping"
+    | "rejected_ambiguous_mapping"
+    | "rejected_insufficient_evidence";
+}
+
+export interface HistoricalOrderReconcileReport {
+  dryRun: boolean;
+  orderId: string;
+  orderNumber: string;
+  orderStatus: string;
+  updatedItems: number;
+  skippedItems: number;
+  rejectedItems: number;
+  applied: boolean;
+  items: HistoricalOrderReconcileItemReport[];
 }
 
 function isDuplicateKeyError(err: unknown): boolean {
@@ -331,6 +371,7 @@ export class InventoryReconciliationService {
       missingRecordsDetected: 0,
       createdRecords: 0,
       recoveredOpeningMovements: 0,
+      manualReconciliationRequired: 0,
       skippedExisting: 0,
       duplicateSkus,
       mappingErrors: [],
@@ -374,6 +415,66 @@ export class InventoryReconciliationService {
 
       const existing = existingBySku.get(entry.sku);
       if (existing) {
+        const openingKey = `backfill:${entry.sku}`;
+        const openingFind = StockMovement.findOne({ operationKey: openingKey });
+        const openingMovement =
+          openingFind && typeof (openingFind as any).lean === "function"
+            ? await (openingFind as any).lean()
+            : await openingFind;
+
+        if (openingMovement) {
+          const expectedDelta = openingMovement.newOnHand - openingMovement.previousOnHand;
+          const isInconsistent =
+            openingMovement.quantity < 0 || openingMovement.quantity !== expectedDelta;
+          if (isInconsistent) {
+            report.manualReconciliationRequired += 1;
+            report.mappingErrors.push({
+              productId: String(entry.productId),
+              sku: entry.sku,
+              reason: `Inconsistent opening backfill movement "${openingKey}" (quantity=${openingMovement.quantity}, delta=${expectedDelta})`,
+            });
+            report.items.push({
+              sku: entry.sku,
+              productId: String(entry.productId),
+              variantId: entry.variantId ? String(entry.variantId) : undefined,
+              beforeInventoryExists: true,
+              afterOnHand: existing.onHand,
+              action: "manual_reconciliation_required",
+            });
+            continue;
+          }
+
+          report.skippedExisting += 1;
+          report.items.push({
+            sku: entry.sku,
+            productId: String(entry.productId),
+            variantId: entry.variantId ? String(entry.variantId) : undefined,
+            beforeInventoryExists: true,
+            afterOnHand: existing.onHand,
+            action: "skipped_existing",
+          });
+          continue;
+        }
+
+        const totalMovements = await StockMovement.countDocuments({ inventoryId: existing._id });
+        if (totalMovements > 0) {
+          report.manualReconciliationRequired += 1;
+          report.mappingErrors.push({
+            productId: String(entry.productId),
+            sku: entry.sku,
+            reason: `Later StockMovement records (${totalMovements}) exist without verifiable opening movement "${openingKey}"`,
+          });
+          report.items.push({
+            sku: entry.sku,
+            productId: String(entry.productId),
+            variantId: entry.variantId ? String(entry.variantId) : undefined,
+            beforeInventoryExists: true,
+            afterOnHand: existing.onHand,
+            action: "manual_reconciliation_required",
+          });
+          continue;
+        }
+
         if (!dryRun && existing.onHand > 0) {
           const recovered = await inventoryService.runInInventoryTransaction(async (session) => {
             const sessionOpt = session ? { session } : {};
@@ -401,7 +502,7 @@ export class InventoryReconciliationService {
                   previousReserved: 0,
                   newReserved: 0,
                   reason: "Legacy product stock backfill recovery",
-                  operationKey: `backfill:${entry.sku}`,
+                  operationKey: openingKey,
                 },
               ],
               sessionOpt
@@ -563,18 +664,26 @@ export class InventoryReconciliationService {
     orderIdOrNumber: string,
     options: {
       dryRun?: boolean;
-      source: "inventory" | "legacy_product" | "untracked";
+      mappings: HistoricalOrderItemMapping[];
       reason: string;
-      actor?: string;
+      actor: string;
     }
-  ): Promise<{
-    dryRun: boolean;
-    orderId: string;
-    orderNumber: string;
-    updatedItems: number;
-    source: "inventory" | "legacy_product" | "untracked";
-  }> {
+  ): Promise<HistoricalOrderReconcileReport> {
     const dryRun = options.dryRun ?? true;
+    const actor = String(options.actor || "").trim();
+    const reason = String(options.reason || "").trim();
+    if (!actor) {
+      throw new BadRequestError("Historical order reconciliation requires a non-empty actor.");
+    }
+    if (!reason) {
+      throw new BadRequestError("Historical order reconciliation requires a non-empty reason.");
+    }
+    if (!Array.isArray(options.mappings) || options.mappings.length === 0) {
+      throw new BadRequestError(
+        "Historical order reconciliation requires explicit per-item mappings."
+      );
+    }
+
     const isObjectId = mongoose.Types.ObjectId.isValid(orderIdOrNumber);
     const orderQuery = isObjectId
       ? {
@@ -594,37 +703,212 @@ export class InventoryReconciliationService {
       );
     }
 
-    const unknownCount = order.items.filter((i) => !i.stockAllocationSource).length;
-    if (!dryRun && unknownCount > 0) {
+    const nonReconcilableStatuses = new Set([
+      "shipped",
+      "delivered",
+      "cancelled",
+      "refund_pending",
+      "refunded",
+    ]);
+    if (
+      order.stockCommittedAt ||
+      order.stockReleasedAt ||
+      nonReconcilableStatuses.has(order.status)
+    ) {
+      throw new ConflictError(
+        `Cannot reconcile order "${order.orderNumber}": order is in state "${order.status}" (stockCommittedAt=${Boolean(order.stockCommittedAt)}, stockReleasedAt=${Boolean(order.stockReleasedAt)}) and cannot be safely replayed.`,
+        undefined,
+        ApiOrderCode.ORDER_STATUS_INVALID
+      );
+    }
+
+    const aggregatedQtyByKey = new Map<string, number>();
+    for (const item of order.items) {
+      const key = `${String(item.productId)}::${item.variantId ? String(item.variantId) : "none"}`;
+      aggregatedQtyByKey.set(key, (aggregatedQtyByKey.get(key) || 0) + Number(item.quantity || 0));
+    }
+
+    const itemReports: HistoricalOrderReconcileItemReport[] = [];
+    const updatesByIndex: Array<{ index: number; source: StockAllocationSource }> = [];
+
+    for (let idx = 0; idx < order.items.length; idx++) {
+      const item = order.items[idx] as any;
+      const itemId = item._id ? String(item._id) : String(idx);
+      const itemVariantId = item.variantId ? String(item.variantId) : null;
+      const itemSku = String(item.sku || "")
+        .toUpperCase()
+        .trim();
+
+      if (item.stockAllocationSource) {
+        itemReports.push({
+          itemId,
+          sku: itemSku,
+          variantId: itemVariantId,
+          quantity: item.quantity,
+          existingSource: item.stockAllocationSource,
+          proposedSource: item.stockAllocationSource,
+          evidence: "Order item already has explicit stockAllocationSource",
+          action: "already_set",
+        });
+        continue;
+      }
+
+      const matchingMappings = options.mappings.filter((m) => {
+        if (m.itemId) {
+          if (m.itemId !== itemId) return false;
+          if (m.sku && m.sku.toUpperCase().trim() !== itemSku) return false;
+          return true;
+        }
+        if (!m.sku || m.sku.toUpperCase().trim() !== itemSku) {
+          return false;
+        }
+        if (m.variantId !== undefined) {
+          const mapVariant = m.variantId ? String(m.variantId) : null;
+          return mapVariant === itemVariantId;
+        }
+        return true;
+      });
+
+      if (matchingMappings.length === 0) {
+        itemReports.push({
+          itemId,
+          sku: itemSku,
+          variantId: itemVariantId,
+          quantity: item.quantity,
+          existingSource: undefined,
+          proposedSource: null,
+          evidence: "No explicit mapping matched this item",
+          action: "rejected_missing_mapping",
+        });
+        continue;
+      }
+
+      if (matchingMappings.length > 1) {
+        itemReports.push({
+          itemId,
+          sku: itemSku,
+          variantId: itemVariantId,
+          quantity: item.quantity,
+          existingSource: undefined,
+          proposedSource: null,
+          evidence: `Ambiguous: ${matchingMappings.length} mappings matched this item`,
+          action: "rejected_ambiguous_mapping",
+        });
+        continue;
+      }
+
+      const proposedSource = matchingMappings[0]!.source;
+      if (proposedSource === "inventory") {
+        const inv = await Inventory.findOne({
+          productId: item.productId,
+          variantId: item.variantId ? item.variantId : null,
+        }).lean();
+
+        const normalizedSku = (inv?.sku || itemSku).toUpperCase();
+        const reservation = await StockReservation.findOne({
+          referenceId: order._id.toString(),
+          sku: normalizedSku,
+        }).lean();
+
+        const aggKey = `${String(item.productId)}::${itemVariantId ?? "none"}`;
+        const expectedQty = aggregatedQtyByKey.get(aggKey) ?? item.quantity;
+
+        const hasValidEvidence = Boolean(
+          inv &&
+          reservation &&
+          reservation.status === "reserved" &&
+          String(reservation.inventoryId) === String(inv._id) &&
+          String(reservation.productId) === String(item.productId) &&
+          (reservation.variantId ? String(reservation.variantId) : null) === itemVariantId &&
+          reservation.quantity === expectedQty
+        );
+
+        if (!hasValidEvidence) {
+          itemReports.push({
+            itemId,
+            sku: itemSku,
+            variantId: itemVariantId,
+            quantity: item.quantity,
+            existingSource: undefined,
+            proposedSource,
+            evidence:
+              "Insufficient evidence for inventory allocation: missing or mismatched Inventory / active StockReservation",
+            action: "rejected_insufficient_evidence",
+          });
+          continue;
+        }
+
+        updatesByIndex.push({ index: idx, source: proposedSource });
+        itemReports.push({
+          itemId,
+          sku: itemSku,
+          variantId: itemVariantId,
+          quantity: item.quantity,
+          existingSource: undefined,
+          proposedSource,
+          evidence: `Verified Inventory (${String(inv!._id)}) and active StockReservation (${reservation!.reservationId})`,
+          action: dryRun ? "would_update" : "updated",
+        });
+        continue;
+      }
+
+      updatesByIndex.push({ index: idx, source: proposedSource });
+      itemReports.push({
+        itemId,
+        sku: itemSku,
+        variantId: itemVariantId,
+        quantity: item.quantity,
+        existingSource: undefined,
+        proposedSource,
+        evidence: `Explicit operator mapping to "${proposedSource}" by ${actor}`,
+        action: dryRun ? "would_update" : "updated",
+      });
+    }
+
+    const rejectedItems = itemReports.filter((r) => r.action.startsWith("rejected_")).length;
+    const skippedItems = itemReports.filter((r) => r.action === "already_set").length;
+
+    if (!dryRun && rejectedItems > 0) {
+      throw new ConflictError(
+        `Cannot apply historical reconciliation for order "${order.orderNumber}": ${rejectedItems} item(s) failed validation.`,
+        undefined,
+        ApiOrderCode.ORDER_STATUS_INVALID
+      );
+    }
+
+    let applied = false;
+    if (!dryRun && updatesByIndex.length > 0) {
+      const setPayload: Record<string, StockAllocationSource> = {};
+      for (const upd of updatesByIndex) {
+        setPayload[`items.${upd.index}.stockAllocationSource`] = upd.source;
+      }
+
       await Order.updateOne(
         { _id: order._id },
         {
-          $set: {
-            "items.$[elem].stockAllocationSource": options.source,
-          },
+          $set: setPayload,
           $push: {
             statusHistory: {
               fromStatus: order.status,
               toStatus: order.status,
-              changedBy: options.actor || "system-reconciliation",
+              changedBy: actor,
               role: "admin",
-              reason: `Historical stockAllocationSource reconciled to "${options.source}": ${options.reason}`,
+              reason: `Historical stockAllocationSource reconciled (${updatesByIndex.length} item(s)): ${reason}`,
               timestamp: new Date(),
             },
           },
-        },
-        { arrayFilters: [{ "elem.stockAllocationSource": { $exists: false } }] }
+        }
       );
+      applied = true;
       logger.info(
         "HISTORICAL_ORDER_STOCK_ALLOCATION_RECONCILED",
         "Explicitly reconciled historical order stockAllocationSource.",
         {
           orderId: order._id.toString(),
           orderNumber: order.orderNumber,
-          source: options.source,
-          updatedItems: unknownCount,
-          actor: options.actor || "system-reconciliation",
-          reason: options.reason,
+          updatedItems: updatesByIndex.length,
+          actor,
+          reason,
         }
       );
     }
@@ -633,8 +917,12 @@ export class InventoryReconciliationService {
       dryRun,
       orderId: order._id.toString(),
       orderNumber: order.orderNumber,
-      updatedItems: unknownCount,
-      source: options.source,
+      orderStatus: order.status,
+      updatedItems: updatesByIndex.length,
+      skippedItems,
+      rejectedItems,
+      applied,
+      items: itemReports,
     };
   }
 }
