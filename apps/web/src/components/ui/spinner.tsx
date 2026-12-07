@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Loader2 } from "lucide-react";
+import { Loader } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export interface SpinnerProps extends React.SVGAttributes<SVGSVGElement> {
@@ -14,7 +14,7 @@ const sizeClasses = {
 
 const Spinner = React.forwardRef<SVGSVGElement, SpinnerProps>(
   ({ className, size = "default", ...props }, ref) => (
-    <Loader2
+    <Loader
       ref={ref}
       role="status"
       aria-label="Loading"

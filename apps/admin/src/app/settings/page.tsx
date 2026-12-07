@@ -9,7 +9,7 @@ import { Switch } from "@/components/ui/switch";
 import { notifyApiError, notifyApiSuccess } from "@/lib/notifications";
 import { SERVICES } from "@veyora/config";
 import { adminSystemApi } from "@/lib/api/admin-system-api";
-import { RefreshCw, LoaderCircle } from "lucide-react";
+import { RefreshCw, Loader } from "lucide-react";
 
 export default function AdminSettingsPage() {
   const [storeName, setStoreName] = React.useState("Veyora Fashion Atelier");
@@ -216,7 +216,7 @@ export default function AdminSettingsPage() {
         >
           {saving ? (
             <span className="flex items-center gap-2">
-              <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+              <Loader className="h-3.5 w-3.5 animate-spin" />
               Saving to MongoDB...
             </span>
           ) : (

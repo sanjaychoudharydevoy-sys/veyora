@@ -27,7 +27,7 @@ import {
 } from "@/components/ui/form";
 import { notifyApiError, notifyApiSuccess } from "@/lib/notifications";
 import { ApiClientError } from "@/lib/api/api-client";
-import { ShieldCheck, LoaderCircle, ArrowLeft, Eye, EyeOff } from "lucide-react";
+import { ShieldCheck, Loader, ArrowLeft, Eye, EyeOff } from "lucide-react";
 
 function ResetPasswordForm() {
   const router = useRouter();
@@ -163,7 +163,7 @@ function ResetPasswordForm() {
               <Button type="submit" className="w-full mt-2" disabled={isSubmitting}>
                 {isSubmitting ? (
                   <>
-                    <LoaderCircle className="mr-2 h-4 w-4 animate-spin" />
+                    <Loader className=" h-4 w-4 animate-spin" />
                     Resetting Password...
                   </>
                 ) : (

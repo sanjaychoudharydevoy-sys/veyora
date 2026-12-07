@@ -145,7 +145,7 @@ Deterministic completion calculations are implemented in `@veyora/utils`:
 
 - **Routes**: `/profile` and `/account/profile`
 - **Components**:
-  - `ProfileAvatar`: Displays high-resolution face-aware avatar via Next.js `Image`, upload triggers, camera icon, loading state with `LoaderCircle`.
+  - `ProfileAvatar`: Displays high-resolution face-aware avatar via Next.js `Image`, upload triggers, camera icon, loading state with `Loader`.
   - `ProfileForm`: React Hook Form with `zodResolver(updateProfileSchema)`, dirty-state tracking, disabled save when unchanged.
   - `ProfileCompletionCard`: Visual progress bar and interactive checklist.
   - `AccountInfoCard`: Active account badge, verified email indicator, patron since date.

@@ -119,18 +119,22 @@ function ImageFieldWithAttachment({
   placeholder: string;
 }) {
   const inputRef = React.useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = React.useState(false);
 
-  const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        onChange(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
-    if (inputRef.current) inputRef.current.value = "";
+    setUploading(true);
+    try {
+      const { uploadAdminImageToCloudinary } = await import("@/lib/api/admin-media-api");
+      const secureUrl = await uploadAdminImageToCloudinary(file, "storefront");
+      onChange(secureUrl);
+    } catch (err) {
+      notifyApiError(err);
+    } finally {
+      setUploading(false);
+      if (inputRef.current) inputRef.current.value = "";
+    }
   };
 
   return (
@@ -149,11 +153,12 @@ function ImageFieldWithAttachment({
             type="button"
             variant="outline"
             size="sm"
+            disabled={uploading}
             className="h-7 gap-1 text-xs"
             onClick={() => inputRef.current?.click()}
           >
             <Upload className="h-3 w-3" />
-            Upload
+            {uploading ? "Uploading..." : "Upload"}
           </Button>
         </div>
       </div>

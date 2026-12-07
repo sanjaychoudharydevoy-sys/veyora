@@ -27,7 +27,7 @@ import {
 } from "@/components/ui/form";
 import { notifyApiError, notifyApiSuccess } from "@/lib/notifications";
 import { ApiClientError } from "@/lib/api/api-client";
-import { UserPlus, LoaderCircle, Eye, EyeOff } from "lucide-react";
+import { UserPlus, Loader, Eye, EyeOff } from "lucide-react";
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -178,7 +178,7 @@ export default function RegisterPage() {
               <Button type="submit" className="w-full mt-2" disabled={isSubmitting}>
                 {isSubmitting ? (
                   <>
-                    <LoaderCircle className="mr-2 h-4 w-4 animate-spin" />
+                    <Loader className="h-4 w-4 animate-spin" />
                     Creating account...
                   </>
                 ) : (

@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
-import { ArrowRight, LoaderCircle, CheckCircle2 } from "lucide-react";
+import { ArrowRight, Loader, CheckCircle2 } from "lucide-react";
 import { z } from "zod";
 import { cn } from "@/lib/utils";
 import { newsletterApi } from "@/lib/api/newsletter-api";
@@ -97,7 +97,7 @@ export function FooterNewsletter({ className }: { className?: string }) {
             className="h-11 shrink-0 gap-2 rounded-md px-5 text-sm font-semibold"
           >
             {status === "loading" ? (
-              <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+              <Loader className="h-4 w-4 animate-spin" aria-hidden="true" />
             ) : status === "success" ? (
               <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
             ) : (

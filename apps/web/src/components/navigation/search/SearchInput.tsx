@@ -3,7 +3,7 @@
 import * as React from "react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Search, X, LoaderCircle } from "lucide-react";
+import { Search, X, Loader } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 interface SearchInputProps {
@@ -61,7 +61,7 @@ export const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
 
           <div className="absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-1">
             {isLoading && (
-              <LoaderCircle
+              <Loader
                 className="mr-1 h-4 w-4 animate-spin text-muted-foreground"
                 aria-label="Loading search results"
               />

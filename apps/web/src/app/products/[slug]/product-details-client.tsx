@@ -32,7 +32,7 @@ import {
   Star,
   Check,
   Zap,
-  LoaderCircle,
+  Loader,
   ArrowRight,
   Sparkles,
 } from "lucide-react";
@@ -210,7 +210,7 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
                 ) : null}
                 {product.discount?.label && discountBadgeText ? (
                   <Badge className="rounded-full px-2.5 py-0.5 text-[10px] font-semibold">
-                    <Sparkles className="mr-1 h-3 w-3" />
+                    <Sparkles className="h-3 w-3" />
                     {product.discount.label}
                   </Badge>
                 ) : null}
@@ -351,11 +351,11 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
                   onClick={handleAddToCart}
                 >
                   {isAddingToCart ? (
-                    <LoaderCircle className="mr-2 h-4 w-4 animate-spin" />
+                    <Loader className=" h-4 w-4 animate-spin" />
                   ) : addedSuccess ? (
-                    <Check className="mr-2 h-4 w-4" />
+                    <Check className=" h-4 w-4" />
                   ) : (
-                    <ShoppingBag className="mr-2 h-4 w-4" />
+                    <ShoppingBag className=" h-4 w-4" />
                   )}
                   {currentStock <= 0
                     ? "Out of Stock"
@@ -369,7 +369,7 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
                   disabled={currentStock <= 0 || isAddingToCart}
                   onClick={handleBuyNow}
                 >
-                  <Zap className="mr-2 h-4 w-4" />
+                  <Zap className=" h-4 w-4" />
                   Buy Now
                 </Button>
               </div>
@@ -536,7 +536,7 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
             disabled={currentStock <= 0 || isAddingToCart}
             onClick={handleAddToCart}
           >
-            <ShoppingBag className="mr-2 h-4 w-4" />
+            <ShoppingBag className=" h-4 w-4" />
             {currentStock <= 0 ? "Out of Stock" : "Add to Bag"}
           </Button>
         </div>

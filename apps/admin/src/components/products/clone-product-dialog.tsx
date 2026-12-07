@@ -27,7 +27,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Copy, Loader2 } from "lucide-react";
+import { Copy, Loader } from "lucide-react";
 
 interface CloneProductDialogProps {
   product: Pick<Product, "id" | "title" | "sku"> | null;
@@ -260,12 +260,12 @@ export function CloneProductDialog({ product, open, onOpenChange }: CloneProduct
             <Button type="submit" disabled={cloneMutation.isPending}>
               {cloneMutation.isPending ? (
                 <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  <Loader className="h-4 w-4 animate-spin" />
                   Duplicating...
                 </>
               ) : (
                 <>
-                  <Copy className="mr-2 h-4 w-4" />
+                  <Copy className=" h-4 w-4" />
                   Duplicate Product
                 </>
               )}

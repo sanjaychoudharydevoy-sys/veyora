@@ -47,7 +47,7 @@ import {
   X,
   Image as ImageIcon,
 } from "lucide-react";
-import { compressImageFile } from "@/components/products/product-images-card";
+import { uploadAdminImageToCloudinary } from "@/lib/api/admin-media-api";
 
 export default function CategoriesPage() {
   const [categories, setCategories] = React.useState<Category[]>([]);
@@ -72,12 +72,12 @@ export default function CategoriesPage() {
     if (!file) return;
     setUploadingImage(true);
     try {
-      const compressed = await compressImageFile(file);
-      if (compressed) {
-        setImage(compressed);
+      const secureUrl = await uploadAdminImageToCloudinary(file, "catalog");
+      if (secureUrl) {
+        setImage(secureUrl);
       }
-    } catch {
-      notifyWarning("Failed to process selected image.");
+    } catch (err) {
+      notifyApiError(err);
     } finally {
       setUploadingImage(false);
       if (imageInputRef.current) {
