@@ -40,8 +40,8 @@ describe("Task 18 — Web Image & Font Optimization", () => {
     });
   });
 
-  describe("OptimizedImage Component with Lucide Loader2", () => {
-    it("renders spinning Lucide Loader2 icon while image is in loading state", () => {
+  describe("OptimizedImage Component with Lucide Loader", () => {
+    it("renders spinning Lucide Loader icon while image is in loading state", () => {
       const { container } = render(
         <OptimizedImage
           src="https://images.unsplash.com/photo-1515886657613-9f3515b0c78f"
@@ -57,12 +57,12 @@ describe("Task 18 — Web Image & Font Optimization", () => {
       expect(statusLoader.getAttribute("aria-live")).toBe("polite");
       expect(screen.getByText("Loading garment image...")).toBeInTheDocument();
 
-      // Verify Lucide Loader2 spinner element exists
+      // Verify Lucide Loader spinner element exists
       const spinner = container.querySelector(".animate-spin");
       expect(spinner).toBeInTheDocument();
     });
 
-    it("removes Loader2 and sets opacity-100 once image loads", async () => {
+    it("removes Loader and sets opacity-100 once image loads", async () => {
       render(
         <OptimizedImage
           src="https://images.unsplash.com/photo-1515886657613-9f3515b0c78f"

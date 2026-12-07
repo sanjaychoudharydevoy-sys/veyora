@@ -29,7 +29,7 @@ import {
   Key,
   Edit2,
   Trash2,
-  Loader2,
+  Loader,
   Search,
   CheckCircle2,
   Lock,
@@ -318,7 +318,7 @@ export default function RolesManagementPage() {
       {/* Roles Grid */}
       {loading ? (
         <div className="py-20 flex flex-col items-center justify-center gap-3 text-muted-foreground">
-          <Loader2 className="h-7 w-7 animate-spin text-primary" />
+          <Loader className="h-7 w-7 animate-spin text-primary" />
           <p className="text-sm font-medium">Loading administrative authorization matrix...</p>
         </div>
       ) : filteredRoles.length === 0 ? (
@@ -434,7 +434,7 @@ export default function RolesManagementPage() {
                         }
                       >
                         {isDeleting ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <Loader className="h-3.5 w-3.5 animate-spin" />
                         ) : (
                           <Trash2 className="h-3.5 w-3.5" />
                         )}
@@ -591,7 +591,7 @@ export default function RolesManagementPage() {
                 Cancel
               </Button>
               <Button type="submit" disabled={submitting} className="gap-2">
-                {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                {submitting && <Loader className="h-4 w-4 animate-spin" />}
                 <span>{editingRole ? "Save Changes" : "Create Role"}</span>
               </Button>
             </DialogFooter>

@@ -7,7 +7,7 @@ import { ProductGrid } from "@/components/storefront/product-grid";
 import { Button } from "@/components/ui/button";
 import { OptimizedImage } from "@/components/ui/optimized-image";
 import { useCategories, useProducts, useCollection } from "@/hooks/use-catalog";
-import { ArrowLeft, Sparkles, LoaderCircle } from "lucide-react";
+import { ArrowLeft, Sparkles, Loader } from "lucide-react";
 import { Collection } from "@veyora/types";
 
 interface CollectionClientProps {
@@ -40,7 +40,7 @@ export function CollectionClient({ initialCollection }: CollectionClientProps) {
     return (
       <div className="py-24 text-center">
         <Container size="xl" className="space-y-4 flex flex-col items-center">
-          <LoaderCircle className="h-8 w-8 animate-spin text-primary" />
+          <Loader className="h-8 w-8 animate-spin text-primary" />
           <p className="text-xs text-muted-foreground">Loading collection...</p>
         </Container>
       </div>

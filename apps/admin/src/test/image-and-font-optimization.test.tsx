@@ -28,8 +28,8 @@ describe("Task 18 — Admin Image & Font Optimization", () => {
     });
   });
 
-  describe("Admin OptimizedImage Component with Lucide Loader2", () => {
-    it("renders spinning Lucide Loader2 icon during thumbnail load", () => {
+  describe("Admin OptimizedImage Component with Lucide Loader", () => {
+    it("renders spinning Lucide Loader icon during thumbnail load", () => {
       const { container } = render(
         <OptimizedImage
           src="https://images.unsplash.com/photo-1515886657613-9f3515b0c78f"
@@ -47,7 +47,7 @@ describe("Task 18 — Admin Image & Font Optimization", () => {
       expect(spinner).toBeInTheDocument();
     });
 
-    it("unmounts Loader2 and sets opacity-100 once image loads", async () => {
+    it("unmounts Loader and sets opacity-100 once image loads", async () => {
       render(
         <OptimizedImage
           src="https://images.unsplash.com/photo-1515886657613-9f3515b0c78f"

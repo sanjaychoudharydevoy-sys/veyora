@@ -22,7 +22,7 @@ Both `apps/web/next.config.mjs` and `apps/admin/next.config.mjs` received the fo
 
 ### B. Custom Image Components (`OptimizedImage` & `ProductImage`)
 
-- **Lucide `Loader2` Integration**: Replaced raw skeleton pulse animations with an explicit, spinning Lucide `Loader2` overlay (`<Loader2 className="animate-spin" />`) equipped with `role="status"` and `aria-live="polite"` for screen reader accessibility.
+- **Lucide `Loader` Integration**: Replaced raw skeleton pulse animations with an explicit, spinning Lucide `Loader` overlay (`<Loader className="animate-spin" />`) equipped with `role="status"` and `aria-live="polite"` for screen reader accessibility.
 - **Opacity Transitions**: Wrapped images with smooth fade-in animations (`opacity-0` transitioning to `opacity-100` once `onLoad` fires).
 - **Error Fallbacks**: Displays a clean, non-intrusive Lucide `Package` placeholder icon when images fail to load or the source URL is invalid.
 - **Layout Stability**: Enforced fixed aspect-ratio containers (`aspect-[4/5]` for apparel cards, `aspect-square` for avatar/thumbnails) to prevent Cumulative Layout Shift (CLS).
@@ -42,18 +42,18 @@ Both `apps/web/next.config.mjs` and `apps/admin/next.config.mjs` received the fo
 
 ## 3. Files Modified and Created
 
-| File                                                       | Status   | Description                                                                                      |
-| :--------------------------------------------------------- | :------- | :----------------------------------------------------------------------------------------------- |
-| `apps/web/next.config.mjs`                                 | Modified | Added AVIF/WebP, sizes, minimumCacheTTL, and remotePatterns.                                     |
-| `apps/admin/next.config.mjs`                               | Modified | Added AVIF/WebP, sizes, minimumCacheTTL, and remotePatterns.                                     |
-| `apps/web/src/components/ui/optimized-image.tsx`           | Modified | Added Lucide `Loader2` loader, `getOptimizedImageUrl`, smooth load fade, and `Package` fallback. |
-| `apps/admin/src/components/ui/optimized-image.tsx`         | Modified | Added Lucide `Loader2` loader, `getOptimizedImageUrl`, smooth load fade, and `Package` fallback. |
-| `apps/web/src/app/layout.tsx`                              | Modified | Configured `Poppins` with `adjustFontFallback: true` and system fallbacks.                       |
-| `apps/admin/src/app/globals.css`                           | Modified | Streamlined `--font-sans` to native system UI font stack.                                        |
-| `apps/web/src/test/image-and-font-optimization.test.tsx`   | Created  | 8 automated unit tests for web image optimization, transforms, and loader.                       |
-| `apps/admin/src/test/image-and-font-optimization.test.tsx` | Created  | 6 automated unit tests for admin image optimization and loader.                                  |
-| `docs/architecture/18-image-and-font-optimization.md`      | Created  | Core architecture document detailing image and font pipelines.                                   |
-| `docs/migration/18-image-and-font-optimization.md`         | Created  | Migration and operational guide for Task 18.                                                     |
+| File                                                       | Status   | Description                                                                                     |
+| :--------------------------------------------------------- | :------- | :---------------------------------------------------------------------------------------------- |
+| `apps/web/next.config.mjs`                                 | Modified | Added AVIF/WebP, sizes, minimumCacheTTL, and remotePatterns.                                    |
+| `apps/admin/next.config.mjs`                               | Modified | Added AVIF/WebP, sizes, minimumCacheTTL, and remotePatterns.                                    |
+| `apps/web/src/components/ui/optimized-image.tsx`           | Modified | Added Lucide `Loader` loader, `getOptimizedImageUrl`, smooth load fade, and `Package` fallback. |
+| `apps/admin/src/components/ui/optimized-image.tsx`         | Modified | Added Lucide `Loader` loader, `getOptimizedImageUrl`, smooth load fade, and `Package` fallback. |
+| `apps/web/src/app/layout.tsx`                              | Modified | Configured `Poppins` with `adjustFontFallback: true` and system fallbacks.                      |
+| `apps/admin/src/app/globals.css`                           | Modified | Streamlined `--font-sans` to native system UI font stack.                                       |
+| `apps/web/src/test/image-and-font-optimization.test.tsx`   | Created  | 8 automated unit tests for web image optimization, transforms, and loader.                      |
+| `apps/admin/src/test/image-and-font-optimization.test.tsx` | Created  | 6 automated unit tests for admin image optimization and loader.                                 |
+| `docs/architecture/18-image-and-font-optimization.md`      | Created  | Core architecture document detailing image and font pipelines.                                  |
+| `docs/migration/18-image-and-font-optimization.md`         | Created  | Migration and operational guide for Task 18.                                                    |
 
 ---
 

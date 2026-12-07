@@ -30,7 +30,7 @@ import {
   Search,
   Filter,
   Eye,
-  Loader2,
+  Loader,
   Calendar,
   Globe,
   RefreshCw,
@@ -199,7 +199,7 @@ export default function AuditLogsPage() {
               <TableRow>
                 <TableCell colSpan={7} className="h-40 text-center text-muted-foreground">
                   <div className="flex flex-col items-center justify-center gap-2">
-                    <Loader2 className="h-6 w-6 animate-spin text-primary" />
+                    <Loader className="h-6 w-6 animate-spin text-primary" />
                     <span className="text-xs">Loading audit ledger...</span>
                   </div>
                 </TableCell>

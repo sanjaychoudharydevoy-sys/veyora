@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { LoaderCircle, Shield } from "lucide-react";
+import { Loader, Shield } from "lucide-react";
 
 interface AdminAuthLoadingScreenProps {
   message?: string;
@@ -29,7 +29,7 @@ export function AdminAuthLoadingScreen({
         </div>
       </div>
       <div className="flex items-center gap-2.5 text-muted-foreground mt-3">
-        <LoaderCircle className="h-4 w-4 animate-spin text-primary" />
+        <Loader className="h-4 w-4 animate-spin text-primary" />
         <p className="text-xs font-medium tracking-wide">{message}</p>
       </div>
     </div>

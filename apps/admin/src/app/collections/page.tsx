@@ -26,7 +26,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { adminCatalogApi } from "@/lib/api/admin-catalog-api";
 import { Collection } from "@veyora/types";
 import { CreateCollectionInput } from "@veyora/validators";
-import { Plus, RefreshCw, Trash2, Sparkles, LoaderCircle } from "lucide-react";
+import { Plus, RefreshCw, Trash2, Sparkles, Loader } from "lucide-react";
 import { notifyApiError, notifyApiSuccess } from "@/lib/notifications";
 
 export default function AdminCollectionsPage() {
@@ -209,7 +209,7 @@ export default function AdminCollectionsPage() {
                 >
                   {submitting ? (
                     <span className="flex items-center gap-2">
-                      <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                      <Loader className="h-3.5 w-3.5 animate-spin" />
                       Saving to MongoDB...
                     </span>
                   ) : (
@@ -225,7 +225,7 @@ export default function AdminCollectionsPage() {
       <div className="rounded-2xl border border-border/80 bg-card overflow-hidden">
         {loading ? (
           <div className="p-8 text-center text-xs text-muted-foreground flex flex-col items-center justify-center gap-2">
-            <LoaderCircle className="h-6 w-6 animate-spin text-primary" />
+            <Loader className="h-6 w-6 animate-spin text-primary" />
             <span>Loading collections from database...</span>
           </div>
         ) : collections.length === 0 ? (

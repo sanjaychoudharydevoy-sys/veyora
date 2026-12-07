@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import * as React from "react";
 import { Container } from "@/components/ui/container";
-import { LoaderCircle } from "lucide-react";
+import { Loader } from "lucide-react";
 import { ShopClient } from "./shop-client";
 import { siteConfig, getCanonicalUrl } from "@/config/site";
 import { BreadcrumbJsonLd } from "@/components/storefront/json-ld";
@@ -52,7 +52,7 @@ export default function ShopPage() {
         fallback={
           <div className="py-24 text-center">
             <Container size="xl" className="space-y-4 flex flex-col items-center">
-              <LoaderCircle className="h-8 w-8 animate-spin text-primary" />
+              <Loader className="h-8 w-8 animate-spin text-primary" />
               <p className="text-xs text-muted-foreground">Loading catalog...</p>
             </Container>
           </div>

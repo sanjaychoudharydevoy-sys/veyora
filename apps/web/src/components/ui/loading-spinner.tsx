@@ -1,5 +1,5 @@
 import * as React from "react";
-import { LoaderCircle } from "lucide-react";
+import { Loader } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 interface LoadingSpinnerProps extends React.SVGProps<SVGSVGElement> {
@@ -16,9 +16,6 @@ const sizeClasses = {
 
 export function LoadingSpinner({ size = "default", className, ...props }: LoadingSpinnerProps) {
   return (
-    <LoaderCircle
-      className={cn("animate-spin text-primary", sizeClasses[size], className)}
-      {...props}
-    />
+    <Loader className={cn("animate-spin text-primary", sizeClasses[size], className)} {...props} />
   );
 }

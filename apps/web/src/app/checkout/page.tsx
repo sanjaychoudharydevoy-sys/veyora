@@ -29,7 +29,7 @@ import {
   Truck,
   MapPin,
   Plus,
-  Loader2,
+  Loader,
   ShoppingBag,
   RefreshCw,
 } from "lucide-react";
@@ -553,7 +553,7 @@ export default function CheckoutPage() {
               >
                 {isProcessingPayment ? (
                   <span className="flex items-center gap-2">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader className="h-3.5 w-3.5 animate-spin" />
                     <span>Opening Razorpay...</span>
                   </span>
                 ) : (
@@ -1155,7 +1155,7 @@ export default function CheckoutPage() {
               >
                 {isPlacingOrder || isProcessingPayment ? (
                   <span className="flex items-center gap-2">
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader className="h-4 w-4 animate-spin" />
                     <span>
                       {isPlacingOrder
                         ? "Verifying Atelier Stock & Placing Order..."
