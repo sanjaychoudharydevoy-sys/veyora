@@ -1857,16 +1857,31 @@ export class CheckoutService {
     }
 
     if (item.variantId) {
-      await Product.findOneAndUpdate(
+      const updatedVariantProduct = await Product.findOneAndUpdate(
         { _id: item.productId, "variants._id": item.variantId },
         { $inc: { stock: item.quantity, "variants.$.stock": item.quantity } },
-        { session }
+        { new: true, session }
       );
-    } else {
-      await Product.findOneAndUpdate(
-        { _id: item.productId },
-        { $inc: { stock: item.quantity } },
-        { session }
+      if (!updatedVariantProduct) {
+        throw new ConflictError(
+          `Cannot restore legacy stock for order "${order.orderNumber}" (id=${order._id.toString()}): Product "${item.productId.toString()}" or variant "${item.variantId.toString()}" (SKU "${item.sku}") no longer exists.`,
+          undefined,
+          ApiOrderCode.ORDER_STATUS_INVALID
+        );
+      }
+      return;
+    }
+
+    const updatedProduct = await Product.findOneAndUpdate(
+      { _id: item.productId },
+      { $inc: { stock: item.quantity } },
+      { new: true, session }
+    );
+    if (!updatedProduct) {
+      throw new ConflictError(
+        `Cannot restore legacy stock for order "${order.orderNumber}" (id=${order._id.toString()}): Product "${item.productId.toString()}" (SKU "${item.sku}") no longer exists.`,
+        undefined,
+        ApiOrderCode.ORDER_STATUS_INVALID
       );
     }
   }

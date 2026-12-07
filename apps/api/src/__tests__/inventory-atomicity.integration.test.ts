@@ -1712,5 +1712,409 @@ describe.skipIf(!runRealInfra)(
         _id: { $in: [recProd._id, laterProd._id, ordInvProd._id, ordLegProd._id] },
       });
     });
+
+    it("Task 05.3: legacy restoration fail-closed on deleted product/variant, transactional reconciliation concurrency, and opening movement validation/dry-run", async () => {
+      const adminId = new mongoose.Types.ObjectId().toString();
+      const cleanupProductIds: mongoose.Types.ObjectId[] = [];
+      const cleanupOrderIds: mongoose.Types.ObjectId[] = [];
+      const cleanupCartKeys: string[] = [];
+      const cleanupSkus: string[] = [];
+
+      // 1A. Legacy variant order: remove variant after checkout -> cancel fails closed and rolls back
+      const delVarSku = `T053-DELVAR-${Date.now()}`;
+      cleanupSkus.push(delVarSku);
+      const { product: delVarProd } = await createProductAndInventory({
+        sku: delVarSku,
+        onHand: 6,
+        createInventory: false,
+        withVariant: true,
+      });
+      cleanupProductIds.push(delVarProd._id);
+      const delVariantId = (delVarProd.variants[0] as any)!._id;
+
+      const delVarUser = new mongoose.Types.ObjectId().toString();
+      cleanupCartKeys.push(`user:${delVarUser}`);
+      await Cart.create({
+        userId: new mongoose.Types.ObjectId(delVarUser),
+        ownerKey: `user:${delVarUser}`,
+        items: [
+          {
+            id: "t053_delvar_1",
+            productId: delVarProd._id,
+            variantId: delVariantId,
+            sku: delVarSku,
+            title: delVarProd.title,
+            price: 1000,
+            addedPrice: 1000,
+            quantity: 2,
+            subtotal: 2000,
+          },
+        ],
+        subtotal: 2000,
+        discount: 0,
+        total: 2000,
+      });
+      const delVarOrder = await checkoutService.createOrder(delVarUser, undefined, {
+        customerEmail: "t053delvar@veyora.test",
+        customerName: "T053 DelVar",
+        shippingAddress: {
+          firstName: "T053",
+          lastName: "DelVar",
+          street: "Street 1",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+        shippingMethod: "standard",
+        sameAsShipping: true,
+        idempotencyKey: `idem_delvar_${Date.now()}`,
+      });
+      cleanupOrderIds.push(new mongoose.Types.ObjectId(delVarOrder.id));
+
+      // Remove the ordered variant from the surviving Product
+      await Product.updateOne(
+        { _id: delVarProd._id },
+        { $pull: { variants: { _id: delVariantId } } }
+      );
+
+      await expect(
+        checkoutService.cancelOrder(delVarOrder.id, adminId, undefined, "Cancel deleted var", true)
+      ).rejects.toThrow(new RegExp(delVarSku, "i"));
+
+      const delVarOrderAfter = await Order.findById(delVarOrder.id);
+      expect(delVarOrderAfter?.status).toBe("pending");
+      expect(delVarOrderAfter?.stockReleasedAt).toBeNull();
+      expect(await StockMovement.countDocuments({ referenceId: delVarOrder.id })).toBe(0);
+
+      // 1B. Hard-deleted legacy Product -> cancel fails closed and rolls back
+      const delProdSku = `T053-DELPROD-${Date.now()}`;
+      cleanupSkus.push(delProdSku);
+      const { product: delProd } = await createProductAndInventory({
+        sku: delProdSku,
+        onHand: 5,
+        createInventory: false,
+      });
+      cleanupProductIds.push(delProd._id);
+
+      const delProdUser = new mongoose.Types.ObjectId().toString();
+      cleanupCartKeys.push(`user:${delProdUser}`);
+      await Cart.create({
+        userId: new mongoose.Types.ObjectId(delProdUser),
+        ownerKey: `user:${delProdUser}`,
+        items: [
+          {
+            id: "t053_delprod_1",
+            productId: delProd._id,
+            sku: delProdSku,
+            title: delProd.title,
+            price: 1000,
+            addedPrice: 1000,
+            quantity: 1,
+            subtotal: 1000,
+          },
+        ],
+        subtotal: 1000,
+        discount: 0,
+        total: 1000,
+      });
+      const delProdOrder = await checkoutService.createOrder(delProdUser, undefined, {
+        customerEmail: "t053delprod@veyora.test",
+        customerName: "T053 DelProd",
+        shippingAddress: {
+          firstName: "T053",
+          lastName: "DelProd",
+          street: "Street 1",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+        shippingMethod: "standard",
+        sameAsShipping: true,
+        idempotencyKey: `idem_delprod_${Date.now()}`,
+      });
+      cleanupOrderIds.push(new mongoose.Types.ObjectId(delProdOrder.id));
+
+      await Product.deleteOne({ _id: delProd._id });
+
+      await expect(
+        checkoutService.cancelOrder(
+          delProdOrder.id,
+          adminId,
+          undefined,
+          "Cancel deleted prod",
+          true
+        )
+      ).rejects.toThrow(new RegExp(delProd._id.toString(), "i"));
+
+      const delProdOrderAfter = await Order.findById(delProdOrder.id);
+      expect(delProdOrderAfter?.status).toBe("pending");
+      expect(delProdOrderAfter?.stockReleasedAt).toBeNull();
+      expect(await StockMovement.countDocuments({ referenceId: delProdOrder.id })).toBe(0);
+
+      // 2. Historical order reconciliation atomicity & concurrency safeguards
+      const concRecSku = `T053-CONCREC-${Date.now()}`;
+      cleanupSkus.push(concRecSku);
+      const { product: concRecProd, inventory: concRecInv } = await createProductAndInventory({
+        sku: concRecSku,
+        onHand: 10,
+        reserved: 2,
+      });
+      cleanupProductIds.push(concRecProd._id);
+
+      const concOrder = await Order.create({
+        orderNumber: `VY-T053CONC-${Math.floor(100000 + Math.random() * 899999)}`,
+        customerEmail: "t053conc@veyora.test",
+        customerName: "T053 Conc",
+        items: [
+          {
+            id: "t053_conc_1",
+            productId: concRecProd._id,
+            sku: concRecSku,
+            title: concRecProd.title,
+            price: 1000,
+            quantity: 2,
+            subtotal: 2000,
+          },
+        ],
+        subtotal: 2000,
+        shippingCost: 0,
+        tax: 0,
+        total: 2000,
+        paymentMethod: "cod",
+        paymentStatus: "pending",
+        status: "pending",
+        shippingAddress: {
+          firstName: "T053",
+          lastName: "Conc",
+          phone: "9999999999",
+          street: "Street 1",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+        billingAddress: {
+          firstName: "T053",
+          lastName: "Conc",
+          phone: "9999999999",
+          street: "Street 1",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+      });
+      cleanupOrderIds.push(concOrder._id);
+
+      const concRes = await StockReservation.create({
+        inventoryId: concRecInv._id,
+        productId: concRecProd._id,
+        variantId: null,
+        sku: concRecSku,
+        referenceId: concOrder._id.toString(),
+        quantity: 2,
+        status: "reserved",
+      });
+
+      // 2A. Simulate reservation transitioning to "released" before apply -> rejected
+      await StockReservation.updateOne({ _id: concRes._id }, { $set: { status: "released" } });
+      await expect(
+        inventoryReconciliationService.reconcileHistoricalOrderStockAllocation(
+          concOrder._id.toString(),
+          {
+            dryRun: false,
+            actor: adminId,
+            reason: "Should reject released reservation",
+            mappings: [{ sku: concRecSku, source: "inventory" }],
+          }
+        )
+      ).rejects.toThrow(/failed validation/i);
+      expect(
+        (await Order.findById(concOrder._id))?.items[0]?.stockAllocationSource
+      ).toBeUndefined();
+
+      // Restore reservation to "reserved", then simulate order becoming non-reconcilable before apply
+      await StockReservation.updateOne({ _id: concRes._id }, { $set: { status: "reserved" } });
+      const nonRecOrder = await Order.create({
+        orderNumber: `VY-T053SHIP-${Math.floor(100000 + Math.random() * 899999)}`,
+        customerEmail: "t053ship@veyora.test",
+        customerName: "T053 Ship",
+        items: [
+          {
+            id: "t053_ship_1",
+            productId: concRecProd._id,
+            sku: concRecSku,
+            title: concRecProd.title,
+            price: 1000,
+            quantity: 2,
+            subtotal: 2000,
+          },
+        ],
+        subtotal: 2000,
+        shippingCost: 0,
+        tax: 0,
+        total: 2000,
+        paymentMethod: "cod",
+        paymentStatus: "pending",
+        status: "pending",
+        shippingAddress: {
+          firstName: "T053",
+          lastName: "Ship",
+          phone: "9999999999",
+          street: "Street 1",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+        billingAddress: {
+          firstName: "T053",
+          lastName: "Ship",
+          phone: "9999999999",
+          street: "Street 1",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+      });
+      cleanupOrderIds.push(nonRecOrder._id);
+      await Order.updateOne(
+        { _id: nonRecOrder._id },
+        { $set: { status: "shipped", stockCommittedAt: new Date() } }
+      );
+      await expect(
+        inventoryReconciliationService.reconcileHistoricalOrderStockAllocation(
+          nonRecOrder._id.toString(),
+          {
+            dryRun: false,
+            actor: adminId,
+            reason: "Should reject shipped order",
+            mappings: [{ sku: concRecSku, source: "legacy_product" }],
+          }
+        )
+      ).rejects.toThrow(/cannot be safely replayed/i);
+      expect(
+        (await Order.findById(nonRecOrder._id))?.items[0]?.stockAllocationSource
+      ).toBeUndefined();
+
+      // 2B. Concurrent source assignment cannot be overwritten
+      await Order.updateOne(
+        { _id: concOrder._id },
+        { $set: { "items.0.stockAllocationSource": "legacy_product" } }
+      );
+      const alreadySetApply =
+        await inventoryReconciliationService.reconcileHistoricalOrderStockAllocation(
+          concOrder._id.toString(),
+          {
+            dryRun: false,
+            actor: adminId,
+            reason: "Must not overwrite legacy_product",
+            mappings: [{ sku: concRecSku, source: "inventory" }],
+          }
+        );
+      expect(alreadySetApply.updatedItems).toBe(0);
+      expect(alreadySetApply.skippedItems).toBe(1);
+      expect((await Order.findById(concOrder._id))?.items[0]?.stockAllocationSource).toBe(
+        "legacy_product"
+      );
+
+      // 3. Backfill opening-movement dry-run, inconsistent movement detection, and concurrent adjustStock
+      const dryRecSku = `T053-DRYREC-${Date.now()}`;
+      const badOpenSku = `T053-BADOPEN-${Date.now()}`;
+      const raceOpenSku = `T053-RACEOPEN-${Date.now()}`;
+      cleanupSkus.push(dryRecSku, badOpenSku, raceOpenSku);
+
+      const { product: dryRecProd, inventory: dryRecInv } = await createProductAndInventory({
+        sku: dryRecSku,
+        onHand: 9,
+        reserved: 0,
+      });
+      const { product: badOpenProd, inventory: badOpenInv } = await createProductAndInventory({
+        sku: badOpenSku,
+        onHand: 11,
+        reserved: 0,
+      });
+      cleanupProductIds.push(dryRecProd._id, badOpenProd._id);
+
+      // Inconsistent existing opening movement (previousOnHand != 0) -> manual_reconciliation_required
+      await StockMovement.create({
+        inventoryId: badOpenInv._id,
+        productId: badOpenProd._id,
+        variantId: null,
+        sku: badOpenSku,
+        type: "restock",
+        quantity: 11,
+        previousOnHand: 2,
+        newOnHand: 13,
+        previousReserved: 0,
+        newReserved: 0,
+        reason: "Corrupted opening balance",
+        operationKey: `backfill:${badOpenSku}`,
+      });
+
+      const dryBfReport = await inventoryReconciliationService.backfillLegacyInventory({
+        dryRun: true,
+      });
+      expect(dryBfReport.items.find((i) => i.sku === dryRecSku)?.action).toBe(
+        "would_recover_opening_movement"
+      );
+      expect(dryBfReport.items.find((i) => i.sku === badOpenSku)?.action).toBe(
+        "manual_reconciliation_required"
+      );
+      expect(await StockMovement.countDocuments({ operationKey: `backfill:${dryRecSku}` })).toBe(0);
+
+      // Apply recovers dryRecSku and reports skipped_existing on second apply
+      const applyBf1 = await inventoryReconciliationService.backfillLegacyInventory({
+        dryRun: false,
+      });
+      expect(applyBf1.items.find((i) => i.sku === dryRecSku)?.action).toBe(
+        "recovered_opening_movement"
+      );
+      const applyBf2 = await inventoryReconciliationService.backfillLegacyInventory({
+        dryRun: false,
+      });
+      expect(applyBf2.items.find((i) => i.sku === dryRecSku)?.action).toBe("skipped_existing");
+      expect(await StockMovement.countDocuments({ operationKey: `backfill:${dryRecSku}` })).toBe(1);
+
+      // Race adjustStock vs backfillLegacyInventory on raceOpenSku: never produces inconsistent opening movement
+      const { product: raceOpenProd, inventory: raceOpenInv } = await createProductAndInventory({
+        sku: raceOpenSku,
+        onHand: 14,
+        reserved: 0,
+      });
+      cleanupProductIds.push(raceOpenProd._id);
+
+      const [raceBf] = await Promise.all([
+        inventoryReconciliationService.backfillLegacyInventory({ dryRun: false }),
+        inventoryService.adjustStock({
+          sku: raceOpenSku,
+          type: "increase",
+          quantity: 4,
+          reason: "Concurrent adjustment during backfill",
+        }),
+      ]);
+      const raceAction = raceBf.items.find((i) => i.sku === raceOpenSku)?.action;
+      expect(["recovered_opening_movement", "manual_reconciliation_required"]).toContain(
+        raceAction
+      );
+      const raceOpening = await StockMovement.findOne({ operationKey: `backfill:${raceOpenSku}` });
+      if (raceOpening) {
+        expect(raceOpening.previousOnHand).toBe(0);
+        expect(raceOpening.quantity).toBe(14);
+        expect(raceOpening.newOnHand).toBe(14);
+      }
+
+      await StockMovement.deleteMany({ sku: { $in: cleanupSkus } });
+      await StockReservation.deleteMany({ _id: concRes._id });
+      await Order.deleteMany({ _id: { $in: cleanupOrderIds } });
+      await Cart.deleteMany({ ownerKey: { $in: cleanupCartKeys } });
+      await Inventory.deleteMany({
+        _id: { $in: [concRecInv._id, dryRecInv._id, badOpenInv._id, raceOpenInv._id] },
+      });
+      await Product.deleteMany({ _id: { $in: cleanupProductIds } });
+    });
   }
 );
