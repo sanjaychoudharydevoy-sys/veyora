@@ -1574,6 +1574,44 @@ export class CheckoutService {
     ).sort((a, b) => a.sku.localeCompare(b.sku));
   }
 
+  private assertReservationIdentity(
+    reservation: {
+      referenceId: string;
+      sku: string;
+      inventoryId: Types.ObjectId;
+      productId: Types.ObjectId;
+      variantId?: Types.ObjectId | null;
+      quantity: number;
+    },
+    expected: {
+      orderRef: string;
+      orderNumber: string;
+      sku: string;
+      inventoryId: Types.ObjectId;
+      productId: Types.ObjectId;
+      variantId: Types.ObjectId | null;
+      quantity: number;
+    }
+  ): void {
+    const resVariantId = reservation.variantId ? reservation.variantId.toString() : null;
+    const expVariantId = expected.variantId ? expected.variantId.toString() : null;
+
+    if (
+      reservation.referenceId !== expected.orderRef ||
+      reservation.sku.toUpperCase() !== expected.sku.toUpperCase() ||
+      reservation.inventoryId.toString() !== expected.inventoryId.toString() ||
+      reservation.productId.toString() !== expected.productId.toString() ||
+      resVariantId !== expVariantId ||
+      reservation.quantity !== expected.quantity
+    ) {
+      throw new ConflictError(
+        `StockReservation identity mismatch for SKU "${expected.sku}" on order "${expected.orderNumber}".`,
+        undefined,
+        ApiOrderCode.ORDER_STATUS_INVALID
+      );
+    }
+  }
+
   private async commitOrderStock(
     order: IOrder,
     performerId: string,
@@ -1606,9 +1644,13 @@ export class CheckoutService {
           ? await (invFind as any).session(session || null)
           : await invFind;
       if (!inventoryDoc) {
-        if (item.stockAllocationSource === "inventory") {
+        if (useReservationLedger || item.stockAllocationSource === "inventory") {
           throw new ConflictError(
-            `Cannot ship order "${order.orderNumber}": missing Inventory record for "${item.sku}".`,
+            `Cannot ship order "${order.orderNumber}": ${
+              !item.stockAllocationSource
+                ? `unknown historical stockAllocationSource and missing Inventory record for "${item.sku}". Reconcile historical order allocation before shipping.`
+                : `missing Inventory record for "${item.sku}".`
+            }`,
             undefined,
             ApiOrderCode.ORDER_STATUS_INVALID
           );
@@ -1634,19 +1676,21 @@ export class CheckoutService {
             ApiOrderCode.ORDER_STATUS_INVALID
           );
         }
+        this.assertReservationIdentity(existingRes, {
+          orderRef,
+          orderNumber: order.orderNumber,
+          sku: normalizedSku,
+          inventoryId: inventoryDoc._id,
+          productId: item.productId,
+          variantId: item.variantId,
+          quantity: item.quantity,
+        });
         if (existingRes.status === "committed") {
           continue;
         }
         if (existingRes.status === "released") {
           throw new ConflictError(
             `Cannot ship order "${order.orderNumber}": reservation for "${normalizedSku}" was already released.`,
-            undefined,
-            ApiOrderCode.ORDER_STATUS_INVALID
-          );
-        }
-        if (existingRes.quantity !== item.quantity) {
-          throw new ConflictError(
-            `Cannot ship order "${order.orderNumber}": reservation quantity (${existingRes.quantity}) does not match order quantity (${item.quantity}) for "${normalizedSku}".`,
             undefined,
             ApiOrderCode.ORDER_STATUS_INVALID
           );
@@ -1868,9 +1912,13 @@ export class CheckoutService {
           : await invFind;
 
       if (!inventoryDoc) {
-        if (item.stockAllocationSource === "inventory") {
+        if (useReservationLedger || item.stockAllocationSource === "inventory") {
           throw new ConflictError(
-            `Cannot release stock for order "${order.orderNumber}": missing Inventory record for "${item.sku}".`,
+            `Cannot release stock for order "${order.orderNumber}": ${
+              !item.stockAllocationSource
+                ? `unknown historical stockAllocationSource and missing Inventory record for "${item.sku}". Reconcile historical order allocation before releasing.`
+                : `missing Inventory record for "${item.sku}".`
+            }`,
             undefined,
             ApiOrderCode.ORDER_STATUS_INVALID
           );
@@ -1898,19 +1946,21 @@ export class CheckoutService {
             ApiOrderCode.ORDER_STATUS_INVALID
           );
         }
+        this.assertReservationIdentity(existingRes, {
+          orderRef,
+          orderNumber: order.orderNumber,
+          sku: normalizedSku,
+          inventoryId: inventoryDoc._id,
+          productId: item.productId,
+          variantId: item.variantId,
+          quantity: item.quantity,
+        });
         if (existingRes.status === "released") {
           continue;
         }
         if (existingRes.status === "committed") {
           throw new ConflictError(
             `Cannot release stock for "${normalizedSku}": reservation already committed.`,
-            undefined,
-            ApiOrderCode.ORDER_STATUS_INVALID
-          );
-        }
-        if (existingRes.quantity !== item.quantity) {
-          throw new ConflictError(
-            `Cannot release stock for "${normalizedSku}": reservation quantity (${existingRes.quantity}) does not match order quantity (${item.quantity}).`,
             undefined,
             ApiOrderCode.ORDER_STATUS_INVALID
           );

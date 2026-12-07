@@ -440,16 +440,166 @@ export class InventoryService {
           : "correction";
     const operationKey = input.idempotencyKey ? `adjust:${input.idempotencyKey.trim()}` : undefined;
 
-    return this.runInInventoryTransaction(async (session) => {
-      const sessionOpt = session ? { session } : {};
+    try {
+      return await this.runInInventoryTransaction(async (session) => {
+        const sessionOpt = session ? { session } : {};
 
-      if (operationKey) {
-        const existingMoveQuery = StockMovement.findOne({ operationKey });
-        const existingMove =
-          existingMoveQuery && typeof (existingMoveQuery as any).session === "function"
-            ? await (existingMoveQuery as any).session(session || null)
-            : await existingMoveQuery;
+        if (operationKey) {
+          const existingMoveQuery = StockMovement.findOne({ operationKey });
+          const existingMove =
+            existingMoveQuery && typeof (existingMoveQuery as any).session === "function"
+              ? await (existingMoveQuery as any).session(session || null)
+              : await existingMoveQuery;
 
+          if (existingMove) {
+            const sameSku = existingMove.sku === sku;
+            const sameType = existingMove.type === expectedMovementType;
+            const sameAmount =
+              input.type === "increase"
+                ? existingMove.quantity === input.quantity
+                : input.type === "decrease"
+                  ? existingMove.quantity === -input.quantity
+                  : existingMove.newOnHand === input.quantity;
+
+            if (!sameSku || !sameType || !sameAmount) {
+              throw new ConflictError(
+                "Idempotency key has already been used for a different stock adjustment.",
+                undefined,
+                ApiInventoryCode.INVENTORY_OPERATION_CONFLICT
+              );
+            }
+
+            const currentInvQuery = Inventory.findById(existingMove.inventoryId);
+            const currentInv =
+              currentInvQuery && typeof (currentInvQuery as any).session === "function"
+                ? await (currentInvQuery as any).session(session || null)
+                : await currentInvQuery;
+            if (!currentInv) {
+              throw new NotFoundError(
+                `Inventory item "${sku}" not found.`,
+                undefined,
+                ApiInventoryCode.INVENTORY_ITEM_NOT_FOUND
+              );
+            }
+            return this.toInventoryDto(currentInv);
+          }
+        }
+
+        const inventory = await this.getOrInitializeInventoryFromProduct(sku, session);
+
+        let filter: Record<string, any> = { _id: inventory._id };
+        let updatePipeline: any[];
+
+        if (input.type === "increase") {
+          updatePipeline = [
+            {
+              $set: {
+                onHand: { $add: ["$onHand", input.quantity] },
+                status: buildStatusPipelineExpr({ $add: ["$onHand", input.quantity] }, "$reserved"),
+              },
+            },
+          ];
+        } else if (input.type === "decrease") {
+          filter = {
+            _id: inventory._id,
+            $expr: { $gte: [{ $subtract: ["$onHand", "$reserved"] }, input.quantity] },
+          };
+          updatePipeline = [
+            {
+              $set: {
+                onHand: { $subtract: ["$onHand", input.quantity] },
+                status: buildStatusPipelineExpr(
+                  { $subtract: ["$onHand", input.quantity] },
+                  "$reserved"
+                ),
+              },
+            },
+          ];
+        } else {
+          filter = {
+            _id: inventory._id,
+            reserved: { $lte: input.quantity },
+          };
+          updatePipeline = [
+            {
+              $set: {
+                onHand: input.quantity,
+                status: buildStatusPipelineExpr(input.quantity, "$reserved"),
+              },
+            },
+          ];
+        }
+
+        // Return document BEFORE update so previousOnHand & previousReserved are exact even under concurrency
+        const preUpdateDoc = await Inventory.findOneAndUpdate(filter, updatePipeline, {
+          new: false,
+          ...sessionOpt,
+        });
+
+        if (!preUpdateDoc) {
+          if (input.type === "decrease") {
+            throw new ConflictError(
+              `Cannot decrease stock for ${sku} by ${input.quantity}. Insufficient available stock.`,
+              undefined,
+              ApiInventoryCode.INVENTORY_INSUFFICIENT_STOCK
+            );
+          }
+          throw new ConflictError(
+            `Correction quantity (${input.quantity}) for ${sku} cannot be lower than currently reserved units.`,
+            undefined,
+            ApiInventoryCode.INVENTORY_ADJUSTMENT_INVALID
+          );
+        }
+
+        const prevOnHand = preUpdateDoc.onHand || 0;
+        const prevReserved = preUpdateDoc.reserved || 0;
+        const newOnHand =
+          input.type === "increase"
+            ? prevOnHand + input.quantity
+            : input.type === "decrease"
+              ? prevOnHand - input.quantity
+              : input.quantity;
+        const delta = newOnHand - prevOnHand;
+
+        const updatedQuery = Inventory.findById(inventory._id);
+        const updatedDoc =
+          updatedQuery && typeof (updatedQuery as any).session === "function"
+            ? await (updatedQuery as any).session(session || null)
+            : await updatedQuery;
+
+        const effectiveDoc = updatedDoc || preUpdateDoc;
+
+        await StockMovement.create(
+          [
+            {
+              inventoryId: inventory._id,
+              productId: inventory.productId,
+              variantId: inventory.variantId,
+              sku: inventory.sku,
+              type: expectedMovementType,
+              quantity: delta,
+              previousOnHand: prevOnHand,
+              newOnHand,
+              previousReserved: prevReserved,
+              newReserved: prevReserved,
+              reason: input.reason,
+              referenceId: input.referenceId,
+              operationKey,
+              note: input.note,
+              userId: user?.id ? new mongoose.Types.ObjectId(user.id) : null,
+              userName: user?.email,
+            },
+          ],
+          sessionOpt
+        );
+
+        await this.syncProductStock(effectiveDoc, session);
+
+        return this.toInventoryDto(effectiveDoc);
+      }, externalSession);
+    } catch (err) {
+      if (operationKey && isDuplicateKeyError(err)) {
+        const existingMove = await StockMovement.findOne({ operationKey });
         if (existingMove) {
           const sameSku = existingMove.sku === sku;
           const sameType = existingMove.type === expectedMovementType;
@@ -459,7 +609,6 @@ export class InventoryService {
               : input.type === "decrease"
                 ? existingMove.quantity === -input.quantity
                 : existingMove.newOnHand === input.quantity;
-
           if (!sameSku || !sameType || !sameAmount) {
             throw new ConflictError(
               "Idempotency key has already been used for a different stock adjustment.",
@@ -467,135 +616,14 @@ export class InventoryService {
               ApiInventoryCode.INVENTORY_OPERATION_CONFLICT
             );
           }
-
-          const currentInvQuery = Inventory.findById(existingMove.inventoryId);
-          const currentInv =
-            currentInvQuery && typeof (currentInvQuery as any).session === "function"
-              ? await (currentInvQuery as any).session(session || null)
-              : await currentInvQuery;
-          if (!currentInv) {
-            throw new NotFoundError(
-              `Inventory item "${sku}" not found.`,
-              undefined,
-              ApiInventoryCode.INVENTORY_ITEM_NOT_FOUND
-            );
+          const currentInv = await Inventory.findById(existingMove.inventoryId);
+          if (currentInv) {
+            return this.toInventoryDto(currentInv);
           }
-          return this.toInventoryDto(currentInv);
         }
       }
-
-      const inventory = await this.getOrInitializeInventoryFromProduct(sku, session);
-
-      let filter: Record<string, any> = { _id: inventory._id };
-      let updatePipeline: any[];
-
-      if (input.type === "increase") {
-        updatePipeline = [
-          {
-            $set: {
-              onHand: { $add: ["$onHand", input.quantity] },
-              status: buildStatusPipelineExpr({ $add: ["$onHand", input.quantity] }, "$reserved"),
-            },
-          },
-        ];
-      } else if (input.type === "decrease") {
-        filter = {
-          _id: inventory._id,
-          $expr: { $gte: [{ $subtract: ["$onHand", "$reserved"] }, input.quantity] },
-        };
-        updatePipeline = [
-          {
-            $set: {
-              onHand: { $subtract: ["$onHand", input.quantity] },
-              status: buildStatusPipelineExpr(
-                { $subtract: ["$onHand", input.quantity] },
-                "$reserved"
-              ),
-            },
-          },
-        ];
-      } else {
-        filter = {
-          _id: inventory._id,
-          reserved: { $lte: input.quantity },
-        };
-        updatePipeline = [
-          {
-            $set: {
-              onHand: input.quantity,
-              status: buildStatusPipelineExpr(input.quantity, "$reserved"),
-            },
-          },
-        ];
-      }
-
-      // Return document BEFORE update so previousOnHand & previousReserved are exact even under concurrency
-      const preUpdateDoc = await Inventory.findOneAndUpdate(filter, updatePipeline, {
-        new: false,
-        ...sessionOpt,
-      });
-
-      if (!preUpdateDoc) {
-        if (input.type === "decrease") {
-          throw new ConflictError(
-            `Cannot decrease stock for ${sku} by ${input.quantity}. Insufficient available stock.`,
-            undefined,
-            ApiInventoryCode.INVENTORY_INSUFFICIENT_STOCK
-          );
-        }
-        throw new ConflictError(
-          `Correction quantity (${input.quantity}) for ${sku} cannot be lower than currently reserved units.`,
-          undefined,
-          ApiInventoryCode.INVENTORY_ADJUSTMENT_INVALID
-        );
-      }
-
-      const prevOnHand = preUpdateDoc.onHand || 0;
-      const prevReserved = preUpdateDoc.reserved || 0;
-      const newOnHand =
-        input.type === "increase"
-          ? prevOnHand + input.quantity
-          : input.type === "decrease"
-            ? prevOnHand - input.quantity
-            : input.quantity;
-      const delta = newOnHand - prevOnHand;
-
-      const updatedQuery = Inventory.findById(inventory._id);
-      const updatedDoc =
-        updatedQuery && typeof (updatedQuery as any).session === "function"
-          ? await (updatedQuery as any).session(session || null)
-          : await updatedQuery;
-
-      const effectiveDoc = updatedDoc || preUpdateDoc;
-
-      await StockMovement.create(
-        [
-          {
-            inventoryId: inventory._id,
-            productId: inventory.productId,
-            variantId: inventory.variantId,
-            sku: inventory.sku,
-            type: expectedMovementType,
-            quantity: delta,
-            previousOnHand: prevOnHand,
-            newOnHand,
-            previousReserved: prevReserved,
-            newReserved: prevReserved,
-            reason: input.reason,
-            referenceId: input.referenceId,
-            operationKey,
-            note: input.note,
-            userId: user?.id ? new mongoose.Types.ObjectId(user.id) : null,
-            userName: user?.email,
-          },
-        ],
-        sessionOpt
-      );
-
-      await this.syncProductStock(effectiveDoc, session);
-
-      return this.toInventoryDto(effectiveDoc);
-    }, externalSession);
+      throw err;
+    }
   }
 
   async reserveStock(

@@ -150,7 +150,7 @@ jobs:
           RAZORPAY_KEY_SECRET: "ci_razorpay_secret_12345678"
           RAZORPAY_WEBHOOK_SECRET: "ci_webhook_secret_12345678"
         run: |
-          npm run test --workspace=@veyora/api -- src/__tests__/coupon-idempotency.integration.test.ts src/__tests__/distributed-refresh.integration.test.ts
+          npm run test --workspace=@veyora/api -- src/__tests__/coupon-idempotency.integration.test.ts src/__tests__/distributed-refresh.integration.test.ts src/__tests__/inventory-atomicity.integration.test.ts
           npm run test --workspace=@veyora/worker -- src/__tests__/coupon-expiration.integration.test.ts
 
   build:
