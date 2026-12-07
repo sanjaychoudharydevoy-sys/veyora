@@ -31,7 +31,9 @@ export const adminInventoryApi = {
     }),
 
   adjustStock: (data: AdjustStockInput) =>
-    apiClient.post<InventoryItem>("/admin/inventory/adjust", data),
+    apiClient.post<InventoryItem>("/admin/inventory/adjust", data, {
+      headers: data.idempotencyKey ? { "X-Idempotency-Key": data.idempotencyKey } : undefined,
+    }),
 
   reserveStock: (data: ReserveStockInput) =>
     apiClient.post<InventoryItem>("/admin/inventory/reserve", data),

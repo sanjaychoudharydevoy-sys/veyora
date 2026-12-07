@@ -38,6 +38,7 @@ interface MockMovementDoc {
   newReserved: number;
   reason: string;
   referenceId?: string;
+  operationKey?: string;
   note?: string;
   userId?: mongoose.Types.ObjectId | null;
   userName?: string;
@@ -98,6 +99,7 @@ function makeMovementDoc(data: Partial<MockMovementDoc>): MockMovementDoc {
     newReserved: data.newReserved ?? 0,
     reason: data.reason || "Manual update",
     referenceId: data.referenceId,
+    operationKey: data.operationKey,
     note: data.note,
     userId: data.userId || null,
     userName: data.userName,
@@ -527,6 +529,7 @@ describe("Inventory Module Integration Tests", () => {
           quantity: 15,
           reason: "Purchase order delivery PO-1029",
           note: "Warehouse rack B-12",
+          idempotencyKey: "adj_inc_test_001",
         });
 
       expect(res.status).toBe(200);
@@ -553,6 +556,7 @@ describe("Inventory Module Integration Tests", () => {
           type: "decrease",
           quantity: 5,
           reason: "Damaged in transit",
+          idempotencyKey: "adj_dec_test_001",
         });
 
       expect(res.status).toBe(200);
@@ -570,6 +574,7 @@ describe("Inventory Module Integration Tests", () => {
           type: "decrease",
           quantity: 100, // onHand is 20, reserved is 2 -> available is 18
           reason: "Bulk writeoff",
+          idempotencyKey: "adj_dec_over_001",
         });
 
       expect(res.status).toBe(409);
@@ -586,6 +591,7 @@ describe("Inventory Module Integration Tests", () => {
           type: "correction",
           quantity: 25,
           reason: "Quarterly stock audit count",
+          idempotencyKey: "adj_corr_test_001",
         });
 
       expect(res.status).toBe(200);
@@ -604,11 +610,80 @@ describe("Inventory Module Integration Tests", () => {
           type: "correction",
           quantity: 1, // reserved is 2
           reason: "Invalid recount",
+          idempotencyKey: "adj_corr_inv_001",
         });
 
       expect(res.status).toBe(409);
       expect(res.body.code).toBe(ApiInventoryCode.INVENTORY_ADJUSTMENT_INVALID);
       expect(res.body.error.message).toContain("cannot be lower than currently reserved");
+    });
+
+    it("should reject missing idempotencyKey with 400, conflicting header/body keys with 409, and replay identically", async () => {
+      const missingRes = await request(app)
+        .post("/api/v1/admin/inventory/adjust")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({
+          sku: "KEYBOARD-RGB-01",
+          type: "increase",
+          quantity: 2,
+          reason: "Missing key",
+        });
+      expect(missingRes.status).toBe(400);
+      expect(missingRes.body.code).toBe(ApiInventoryCode.INVENTORY_ADJUSTMENT_INVALID);
+
+      const mismatchRes = await request(app)
+        .post("/api/v1/admin/inventory/adjust")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .set("X-Idempotency-Key", "adj_header_001")
+        .send({
+          sku: "KEYBOARD-RGB-01",
+          type: "increase",
+          quantity: 2,
+          reason: "Header body conflict",
+          idempotencyKey: "adj_body_002",
+        });
+      expect(mismatchRes.status).toBe(409);
+      expect(mismatchRes.body.code).toBe(ApiInventoryCode.INVENTORY_OPERATION_CONFLICT);
+
+      const firstRes = await request(app)
+        .post("/api/v1/admin/inventory/adjust")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .set("X-Idempotency-Key", "adj_replay_stable_001")
+        .send({
+          sku: "KEYBOARD-RGB-01",
+          type: "increase",
+          quantity: 3,
+          reason: "Replay test",
+        });
+      expect(firstRes.status).toBe(200);
+      expect(firstRes.body.data.onHand).toBe(23);
+
+      const replayRes = await request(app)
+        .post("/api/v1/admin/inventory/adjust")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .set("X-Idempotency-Key", "adj_replay_stable_001")
+        .send({
+          sku: "KEYBOARD-RGB-01",
+          type: "increase",
+          quantity: 3,
+          reason: "Replay test",
+        });
+      expect(replayRes.status).toBe(200);
+      expect(replayRes.body.data.onHand).toBe(23);
+      expect(mockMovements.length).toBe(1);
+
+      const conflictReplay = await request(app)
+        .post("/api/v1/admin/inventory/adjust")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .set("X-Idempotency-Key", "adj_replay_stable_001")
+        .send({
+          sku: "KEYBOARD-RGB-01",
+          type: "increase",
+          quantity: 5,
+          reason: "Conflicting replay",
+        });
+      expect(conflictReplay.status).toBe(409);
+      expect(conflictReplay.body.code).toBe(ApiInventoryCode.INVENTORY_OPERATION_CONFLICT);
     });
   });
 
@@ -730,6 +805,7 @@ describe("Inventory Module Integration Tests", () => {
           type: "increase",
           quantity: 10,
           reason: "Shipment A",
+          idempotencyKey: "adj_ledger_001",
         });
 
       const res = await request(app)

@@ -660,13 +660,18 @@ export class InventoryService {
         );
       }
 
-      const reserveFilter =
-        inventory.trackQuantity === false
-          ? { _id: inventory._id }
-          : {
-              _id: inventory._id,
-              $expr: { $gte: [{ $subtract: ["$onHand", "$reserved"] }, input.quantity] },
-            };
+      if (inventory.trackQuantity === false) {
+        throw new ConflictError(
+          `Cannot reserve stock for "${sku}" because quantity tracking is disabled.`,
+          undefined,
+          ApiInventoryCode.INVENTORY_OPERATION_CONFLICT
+        );
+      }
+
+      const reserveFilter = {
+        _id: inventory._id,
+        $expr: { $gte: [{ $subtract: ["$onHand", "$reserved"] }, input.quantity] },
+      };
 
       const updated = await Inventory.findOneAndUpdate(
         reserveFilter,

@@ -408,5 +408,212 @@ describe.skipIf(!runRealInfra)(
       await Inventory.deleteOne({ _id: createdInv!._id });
       await Product.deleteOne({ _id: legacyProd._id });
     });
+
+    it("Review regressions: duplicate-SKU order lines commit/release full sum, missing StockReservation fails closed, legacy order after backfill stays consistent, untracked reserve rejected", async () => {
+      // 1. Duplicate SKU order lines in Cart -> checkout reserves sum (5), ship commits all 5
+      const dupSku = `DUP-SKU-${Date.now()}`;
+      const { product: dupProd, inventory: dupInv } = await createProductAndInventory({
+        sku: dupSku,
+        onHand: 10,
+        reserved: 0,
+      });
+      const userId = new mongoose.Types.ObjectId().toString();
+      await Cart.create({
+        userId: new mongoose.Types.ObjectId(userId),
+        ownerKey: `user:${userId}`,
+        items: [
+          {
+            id: "line_a",
+            productId: dupProd._id,
+            title: dupProd.title,
+            sku: dupSku,
+            price: 500,
+            addedPrice: 500,
+            quantity: 2,
+            subtotal: 1000,
+          },
+          {
+            id: "line_b",
+            productId: dupProd._id,
+            title: dupProd.title,
+            sku: dupSku,
+            price: 500,
+            addedPrice: 500,
+            quantity: 3,
+            subtotal: 1500,
+          },
+        ],
+        subtotal: 2500,
+        discount: 0,
+        total: 2500,
+      });
+      const dupOrder = await checkoutService.createOrder(userId, undefined, {
+        customerEmail: "dup@veyora.test",
+        customerName: "Dup User",
+        shippingMethod: "standard",
+        sameAsShipping: true,
+        idempotencyKey: `chk_dup_${Date.now()}`,
+        shippingAddress: {
+          firstName: "D",
+          lastName: "U",
+          street: "1 St",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+      });
+      expect((await Inventory.findById(dupInv._id))?.reserved).toBe(5);
+      const admin = { id: new mongoose.Types.ObjectId().toString(), role: "admin" };
+      await checkoutService.updateOrderStatus(dupOrder.id, "confirmed", admin);
+      await checkoutService.updateOrderStatus(dupOrder.id, "processing", admin);
+      await checkoutService.updateOrderStatus(dupOrder.id, "shipped", admin);
+      const dupInvAfterShip = await Inventory.findById(dupInv._id);
+      expect(dupInvAfterShip?.onHand).toBe(5);
+      expect(dupInvAfterShip?.reserved).toBe(0);
+
+      // 2. Missing StockReservation fails closed (must not mutate Inventory)
+      const orphanSku = `ORPH-${Date.now()}`;
+      const { product: orphProd, inventory: orphInv } = await createProductAndInventory({
+        sku: orphanSku,
+        onHand: 8,
+        reserved: 2,
+      });
+      const orphanOrder = await Order.create({
+        orderNumber: `VY-ORPH-${Math.floor(100000 + Math.random() * 899999)}`,
+        customerEmail: "orphan@veyora.test",
+        customerName: "Orphan User",
+        items: [
+          {
+            id: "item_1",
+            productId: orphProd._id,
+            title: orphProd.title,
+            sku: orphanSku,
+            price: 500,
+            quantity: 2,
+            subtotal: 1000,
+            stockAllocationSource: "inventory",
+          },
+        ],
+        shippingAddress: {
+          firstName: "O",
+          lastName: "U",
+          street: "1 St",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+        billingAddress: {
+          firstName: "O",
+          lastName: "U",
+          street: "1 St",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+        shippingMethod: "standard",
+        shippingCost: 0,
+        subtotal: 1000,
+        discount: 0,
+        tax: 0,
+        total: 1000,
+        status: "processing",
+      });
+      await expect(
+        checkoutService.updateOrderStatus(orphanOrder._id.toString(), "shipped", admin)
+      ).rejects.toThrow(/StockReservation/i);
+      await expect(
+        checkoutService.cancelOrder(orphanOrder._id.toString(), admin.id, undefined, "Fail", true)
+      ).rejects.toThrow(/StockReservation/i);
+      expect((await Inventory.findById(orphInv._id))?.reserved).toBe(2);
+      expect((await Inventory.findById(orphInv._id))?.onHand).toBe(8);
+
+      // 3. Legacy order created before backfill -> backfill runs -> cancel restores without touching reserved
+      const legSku = `LEGBF-${Date.now()}`;
+      const { product: legProd } = await createProductAndInventory({
+        sku: legSku,
+        onHand: 10,
+        createInventory: false,
+      });
+      const legUserId = new mongoose.Types.ObjectId().toString();
+      await Cart.create({
+        userId: new mongoose.Types.ObjectId(legUserId),
+        ownerKey: `user:${legUserId}`,
+        items: [
+          {
+            id: "line_l",
+            productId: legProd._id,
+            title: legProd.title,
+            sku: legSku,
+            price: 500,
+            addedPrice: 500,
+            quantity: 3,
+            subtotal: 1500,
+          },
+        ],
+        subtotal: 1500,
+        discount: 0,
+        total: 1500,
+      });
+      const legOrder = await checkoutService.createOrder(legUserId, undefined, {
+        customerEmail: "leg@veyora.test",
+        customerName: "Leg User",
+        shippingMethod: "standard",
+        sameAsShipping: true,
+        idempotencyKey: `chk_leg_${Date.now()}`,
+        shippingAddress: {
+          firstName: "L",
+          lastName: "U",
+          street: "1 St",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+      });
+      expect((await Product.findById(legProd._id))?.stock).toBe(7);
+      // Backfill now creates Inventory with onHand: 7, reserved: 0
+      await inventoryReconciliationService.backfillLegacyInventory({ dryRun: false });
+      const backfilledInv = await Inventory.findOne({ sku: legSku });
+      expect(backfilledInv?.onHand).toBe(7);
+      expect(backfilledInv?.reserved).toBe(0);
+
+      // Cancel legacy order after backfill -> restores onHand & Product.stock to 10 without touching reserved!
+      await checkoutService.cancelOrder(legOrder.id, legUserId, undefined, "Legacy cancel", false);
+      const afterLegCancel = await Inventory.findOne({ sku: legSku });
+      expect(afterLegCancel?.onHand).toBe(10);
+      expect(afterLegCancel?.reserved).toBe(0);
+      expect((await Product.findById(legProd._id))?.stock).toBe(10);
+
+      // 4. Untracked inventory (trackQuantity: false) rejects reserveStock
+      const untrackedSku = `UNTRK-${Date.now()}`;
+      const { product: untrkProd, inventory: untrkInv } = await createProductAndInventory({
+        sku: untrackedSku,
+        onHand: 5,
+        reserved: 0,
+        trackQuantity: false,
+      });
+      await expect(
+        inventoryService.reserveStock({
+          sku: untrackedSku,
+          quantity: 2,
+          referenceId: `REF-UNTRK-${Date.now()}`,
+        })
+      ).rejects.toThrow(/tracking is disabled/i);
+      expect((await Inventory.findById(untrkInv._id))?.reserved).toBe(0);
+
+      await StockMovement.deleteMany({ sku: { $in: [dupSku, orphanSku, legSku, untrackedSku] } });
+      await StockReservation.deleteMany({
+        sku: { $in: [dupSku, orphanSku, legSku, untrackedSku] },
+      });
+      await Order.deleteMany({ _id: { $in: [dupOrder.id, orphanOrder._id, legOrder.id] } });
+      await Cart.deleteMany({ ownerKey: { $in: [`user:${userId}`, `user:${legUserId}`] } });
+      await Inventory.deleteMany({ sku: { $in: [dupSku, orphanSku, legSku, untrackedSku] } });
+      await Product.deleteMany({
+        _id: { $in: [dupProd._id, orphProd._id, legProd._id, untrkProd._id] },
+      });
+    });
   }
 );
