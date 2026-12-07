@@ -96,7 +96,7 @@ export default function ForgotPasswordPage() {
               <Button type="submit" className="w-full mt-2" disabled={isSubmitting}>
                 {isSubmitting ? (
                   <>
-                    <Loader className=" h-4 w-4 animate-spin" />
+                    <LoaderCircle className="mr-2 h-4 w-4 animate-spin" />
                     Sending Reset Code...
                   </>
                 ) : (
