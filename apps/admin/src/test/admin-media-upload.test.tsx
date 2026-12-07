@@ -62,11 +62,15 @@ describe("Admin Media Upload (No Inline Base64)", () => {
 
     expect(apiClient.post).toHaveBeenCalledWith("/admin/media/upload-signature", {
       scope: "products",
+      fileSize: file.size,
+      mimeType: "image/webp",
     });
     expect(fetchMock).toHaveBeenCalledWith(
       "https://api.cloudinary.com/v1_1/veyora-cloud/image/upload",
       expect.objectContaining({ method: "POST" })
     );
+    const uploadedFormData = fetchMock.mock.calls[0]?.[1]?.body as FormData;
+    expect(uploadedFormData.get("allowed_formats")).toBe("jpg,jpeg,png,webp");
     expect(currentImages[0]?.url).toBe(
       "https://res.cloudinary.com/veyora-cloud/image/upload/v1/veyora/admin/products/media_1700000000_xyz.webp"
     );

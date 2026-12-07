@@ -7,8 +7,15 @@ const ALLOWED_IMAGE_MIME_TYPES = ["image/jpeg", "image/jpg", "image/png", "image
 const MAX_ADMIN_MEDIA_BYTES = 5 * 1024 * 1024; // 5 MB
 
 export const adminMediaApi = {
-  getUploadSignature: (scope: AdminMediaScope = "products") =>
-    apiClient.post<AvatarUploadSignatureResponse>("/admin/media/upload-signature", { scope }),
+  getUploadSignature: (
+    scope: AdminMediaScope = "products",
+    metadata?: { fileSize?: number; mimeType?: string }
+  ) =>
+    apiClient.post<AvatarUploadSignatureResponse>("/admin/media/upload-signature", {
+      scope,
+      ...(metadata?.fileSize !== undefined ? { fileSize: metadata.fileSize } : {}),
+      ...(metadata?.mimeType ? { mimeType: metadata.mimeType } : {}),
+    }),
 };
 
 /**
@@ -27,13 +34,17 @@ export async function uploadAdminImageToCloudinary(
     throw new Error("File size exceeds the 5 MB limit.");
   }
 
-  const signatureData = await adminMediaApi.getUploadSignature(scope);
+  const signatureData = await adminMediaApi.getUploadSignature(scope, {
+    fileSize: file.size,
+    mimeType: file.type,
+  });
 
   const formData = new FormData();
   formData.append("file", file);
   formData.append("api_key", signatureData.apiKey);
   formData.append("timestamp", String(signatureData.timestamp));
   formData.append("signature", signatureData.signature);
+  formData.append("allowed_formats", signatureData.allowedFormats.join(","));
   formData.append("folder", signatureData.folder);
   const publicIdShort = signatureData.publicId.split("/").pop() || `media_${Date.now()}`;
   formData.append("public_id", publicIdShort);

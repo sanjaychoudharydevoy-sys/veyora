@@ -6,8 +6,22 @@ import { cloudinaryService } from "../../infrastructure/cloudinary/cloudinary.se
 import { sendSuccess } from "../../utils/response";
 import { ApiProfileCode } from "@veyora/types";
 
+const MAX_ADMIN_MEDIA_BYTES = 5 * 1024 * 1024;
+const ALLOWED_ADMIN_MIME_TYPES = ["image/jpeg", "image/jpg", "image/png", "image/webp"] as const;
+
 const adminUploadSignatureBodySchema = z.object({
   scope: z.enum(["products", "storefront", "catalog"]).default("products"),
+  fileSize: z
+    .number()
+    .int()
+    .positive()
+    .max(MAX_ADMIN_MEDIA_BYTES, "File size exceeds the 5 MB limit.")
+    .optional(),
+  mimeType: z
+    .enum(ALLOWED_ADMIN_MIME_TYPES, {
+      message: "Invalid file format. Only JPEG, PNG, and WebP images are allowed.",
+    })
+    .optional(),
 });
 
 const router = Router();

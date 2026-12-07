@@ -56,7 +56,11 @@ export class CloudinaryService {
     const publicId = `media_${timestamp}_${randomSuffix}`;
     const tags = ["admin_media", scope, `user_${userId}`];
 
+    // Sign allowed_formats so Cloudinary strictly enforces image format server-side
+    // (note: Cloudinary's /image/upload endpoint enforces max_file_size via Upload Preset /
+    // post-upload asset verification rather than a signed upload parameter).
     const paramsToSign = {
+      allowed_formats: ALLOWED_IMAGE_FORMATS.join(","),
       folder,
       public_id: publicId,
       tags: tags.join(","),
