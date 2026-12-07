@@ -43,6 +43,16 @@ async function main() {
 }
 
 main().catch((err) => {
+  const isTxUnavailable =
+    err &&
+    typeof err === "object" &&
+    "code" in err &&
+    (err as { code?: string }).code === "INVENTORY_TRANSACTION_UNAVAILABLE";
+  if (isTxUnavailable) {
+    console.error(
+      "ERROR: --apply requires a MongoDB replica-set connection with active transaction support. Use --dry-run on non-transactional instances."
+    );
+  }
   logger.error("INVENTORY_BACKFILL_FAILED", "Legacy inventory backfill CLI failed.", { err });
   process.exit(1);
 });

@@ -490,6 +490,28 @@ export class InventoryReconciliationService {
           continue;
         }
 
+        const activeReservationsCount = await StockReservation.countDocuments({
+          inventoryId: existing._id,
+          status: "reserved",
+        });
+        if (existing.reserved > 0 || activeReservationsCount > 0) {
+          report.manualReconciliationRequired += 1;
+          report.mappingErrors.push({
+            productId: String(entry.productId),
+            sku: entry.sku,
+            reason: `Cannot recover zero-reserved opening movement when reserved=${existing.reserved} or activeReservations=${activeReservationsCount} without ledger history`,
+          });
+          report.items.push({
+            sku: entry.sku,
+            productId: String(entry.productId),
+            variantId: entry.variantId ? String(entry.variantId) : undefined,
+            beforeInventoryExists: true,
+            afterOnHand: existing.onHand,
+            action: "manual_reconciliation_required",
+          });
+          continue;
+        }
+
         if (dryRun && existing.onHand > 0) {
           report.items.push({
             sku: entry.sku,
@@ -503,59 +525,63 @@ export class InventoryReconciliationService {
         }
 
         if (!dryRun && existing.onHand > 0) {
-          const txOutcome = await inventoryService.runInInventoryTransaction(async (session) => {
-            const sessionOpt = session ? { session } : {};
-            // Touch the Inventory document inside the transaction so concurrent adjustStock()
-            // mutations serialize on the same document lock instead of racing with movementCount === 0.
-            const lockedInv = await Inventory.findOneAndUpdate(
-              { _id: existing._id },
-              { $set: { updatedAt: new Date() } },
-              { new: true, ...sessionOpt }
-            );
-            if (!lockedInv || lockedInv.onHand <= 0) {
-              return "skipped" as const;
+          const txOutcome = await inventoryService.runInStrictInventoryTransaction(
+            async (session) => {
+              // Touch the Inventory document inside the transaction so concurrent adjustStock()
+              // or reserveStock() mutations serialize on the same document lock.
+              const lockedInv = await Inventory.findOneAndUpdate(
+                { _id: existing._id },
+                { $set: { updatedAt: new Date() } },
+                { new: true, session }
+              );
+              if (!lockedInv || lockedInv.onHand <= 0) {
+                return "skipped" as const;
+              }
+
+              const existingOpening = await StockMovement.findOne({
+                operationKey: openingKey,
+              }).session(session);
+              if (existingOpening) {
+                return "skipped" as const;
+              }
+
+              const movementCount = await StockMovement.countDocuments({
+                inventoryId: lockedInv._id,
+              }).session(session);
+              if (movementCount > 0) {
+                return "manual_reconciliation_required" as const;
+              }
+
+              const txActiveReservations = await StockReservation.countDocuments({
+                inventoryId: lockedInv._id,
+                status: "reserved",
+              }).session(session);
+              if (lockedInv.reserved !== 0 || txActiveReservations > 0) {
+                return "manual_reconciliation_required" as const;
+              }
+
+              await StockMovement.create(
+                [
+                  {
+                    inventoryId: lockedInv._id,
+                    productId: lockedInv.productId,
+                    variantId: lockedInv.variantId || null,
+                    sku: entry.sku,
+                    type: "restock",
+                    quantity: lockedInv.onHand,
+                    previousOnHand: 0,
+                    newOnHand: lockedInv.onHand,
+                    previousReserved: 0,
+                    newReserved: 0,
+                    reason: "Legacy product stock backfill recovery",
+                    operationKey: openingKey,
+                  },
+                ],
+                { session }
+              );
+              return "recovered" as const;
             }
-
-            const existingOpeningQuery = StockMovement.findOne({ operationKey: openingKey });
-            const existingOpening =
-              typeof (existingOpeningQuery as any).session === "function"
-                ? await (existingOpeningQuery as any).session(session || null)
-                : await existingOpeningQuery;
-            if (existingOpening) {
-              return "skipped" as const;
-            }
-
-            const movementCountQuery = StockMovement.countDocuments({ inventoryId: lockedInv._id });
-            const movementCount =
-              typeof (movementCountQuery as any).session === "function"
-                ? await (movementCountQuery as any).session(session || null)
-                : await movementCountQuery;
-
-            if (movementCount > 0) {
-              return "manual_reconciliation_required" as const;
-            }
-
-            await StockMovement.create(
-              [
-                {
-                  inventoryId: lockedInv._id,
-                  productId: lockedInv.productId,
-                  variantId: lockedInv.variantId || null,
-                  sku: entry.sku,
-                  type: "restock",
-                  quantity: lockedInv.onHand,
-                  previousOnHand: 0,
-                  newOnHand: lockedInv.onHand,
-                  previousReserved: 0,
-                  newReserved: 0,
-                  reason: "Legacy product stock backfill recovery",
-                  operationKey: openingKey,
-                },
-              ],
-              sessionOpt
-            );
-            return "recovered" as const;
-          });
+          );
 
           if (txOutcome === "recovered") {
             report.recoveredOpeningMovements += 1;
@@ -574,7 +600,7 @@ export class InventoryReconciliationService {
             report.mappingErrors.push({
               productId: String(entry.productId),
               sku: entry.sku,
-              reason: `Concurrent StockMovement records appeared without verifiable opening movement "${openingKey}"`,
+              reason: `Reserved stock, active reservation, or concurrent StockMovement prevents safe opening recovery for "${openingKey}"`,
             });
             report.items.push({
               sku: entry.sku,
@@ -614,14 +640,10 @@ export class InventoryReconciliationService {
       }
 
       try {
-        const txResult = await inventoryService.runInInventoryTransaction(async (session) => {
-          const sessionOpt = session ? { session } : {};
+        const txResult = await inventoryService.runInStrictInventoryTransaction(async (session) => {
+          const sessionOpt = { session };
 
-          const recheckQuery = Inventory.findOne({ sku: entry.sku });
-          const racedExisting =
-            recheckQuery && typeof (recheckQuery as any).session === "function"
-              ? await (recheckQuery as any).session(session || null)
-              : await recheckQuery;
+          const racedExisting = await Inventory.findOne({ sku: entry.sku }).session(session);
 
           if (racedExisting) {
             return { created: null, existing: racedExisting };
@@ -731,6 +753,8 @@ export class InventoryReconciliationService {
       mappings: HistoricalOrderItemMapping[];
       reason: string;
       actor: string;
+      onAfterReservationValidation?: () => Promise<void>;
+      onAfterReservationClaim?: () => Promise<void>;
     }
   ): Promise<HistoricalOrderReconcileReport> {
     const dryRun = options.dryRun ?? true;
@@ -805,6 +829,14 @@ export class InventoryReconciliationService {
 
       const itemReports: HistoricalOrderReconcileItemReport[] = [];
       const updatesByIndex: Array<{ index: number; source: StockAllocationSource }> = [];
+      const reservationClaims: Array<{
+        reservationId: mongoose.Types.ObjectId;
+        inventoryId: mongoose.Types.ObjectId;
+        productId: mongoose.Types.ObjectId;
+        variantId: mongoose.Types.ObjectId | null;
+        sku: string;
+        quantity: number;
+      }> = [];
 
       for (let idx = 0; idx < order.items.length; idx++) {
         const item = order.items[idx] as any;
@@ -923,6 +955,14 @@ export class InventoryReconciliationService {
             continue;
           }
 
+          reservationClaims.push({
+            reservationId: reservation!._id,
+            inventoryId: inv!._id,
+            productId: item.productId,
+            variantId: item.variantId ? item.variantId : null,
+            sku: normalizedSku,
+            quantity: expectedQty,
+          });
           updatesByIndex.push({ index: idx, source: proposedSource });
           itemReports.push({
             itemId,
@@ -963,6 +1003,40 @@ export class InventoryReconciliationService {
 
       let applied = false;
       if (!dryRun && updatesByIndex.length > 0) {
+        if (options.onAfterReservationValidation) {
+          await options.onAfterReservationValidation();
+        }
+
+        // Conditionally claim/lock every verified StockReservation inside the same transaction
+        // so concurrent releaseReservation() / commitReservation() operations conflict and serialize.
+        for (const claim of reservationClaims) {
+          const claimedRes = await StockReservation.findOneAndUpdate(
+            {
+              _id: claim.reservationId,
+              referenceId: order._id.toString(),
+              sku: claim.sku,
+              inventoryId: claim.inventoryId,
+              productId: claim.productId,
+              variantId: claim.variantId,
+              quantity: claim.quantity,
+              status: "reserved",
+            },
+            { $set: { updatedAt: new Date() } },
+            { new: true, session }
+          );
+          if (!claimedRes) {
+            throw new ConflictError(
+              `Cannot apply historical reconciliation for order "${order.orderNumber}": StockReservation for SKU "${claim.sku}" is no longer active or changed concurrently.`,
+              undefined,
+              ApiOrderCode.ORDER_STATUS_INVALID
+            );
+          }
+        }
+
+        if (options.onAfterReservationClaim) {
+          await options.onAfterReservationClaim();
+        }
+
         const updateFilter: Record<string, any> = {
           _id: order._id,
           status: order.status,
@@ -1038,7 +1112,7 @@ export class InventoryReconciliationService {
       return executeReconciliation(undefined);
     }
 
-    return inventoryService.runInInventoryTransaction(async (session) => {
+    return inventoryService.runInStrictInventoryTransaction(async (session) => {
       return executeReconciliation(session);
     });
   }

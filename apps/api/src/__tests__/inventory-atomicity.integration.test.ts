@@ -2116,5 +2116,354 @@ describe.skipIf(!runRealInfra)(
       });
       await Product.deleteMany({ _id: { $in: cleanupProductIds } });
     });
+
+    it("Task 05.4: reservation-vs-reconciliation concurrency (both orderings), reserved-balance opening safeguards, and strict transaction enforcement", async () => {
+      const adminId = new mongoose.Types.ObjectId().toString();
+      const cleanupSkus: string[] = [];
+      const cleanupProductIds: mongoose.Types.ObjectId[] = [];
+      const cleanupOrderIds: mongoose.Types.ObjectId[] = [];
+      const cleanupInvIds: mongoose.Types.ObjectId[] = [];
+
+      // 1A. Ordering A: reconcile pauses after reservation validation, concurrent releaseReservation() commits first -> reconcile fails closed
+      const raceASku = `T054-RACEA-${Date.now()}`;
+      cleanupSkus.push(raceASku);
+      const { product: raceAProd, inventory: raceAInv } = await createProductAndInventory({
+        sku: raceASku,
+        onHand: 10,
+        reserved: 2,
+      });
+      cleanupProductIds.push(raceAProd._id);
+      cleanupInvIds.push(raceAInv._id);
+
+      const raceAOrder = await Order.create({
+        orderNumber: `VY-T054A-${Math.floor(100000 + Math.random() * 899999)}`,
+        customerEmail: "t054a@veyora.test",
+        customerName: "T054 A",
+        items: [
+          {
+            id: "t054_a_1",
+            productId: raceAProd._id,
+            sku: raceASku,
+            title: raceAProd.title,
+            price: 1000,
+            quantity: 2,
+            subtotal: 2000,
+          },
+        ],
+        subtotal: 2000,
+        shippingCost: 0,
+        tax: 0,
+        total: 2000,
+        paymentMethod: "cod",
+        paymentStatus: "pending",
+        status: "pending",
+        shippingAddress: {
+          firstName: "T054",
+          lastName: "A",
+          phone: "9999999999",
+          street: "Street 1",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+        billingAddress: {
+          firstName: "T054",
+          lastName: "A",
+          phone: "9999999999",
+          street: "Street 1",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+      });
+      cleanupOrderIds.push(raceAOrder._id);
+
+      await StockReservation.create({
+        inventoryId: raceAInv._id,
+        productId: raceAProd._id,
+        variantId: null,
+        sku: raceASku,
+        referenceId: raceAOrder._id.toString(),
+        quantity: 2,
+        status: "reserved",
+      });
+
+      let triggeredReleaseA = false;
+      await expect(
+        inventoryReconciliationService.reconcileHistoricalOrderStockAllocation(
+          raceAOrder._id.toString(),
+          {
+            dryRun: false,
+            actor: adminId,
+            reason: "Concurrent release wins before claim",
+            mappings: [{ sku: raceASku, source: "inventory" }],
+            onAfterReservationValidation: async () => {
+              if (!triggeredReleaseA) {
+                triggeredReleaseA = true;
+                await inventoryService.releaseReservation({
+                  sku: raceASku,
+                  referenceId: raceAOrder._id.toString(),
+                  quantity: 2,
+                });
+              }
+            },
+          }
+        )
+      ).rejects.toThrow(/no longer active|failed validation/i);
+
+      const raceAOrderAfter = await Order.findById(raceAOrder._id);
+      expect(raceAOrderAfter?.items[0]?.stockAllocationSource).toBeUndefined();
+      expect(
+        (await StockReservation.findOne({ referenceId: raceAOrder._id.toString(), sku: raceASku }))
+          ?.status
+      ).toBe("released");
+      const raceAInvAfter = await Inventory.findById(raceAInv._id);
+      expect(raceAInvAfter?.onHand).toBe(10);
+      expect(raceAInvAfter?.reserved).toBe(0);
+      expect(
+        await StockMovement.countDocuments({
+          referenceId: raceAOrder._id.toString(),
+          type: "reservation_release",
+        })
+      ).toBe(1);
+
+      // 1B. Ordering B: reconcile claims StockReservation first inside tx, pauses, concurrent releaseReservation() waits/retries and succeeds after reconcile commits
+      const raceBSku = `T054-RACEB-${Date.now()}`;
+      cleanupSkus.push(raceBSku);
+      const { product: raceBProd, inventory: raceBInv } = await createProductAndInventory({
+        sku: raceBSku,
+        onHand: 10,
+        reserved: 2,
+      });
+      cleanupProductIds.push(raceBProd._id);
+      cleanupInvIds.push(raceBInv._id);
+
+      const raceBOrder = await Order.create({
+        orderNumber: `VY-T054B-${Math.floor(100000 + Math.random() * 899999)}`,
+        customerEmail: "t054b@veyora.test",
+        customerName: "T054 B",
+        items: [
+          {
+            id: "t054_b_1",
+            productId: raceBProd._id,
+            sku: raceBSku,
+            title: raceBProd.title,
+            price: 1000,
+            quantity: 2,
+            subtotal: 2000,
+          },
+        ],
+        subtotal: 2000,
+        shippingCost: 0,
+        tax: 0,
+        total: 2000,
+        paymentMethod: "cod",
+        paymentStatus: "pending",
+        status: "pending",
+        shippingAddress: {
+          firstName: "T054",
+          lastName: "B",
+          phone: "9999999999",
+          street: "Street 1",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+        billingAddress: {
+          firstName: "T054",
+          lastName: "B",
+          phone: "9999999999",
+          street: "Street 1",
+          city: "Mumbai",
+          state: "MH",
+          postalCode: "400001",
+          country: "IN",
+        },
+      });
+      cleanupOrderIds.push(raceBOrder._id);
+
+      await StockReservation.create({
+        inventoryId: raceBInv._id,
+        productId: raceBProd._id,
+        variantId: null,
+        sku: raceBSku,
+        referenceId: raceBOrder._id.toString(),
+        quantity: 2,
+        status: "reserved",
+      });
+
+      let concurrentReleaseB: Promise<unknown> | null = null;
+      const reconcileBResult =
+        await inventoryReconciliationService.reconcileHistoricalOrderStockAllocation(
+          raceBOrder._id.toString(),
+          {
+            dryRun: false,
+            actor: adminId,
+            reason: "Reconcile claims reservation before release",
+            mappings: [{ sku: raceBSku, source: "inventory" }],
+            onAfterReservationClaim: async () => {
+              if (!concurrentReleaseB) {
+                concurrentReleaseB = inventoryService.releaseReservation({
+                  sku: raceBSku,
+                  referenceId: raceBOrder._id.toString(),
+                  quantity: 2,
+                });
+                // Allow releaseReservation() to enter its transaction and contend on the lock
+                await new Promise((resolve) => setTimeout(resolve, 60));
+              }
+            },
+          }
+        );
+
+      expect(concurrentReleaseB).not.toBeNull();
+      await concurrentReleaseB!;
+
+      expect(reconcileBResult.applied).toBe(true);
+      expect((await Order.findById(raceBOrder._id))?.items[0]?.stockAllocationSource).toBe(
+        "inventory"
+      );
+      expect(
+        (await StockReservation.findOne({ referenceId: raceBOrder._id.toString(), sku: raceBSku }))
+          ?.status
+      ).toBe("released");
+      const raceBInvAfter = await Inventory.findById(raceBInv._id);
+      expect(raceBInvAfter?.onHand).toBe(10);
+      expect(raceBInvAfter?.reserved).toBe(0);
+
+      // 2. Opening movement recovery rejected when reserved > 0 or active StockReservation exists
+      const resNZSku = `T054-RESNZ-${Date.now()}`;
+      const actResSku = `T054-ACTRES-${Date.now()}`;
+      cleanupSkus.push(resNZSku, actResSku);
+
+      const { product: resNZProd, inventory: resNZInv } = await createProductAndInventory({
+        sku: resNZSku,
+        onHand: 10,
+        reserved: 2,
+      });
+      const { product: actResProd, inventory: actResInv } = await createProductAndInventory({
+        sku: actResSku,
+        onHand: 10,
+        reserved: 0,
+      });
+      cleanupProductIds.push(resNZProd._id, actResProd._id);
+      cleanupInvIds.push(resNZInv._id, actResInv._id);
+
+      const orphanRes = await StockReservation.create({
+        inventoryId: actResInv._id,
+        productId: actResProd._id,
+        variantId: null,
+        sku: actResSku,
+        referenceId: `ORPHAN-${Date.now()}`,
+        quantity: 1,
+        status: "reserved",
+      });
+
+      const dryReservedBf = await inventoryReconciliationService.backfillLegacyInventory({
+        dryRun: true,
+      });
+      expect(dryReservedBf.items.find((i) => i.sku === resNZSku)?.action).toBe(
+        "manual_reconciliation_required"
+      );
+      expect(dryReservedBf.items.find((i) => i.sku === actResSku)?.action).toBe(
+        "manual_reconciliation_required"
+      );
+
+      const applyReservedBf = await inventoryReconciliationService.backfillLegacyInventory({
+        dryRun: false,
+      });
+      expect(applyReservedBf.items.find((i) => i.sku === resNZSku)?.action).toBe(
+        "manual_reconciliation_required"
+      );
+      expect(applyReservedBf.items.find((i) => i.sku === actResSku)?.action).toBe(
+        "manual_reconciliation_required"
+      );
+      expect(await StockMovement.countDocuments({ operationKey: `backfill:${resNZSku}` })).toBe(0);
+      expect(await StockMovement.countDocuments({ operationKey: `backfill:${actResSku}` })).toBe(0);
+      expect((await Inventory.findById(resNZInv._id))?.reserved).toBe(2);
+      expect((await Inventory.findById(actResInv._id))?.reserved).toBe(0);
+
+      // 3. Strict transaction requirement: unsupported tx fails closed for apply, dry-run still works, and tx failure rolls back
+      const txMissSku = `T054-TXMISS-${Date.now()}`;
+      cleanupSkus.push(txMissSku);
+      const { product: txMissProd } = await createProductAndInventory({
+        sku: txMissSku,
+        onHand: 7,
+        createInventory: false,
+      });
+      cleanupProductIds.push(txMissProd._id);
+
+      const startSessionSpy = vi.spyOn(mongoose, "startSession").mockImplementation(async () => {
+        return {
+          withTransaction: async () => {
+            throw Object.assign(
+              new Error("Transaction numbers are only allowed on a replica set member or mongos"),
+              { code: 20 }
+            );
+          },
+          endSession: async () => {},
+        } as any;
+      });
+
+      try {
+        // Dry-run succeeds without transaction
+        const dryNoTx = await inventoryReconciliationService.backfillLegacyInventory({
+          dryRun: true,
+        });
+        expect(dryNoTx.items.find((i) => i.sku === txMissSku)?.action).toBe("would_create");
+
+        // Apply fails closed with INVENTORY_TRANSACTION_UNAVAILABLE
+        await expect(
+          inventoryReconciliationService.backfillLegacyInventory({ dryRun: false })
+        ).rejects.toMatchObject({ code: "INVENTORY_TRANSACTION_UNAVAILABLE" });
+        expect(await Inventory.findOne({ sku: txMissSku })).toBeNull();
+
+        await expect(
+          inventoryReconciliationService.reconcileHistoricalOrderStockAllocation(
+            raceAOrder._id.toString(),
+            {
+              dryRun: false,
+              actor: adminId,
+              reason: "Should fail without tx",
+              mappings: [{ sku: raceASku, source: "legacy_product" }],
+            }
+          )
+        ).rejects.toMatchObject({ code: "INVENTORY_TRANSACTION_UNAVAILABLE" });
+      } finally {
+        startSessionSpy.mockRestore();
+      }
+
+      // Transaction failure inside apply rolls back all writes
+      await expect(
+        inventoryReconciliationService.reconcileHistoricalOrderStockAllocation(
+          raceAOrder._id.toString(),
+          {
+            dryRun: false,
+            actor: adminId,
+            reason: "Rollback test",
+            mappings: [{ sku: raceASku, source: "legacy_product" }],
+            onAfterReservationClaim: async () => {
+              throw new Error("Simulated mid-transaction failure");
+            },
+          }
+        )
+      ).rejects.toThrow("Simulated mid-transaction failure");
+      expect(
+        (await Order.findById(raceAOrder._id))?.items[0]?.stockAllocationSource
+      ).toBeUndefined();
+
+      await StockMovement.deleteMany({ sku: { $in: cleanupSkus } });
+      await StockReservation.deleteMany({
+        _id: orphanRes._id,
+      });
+      await StockReservation.deleteMany({
+        referenceId: { $in: [raceAOrder._id.toString(), raceBOrder._id.toString()] },
+      });
+      await Order.deleteMany({ _id: { $in: cleanupOrderIds } });
+      await Inventory.deleteMany({ _id: { $in: cleanupInvIds } });
+      await Product.deleteMany({ _id: { $in: cleanupProductIds } });
+    });
   }
 );

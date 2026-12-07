@@ -130,19 +130,23 @@ export class InventoryService {
 
   public async runInInventoryTransaction<T>(
     operation: (session?: ClientSession) => Promise<T>,
-    externalSession?: ClientSession
+    externalSession?: ClientSession,
+    options?: { requireTransaction?: boolean }
   ): Promise<T> {
     if (externalSession) {
       return operation(externalSession);
     }
 
-    const requiresTransaction = env.NODE_ENV === "production" || env.NODE_ENV === "staging";
+    const requiresTransaction =
+      Boolean(options?.requireTransaction) ||
+      env.NODE_ENV === "production" ||
+      env.NODE_ENV === "staging";
     const isConnected = mongoose.connection.readyState === 1;
 
     if (!isConnected) {
       if (requiresTransaction) {
         throw new AppError(
-          "MongoDB replica-set connection is required for transactional inventory mutations.",
+          "MongoDB replica-set connection with active transaction support is required.",
           503,
           "INVENTORY_TRANSACTION_UNAVAILABLE"
         );
@@ -153,7 +157,7 @@ export class InventoryService {
     if (typeof mongoose.startSession !== "function") {
       if (requiresTransaction) {
         throw new AppError(
-          "MongoDB sessions are unavailable for transactional inventory mutations.",
+          "MongoDB replica-set sessions are unavailable for transactional operations.",
           503,
           "INVENTORY_TRANSACTION_UNAVAILABLE"
         );
@@ -173,11 +177,11 @@ export class InventoryService {
         if (requiresTransaction) {
           logger.error(
             "INVENTORY_TRANSACTION_UNAVAILABLE",
-            "Replica-set transactions are required in production/staging.",
+            "Replica-set transactions are required for this operation.",
             { err }
           );
           throw new AppError(
-            "MongoDB replica-set transactions are required for inventory mutations.",
+            "MongoDB replica-set transactions are required for this operation.",
             503,
             "INVENTORY_TRANSACTION_UNAVAILABLE"
           );
@@ -188,6 +192,26 @@ export class InventoryService {
     } finally {
       await session.endSession();
     }
+  }
+
+  public async runInStrictInventoryTransaction<T>(
+    operation: (session: ClientSession) => Promise<T>,
+    externalSession?: ClientSession
+  ): Promise<T> {
+    return this.runInInventoryTransaction(
+      (session) => {
+        if (!session) {
+          throw new AppError(
+            "MongoDB replica-set transaction session is required for apply operations.",
+            503,
+            "INVENTORY_TRANSACTION_UNAVAILABLE"
+          );
+        }
+        return operation(session);
+      },
+      externalSession,
+      { requireTransaction: true }
+    );
   }
 
   public async syncProductStock(doc: IInventory, session?: ClientSession): Promise<void> {
