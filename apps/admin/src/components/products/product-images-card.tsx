@@ -16,6 +16,8 @@ import {
   AttachmentTitle,
 } from "@/components/ui/attachment";
 import { Spinner } from "@/components/ui/spinner";
+import { uploadAdminImageToCloudinary } from "@/lib/api/admin-media-api";
+import { notifyApiError } from "@/lib/notifications";
 import { Image as ImageIcon, Plus, Star, Trash2, Upload, XIcon } from "lucide-react";
 
 export interface ProductImageItem {
@@ -32,47 +34,8 @@ interface ProductImagesCardProps {
   allowEmptyLast?: boolean;
 }
 
-export async function compressImageFile(file: File): Promise<string> {
-  const dataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-
-  if (!dataUrl || file.type === "image/svg+xml" || typeof document === "undefined") {
-    return dataUrl;
-  }
-
-  return await new Promise<string>((resolve) => {
-    const img = new window.Image();
-    img.onload = () => {
-      const maxDim = 1400;
-      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-      const width = Math.max(1, Math.round(img.width * scale));
-      const height = Math.max(1, Math.round(img.height * scale));
-
-      const canvas = document.createElement("canvas");
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) {
-        resolve(dataUrl);
-        return;
-      }
-
-      ctx.drawImage(img, 0, 0, width, height);
-      const webp = canvas.toDataURL("image/webp", 0.82);
-      if (webp.startsWith("data:image/webp") && webp.length < dataUrl.length) {
-        resolve(webp);
-        return;
-      }
-      const jpeg = canvas.toDataURL("image/jpeg", 0.82);
-      resolve(jpeg.length < dataUrl.length ? jpeg : dataUrl);
-    };
-    img.onerror = () => resolve(dataUrl);
-    img.src = dataUrl;
-  });
+export async function uploadProductImageFile(file: File): Promise<string> {
+  return uploadAdminImageToCloudinary(file, "products");
 }
 
 export function ProductImagesCard({
@@ -113,14 +76,14 @@ export function ProductImagesCard({
       setUploadingFiles((prev) => [...prev, { id: uploadId, name: file.name }]);
 
       try {
-        const compressedUrl = await compressImageFile(file);
-        if (compressedUrl) {
+        const secureUrl = await uploadProductImageFile(file);
+        if (secureUrl) {
           onChange((prev) => {
             const cleanPrev = prev.filter((item) => item.url.trim() !== "");
             return [
               ...cleanPrev,
               {
-                url: compressedUrl,
+                url: secureUrl,
                 alt: file.name.replace(/\.[^/.]+$/, ""),
                 isPrimary: cleanPrev.length === 0,
                 order: cleanPrev.length,
@@ -128,6 +91,8 @@ export function ProductImagesCard({
             ];
           });
         }
+      } catch (err) {
+        notifyApiError(err);
       } finally {
         setUploadingFiles((prev) => prev.filter((u) => u.id !== uploadId));
       }

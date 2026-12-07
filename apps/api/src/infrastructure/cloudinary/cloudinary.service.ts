@@ -44,6 +44,41 @@ export class CloudinaryService {
   }
 
   /**
+   * Generates server-signed Cloudinary upload parameters for admin product/storefront media.
+   */
+  public generateAdminMediaUploadSignature(
+    userId: string,
+    scope: "products" | "storefront" | "catalog" = "products"
+  ): CloudinarySignedUploadParams {
+    const timestamp = Math.floor(Date.now() / 1000);
+    const randomSuffix = Math.random().toString(36).slice(2, 8);
+    const folder = `${env.CLOUDINARY_UPLOAD_FOLDER}/admin/${scope}`;
+    const publicId = `media_${timestamp}_${randomSuffix}`;
+    const tags = ["admin_media", scope, `user_${userId}`];
+
+    const paramsToSign = {
+      folder,
+      public_id: publicId,
+      tags: tags.join(","),
+      timestamp,
+    };
+
+    const signature = cloudinary.utils.api_sign_request(paramsToSign, env.CLOUDINARY_API_SECRET);
+
+    return {
+      signature,
+      timestamp,
+      apiKey: env.CLOUDINARY_API_KEY,
+      cloudName: env.CLOUDINARY_CLOUD_NAME,
+      folder,
+      allowedFormats: ALLOWED_IMAGE_FORMATS,
+      maxFileSize: MAX_FILE_SIZE_BYTES,
+      publicId: `${folder}/${publicId}`,
+      tags,
+    };
+  }
+
+  /**
    * Cryptographically and semantically validates that an uploaded asset:
    * 1. Originates from the legitimate secure Cloudinary CDN domain.
    * 2. Resides strictly inside the user's isolated folder boundary.
