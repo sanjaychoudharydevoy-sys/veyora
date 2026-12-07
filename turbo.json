@@ -11,23 +11,24 @@
     },
     "lint": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$"]
+      "inputs": ["$TURBO_DEFAULT$", "eslint.config.*"]
     },
     "lint:fix": {
       "cache": false
     },
     "lint:check": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$"]
+      "inputs": ["$TURBO_DEFAULT$", "eslint.config.*"]
     },
     "typecheck": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$"]
+      "inputs": ["$TURBO_DEFAULT$", "tsconfig.json"]
     },
     "test": {
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", "src/**", "test/**", "**/*.test.*", "**/*.spec.*"],
-      "outputs": ["coverage/**"]
+      "outputs": ["coverage/**"],
+      "env": ["RUN_REAL_INFRA_TESTS", "MONGODB_URI", "REDIS_URL"]
     },
     "test:coverage": {
       "dependsOn": ["^build"],

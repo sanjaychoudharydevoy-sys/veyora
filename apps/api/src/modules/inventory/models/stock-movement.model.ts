@@ -15,6 +15,7 @@ export interface IStockMovement extends Document {
   newReserved: number;
   reason: string;
   referenceId?: string;
+  operationKey?: string;
   note?: string;
   userId?: mongoose.Types.ObjectId | null;
   userName?: string;
@@ -93,6 +94,10 @@ const stockMovementSchema = new Schema<IStockMovement>(
       trim: true,
       index: true,
     },
+    operationKey: {
+      type: String,
+      trim: true,
+    },
     note: {
       type: String,
       trim: true,
@@ -112,4 +117,16 @@ const stockMovementSchema = new Schema<IStockMovement>(
   }
 );
 
-export const StockMovement = mongoose.model<IStockMovement>("StockMovement", stockMovementSchema);
+stockMovementSchema.index(
+  { operationKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { operationKey: { $type: "string" } },
+  }
+);
+stockMovementSchema.index({ sku: 1, createdAt: -1 });
+stockMovementSchema.index({ referenceId: 1, sku: 1, type: 1 });
+
+export const StockMovement: mongoose.Model<IStockMovement> =
+  (mongoose.models.StockMovement as mongoose.Model<IStockMovement>) ||
+  mongoose.model<IStockMovement>("StockMovement", stockMovementSchema);

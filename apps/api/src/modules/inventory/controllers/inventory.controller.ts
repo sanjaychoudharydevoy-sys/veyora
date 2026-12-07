@@ -1,7 +1,9 @@
 import { Request, Response, NextFunction } from "express";
 import { inventoryService } from "../services/inventory.service";
+import { inventoryReconciliationService } from "../services/inventory-reconciliation.service";
 import { InventoryQueryInput } from "@veyora/validators";
 import { ApiInventoryCode } from "@veyora/types";
+import { BadRequestError, ConflictError } from "@veyora/utils";
 import { sendSuccess } from "../../../utils/response";
 
 export class InventoryController {
@@ -137,8 +139,29 @@ export class InventoryController {
 
   async adjustStock(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
+      const headerKey = (req.headers["x-idempotency-key"] as string | undefined)?.trim();
+      const bodyKey =
+        typeof req.body?.idempotencyKey === "string" ? req.body.idempotencyKey.trim() : undefined;
+
+      if (headerKey && bodyKey && headerKey !== bodyKey) {
+        throw new ConflictError(
+          "Conflicting stock adjustment idempotency keys provided in header and body.",
+          undefined,
+          ApiInventoryCode.INVENTORY_OPERATION_CONFLICT
+        );
+      }
+
+      const idempotencyKey = headerKey || bodyKey;
+      if (!idempotencyKey || idempotencyKey.length < 4 || idempotencyKey.length > 128) {
+        throw new BadRequestError(
+          "A valid idempotencyKey (4-128 characters via body.idempotencyKey or X-Idempotency-Key header) is required for stock adjustments.",
+          undefined,
+          ApiInventoryCode.INVENTORY_ADJUSTMENT_INVALID
+        );
+      }
+
       const user = req.user ? { id: req.user.id, email: req.user.email } : undefined;
-      const item = await inventoryService.adjustStock(req.body, user);
+      const item = await inventoryService.adjustStock({ ...req.body, idempotencyKey }, user);
 
       sendSuccess(res, {
         statusCode: 200,
@@ -183,13 +206,45 @@ export class InventoryController {
 
   async commitReservation(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const item = await inventoryService.commitReservation(req.body);
+      const user = req.user ? { id: req.user.id, email: req.user.email } : undefined;
+      const item = await inventoryService.commitReservation(req.body, user);
 
       sendSuccess(res, {
         statusCode: 200,
         code: ApiInventoryCode.INVENTORY_COMMITTED,
         message: "Reservation committed successfully.",
         data: item,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async restockReturn(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const user = req.user ? { id: req.user.id, email: req.user.email } : undefined;
+      const item = await inventoryService.restockReturn(req.body, user);
+
+      sendSuccess(res, {
+        statusCode: 200,
+        code: ApiInventoryCode.INVENTORY_ADJUSTED,
+        message: "Inspected return restocked successfully.",
+        data: item,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async reconcileLedger(_req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const report = await inventoryReconciliationService.reconcileInventoryLedger();
+
+      sendSuccess(res, {
+        statusCode: 200,
+        code: ApiInventoryCode.INVENTORY_STATS_FETCHED,
+        message: "Inventory ledger reconciliation completed.",
+        data: report,
       });
     } catch (error) {
       next(error);

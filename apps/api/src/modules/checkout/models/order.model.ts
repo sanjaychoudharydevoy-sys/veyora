@@ -13,6 +13,7 @@ export interface IOrderItem {
   image?: string;
   color?: string;
   size?: string;
+  stockAllocationSource?: "inventory" | "legacy_product" | "untracked";
 }
 
 export interface IOrderAddress {
@@ -72,6 +73,8 @@ export interface IOrder extends Document {
   tracking?: IOrderTracking;
   cancelReason?: string | null;
   cancelledAt?: Date | null;
+  stockCommittedAt?: Date | null;
+  stockReleasedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -89,6 +92,11 @@ const orderItemSchema = new Schema<IOrderItem>(
     image: { type: String, default: "" },
     color: { type: String, default: "" },
     size: { type: String, default: "" },
+    stockAllocationSource: {
+      type: String,
+      enum: ["inventory", "legacy_product", "untracked"],
+      default: undefined,
+    },
   },
   { _id: false }
 );
@@ -246,6 +254,14 @@ const orderSchema = new Schema<IOrder>(
       trim: true,
     },
     cancelledAt: {
+      type: Date,
+      default: null,
+    },
+    stockCommittedAt: {
+      type: Date,
+      default: null,
+    },
+    stockReleasedAt: {
       type: Date,
       default: null,
     },

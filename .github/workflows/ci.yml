@@ -1,20 +1,23 @@
 name: Veyora CI Pipeline
 
 on:
-  push:
-    branches:
-      - main
-      - develop
-      - "feat/**"
-      - "fix/**"
   pull_request:
     branches:
-      - main
       - develop
+      - main
+  push:
+    branches:
+      - develop
+      - main
+  workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
+
+env:
+  TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+  TURBO_TEAM: ${{ vars.TURBO_TEAM }}
 
 jobs:
   quality-gate:
@@ -23,6 +26,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js 24
         uses: actions/setup-node@v4
@@ -33,11 +38,26 @@ jobs:
       - name: Align npm with packageManager
         run: npm install --global npm@11.21.0
 
+      - name: Cache Turborepo
+        uses: actions/cache@v4
+        with:
+          path: .turbo
+          key: ${{ runner.os }}-turbo-quality-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-turbo-quality-
+
       - name: Install dependencies
         run: npm ci
 
       - name: Run ESLint check
-        run: npm run lint:check
+        env:
+          TURBO_SCM_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            npx turbo run lint --affected
+          else
+            npx turbo run lint
+          fi
 
       - name: Run Prettier format check
         run: npm run format:check
@@ -48,6 +68,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js 24
         uses: actions/setup-node@v4
@@ -58,14 +80,26 @@ jobs:
       - name: Align npm with packageManager
         run: npm install --global npm@11.21.0
 
+      - name: Cache Turborepo
+        uses: actions/cache@v4
+        with:
+          path: .turbo
+          key: ${{ runner.os }}-turbo-typecheck-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-turbo-typecheck-
+
       - name: Install dependencies
         run: npm ci
 
-      - name: Build shared packages
-        run: npm run build:packages
-
       - name: Run monorepo typecheck
-        run: npm run typecheck
+        env:
+          TURBO_SCM_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            npx turbo run typecheck --affected
+          else
+            npx turbo run typecheck
+          fi
 
   test-suite:
     name: Unit & Integration Tests
@@ -73,6 +107,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js 24
         uses: actions/setup-node@v4
@@ -83,14 +119,26 @@ jobs:
       - name: Align npm with packageManager
         run: npm install --global npm@11.21.0
 
+      - name: Cache Turborepo
+        uses: actions/cache@v4
+        with:
+          path: .turbo
+          key: ${{ runner.os }}-turbo-test-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-turbo-test-
+
       - name: Install dependencies
         run: npm ci
 
-      - name: Build shared packages
-        run: npm run build:packages
-
       - name: Run package and application tests
-        run: npm run test
+        env:
+          TURBO_SCM_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            npx turbo run test --affected
+          else
+            npx turbo run test
+          fi
 
   replica-set-integration:
     name: MongoDB Replica-Set & Redis Integration Tests
@@ -150,7 +198,8 @@ jobs:
           RAZORPAY_KEY_SECRET: "ci_razorpay_secret_12345678"
           RAZORPAY_WEBHOOK_SECRET: "ci_webhook_secret_12345678"
         run: |
-          npm run test --workspace=@veyora/api -- src/__tests__/coupon-idempotency.integration.test.ts src/__tests__/distributed-refresh.integration.test.ts
+          npm run test --workspace=@veyora/api -- src/__tests__/coupon-idempotency.integration.test.ts src/__tests__/distributed-refresh.integration.test.ts --no-file-parallelism
+          npm run test --workspace=@veyora/api -- src/__tests__/inventory-atomicity.integration.test.ts
           npm run test --workspace=@veyora/worker -- src/__tests__/coupon-expiration.integration.test.ts
 
   build:
@@ -160,6 +209,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js 24
         uses: actions/setup-node@v4
@@ -174,15 +225,22 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .turbo
-          key: ${{ runner.os }}-turbo-${{ github.sha }}
+          key: ${{ runner.os }}-turbo-build-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-turbo-
+            ${{ runner.os }}-turbo-build-
 
       - name: Install dependencies
         run: npm ci
 
       - name: Build packages and applications
-        run: npm run build
+        env:
+          TURBO_SCM_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            npx turbo run build --affected
+          else
+            npx turbo run build
+          fi
 
   docker-build:
     name: Production Docker Build Validation

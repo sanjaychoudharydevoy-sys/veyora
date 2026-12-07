@@ -671,8 +671,11 @@ export class PaymentService {
               const order = await Order.findById(payment.orderId).session(session || null);
               if (order) {
                 const previousOrderStatus = order.status;
-                const nextOrderStatus =
-                  processedTotal >= order.total
+                const canTransitionRefund =
+                  previousOrderStatus !== "cancelled" && previousOrderStatus !== "refunded";
+                const nextOrderStatus = !canTransitionRefund
+                  ? previousOrderStatus
+                  : processedTotal >= order.total
                     ? "refunded"
                     : committedTotal >= order.total
                       ? "refund_pending"
@@ -1144,10 +1147,14 @@ export class PaymentService {
       }
 
       const previousOrderStatus = order.status;
-      if (processedTotal >= payment.amount) {
-        order.status = "refunded";
-      } else if (committedTotal >= payment.amount) {
-        order.status = "refund_pending";
+      const canTransitionRefund =
+        previousOrderStatus !== "cancelled" && previousOrderStatus !== "refunded";
+      if (canTransitionRefund) {
+        if (processedTotal >= payment.amount) {
+          order.status = "refunded";
+        } else if (committedTotal >= payment.amount) {
+          order.status = "refund_pending";
+        }
       }
 
       if (order.status !== previousOrderStatus) {

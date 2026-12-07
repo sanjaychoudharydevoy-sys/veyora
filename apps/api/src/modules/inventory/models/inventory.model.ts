@@ -46,7 +46,6 @@ const inventorySchema = new Schema<IInventory>(
       unique: true,
       uppercase: true,
       trim: true,
-      index: true,
     },
     onHand: {
       type: Number,
@@ -89,17 +88,27 @@ inventorySchema.virtual("available").get(function () {
   return Math.max(0, this.onHand - this.reserved);
 });
 
+export function computeInventoryStatus(
+  onHand: number,
+  reserved: number,
+  lowStockThreshold: number
+): "in_stock" | "low_stock" | "out_of_stock" {
+  const available = Math.max(0, onHand - reserved);
+  if (available <= 0) {
+    return "out_of_stock";
+  }
+  if (available <= lowStockThreshold) {
+    return "low_stock";
+  }
+  return "in_stock";
+}
+
 // Pre-save lifecycle hook to calculate inventory status
 inventorySchema.pre("save", function (next) {
-  const available = Math.max(0, this.onHand - this.reserved);
-  if (available <= 0) {
-    this.status = "out_of_stock";
-  } else if (available <= this.lowStockThreshold) {
-    this.status = "low_stock";
-  } else {
-    this.status = "in_stock";
-  }
+  this.status = computeInventoryStatus(this.onHand, this.reserved, this.lowStockThreshold);
   next();
 });
 
-export const Inventory = mongoose.model<IInventory>("Inventory", inventorySchema);
+export const Inventory: mongoose.Model<IInventory> =
+  (mongoose.models.Inventory as mongoose.Model<IInventory>) ||
+  mongoose.model<IInventory>("Inventory", inventorySchema);
