@@ -40,6 +40,8 @@ export interface ProviderShipmentResult {
   trackingUrl: string;
   carrier: CarrierType | string;
   carrierName: string;
+  providerReferenceId?: string;
+  providerMode?: "mock" | "live";
   labelUrl?: string;
   estimatedDeliveryDate: string;
   initialEvents: TrackingEventDto[];
@@ -48,6 +50,7 @@ export interface ProviderShipmentResult {
 export interface IShippingProvider {
   readonly carrierCode: CarrierType | string;
   readonly carrierName: string;
+  readonly providerMode: "mock" | "live";
 
   createShipment(params: ProviderCreateShipmentParams): Promise<ProviderShipmentResult>;
   trackShipment(trackingNumber: string): Promise<{

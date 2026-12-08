@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
 import { Container } from "@/components/ui/container";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -17,7 +18,8 @@ import {
 } from "@/components/ui/dialog";
 import { OptimizedImage } from "@/components/ui/optimized-image";
 import { useOrderDetail } from "@/lib/hooks/use-orders";
-import { OrderStatus } from "@veyora/types";
+import { shippingApi } from "@/lib/api/shipping-api";
+import { OrderStatus, ShipmentDto } from "@veyora/types";
 import { ProtectedRoute } from "@/components/common/protected-route";
 import {
   ArrowLeft,
@@ -91,6 +93,13 @@ const ORDER_STEPS: { status: OrderStatus; label: string }[] = [
 export function CustomerOrderDetailClient({ orderId }: { orderId: string }) {
   const { order, isLoading, isError, error, refetch, cancelOrderAsync, isCancelling } =
     useOrderDetail(orderId);
+
+  const { data: orderShipments = [] } = useQuery<ShipmentDto[]>({
+    queryKey: ["order-shipments", orderId],
+    queryFn: () => shippingApi.getOrderShipments(orderId),
+    enabled: Boolean(order?.id),
+    retry: false,
+  });
 
   const [cancelDialogOpen, setCancelDialogOpen] = React.useState(false);
   const [cancelReason, setCancelReason] = React.useState("");
@@ -574,7 +583,9 @@ export function CustomerOrderDetailClient({ orderId }: { orderId: string }) {
                         variant="default"
                         className="w-full rounded-xl text-xs"
                       >
-                        <Link href={`/tracking`}>
+                        <Link
+                          href={`/tracking?awb=${encodeURIComponent(order.tracking.trackingNumber)}`}
+                        >
                           <Truck className="h-3.5 w-3.5 mr-1.5" />
                           <span>Track Parcel Live</span>
                         </Link>
@@ -600,6 +611,59 @@ export function CustomerOrderDetailClient({ orderId }: { orderId: string }) {
                   )}
                 </div>
               </div>
+
+              {orderShipments.length > 0 && (
+                <div className="rounded-3xl border border-border/80 bg-card p-6 shadow-xs space-y-4">
+                  <h3 className="text-base font-bold tracking-tight text-foreground">
+                    Parcels &amp; Shipments ({orderShipments.length})
+                  </h3>
+                  <div className="space-y-3">
+                    {orderShipments.map((s) => (
+                      <div
+                        key={s.id}
+                        className="rounded-2xl border border-border/60 bg-muted/20 p-3.5 space-y-2 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-semibold text-foreground">
+                            {s.shipmentNumber}
+                          </span>
+                          <Badge variant="outline" className="text-[10px] capitalize">
+                            {s.status.replace(/_/g, " ")}
+                          </Badge>
+                        </div>
+                        <div className="text-muted-foreground space-y-0.5">
+                          <div>
+                            {s.carrierName} · AWB:{" "}
+                            <span className="font-mono text-foreground">{s.trackingNumber}</span>
+                          </div>
+                          {s.items.length > 0 && (
+                            <div>
+                              Items: {s.items.map((i) => `${i.title} ×${i.quantity}`).join(", ")}
+                            </div>
+                          )}
+                          {s.deliveredAt ? (
+                            <div>Delivered: {new Date(s.deliveredAt).toLocaleDateString()}</div>
+                          ) : s.estimatedDeliveryAt ? (
+                            <div>
+                              Est. Arrival: {new Date(s.estimatedDeliveryAt).toLocaleDateString()}
+                            </div>
+                          ) : null}
+                        </div>
+                        <Button
+                          asChild
+                          size="sm"
+                          variant="outline"
+                          className="w-full rounded-xl text-xs h-8"
+                        >
+                          <Link href={`/tracking?awb=${encodeURIComponent(s.trackingNumber)}`}>
+                            Track Parcel ({s.trackingNumber})
+                          </Link>
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Financial Summary Card */}
               <div className="rounded-3xl border border-border/80 bg-card p-6 shadow-xs space-y-4">

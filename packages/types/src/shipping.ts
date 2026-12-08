@@ -19,6 +19,8 @@ export type ShipmentStatus =
   | "returned"
   | "cancelled";
 
+export type ShipmentOperationState = "pending" | "creating" | "manifested" | "failed" | "finalized";
+
 export interface ShippingZoneDto {
   id: string;
   name: string;
@@ -94,6 +96,7 @@ export interface ShipmentItemDto {
 
 export interface TrackingEventDto {
   id: string;
+  eventId?: string;
   status: ShipmentStatus;
   location?: string;
   description: string;
@@ -130,6 +133,11 @@ export interface ShipmentDto {
   carrierName: string;
   shippingMethod: string;
   status: ShipmentStatus;
+  operationState?: ShipmentOperationState;
+  providerReferenceId?: string;
+  providerMode?: "mock" | "live";
+  providerError?: string;
+  idempotencyKey?: string;
   items: ShipmentItemDto[];
   shippingAddress: AddressDto;
   trackingUrl?: string;
@@ -141,6 +149,18 @@ export interface ShipmentDto {
   notes?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ShipmentPaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface PaginatedShipmentsDto {
+  data: ShipmentDto[];
+  pagination: ShipmentPaginationMeta;
 }
 
 export interface CreateShipmentPayload {
@@ -156,6 +176,8 @@ export interface CreateShipmentPayload {
   }>;
   estimatedDeliveryAt?: string;
   notes?: string;
+  idempotencyKey?: string;
+  markAsShipped?: boolean;
 }
 
 export interface UpdateShipmentTrackingPayload {
@@ -165,6 +187,8 @@ export interface UpdateShipmentTrackingPayload {
   trackingNumber?: string;
   trackingUrl?: string;
   carrier?: string;
+  eventId?: string;
+  timestamp?: string;
 }
 
 export interface CreateShippingZonePayload {

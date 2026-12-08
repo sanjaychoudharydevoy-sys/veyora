@@ -114,6 +114,7 @@ const CARRIERS: { value: CarrierType; label: string }[] = [
   { value: "shiprocket", label: "Shiprocket Air" },
   { value: "bluedart", label: "Blue Dart Apex" },
   { value: "fedex", label: "FedEx Priority" },
+  { value: "dhl", label: "DHL Express" },
   { value: "custom", label: "White-Glove Valet" },
 ];
 
@@ -135,11 +136,32 @@ export default function AdminShipmentsPage() {
   const [shippingMethodInput, setShippingMethodInput] = React.useState<string>("standard");
   const [customAwbInput, setCustomAwbInput] = React.useState("");
   const [fulfillmentNotes, setFulfillmentNotes] = React.useState("");
+  const [markAsShipped, setMarkAsShipped] = React.useState(false);
+  const [partialQuantities, setPartialQuantities] = React.useState<Record<string, number>>({});
+  const [createIdempotencyKey, setCreateIdempotencyKey] = React.useState(() =>
+    typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `shp_${Date.now()}`
+  );
 
   // Update tracking state
   const [newStatus, setNewStatus] = React.useState<ShipmentStatus>("in_transit");
   const [newLocation, setNewLocation] = React.useState("");
   const [newDescription, setNewDescription] = React.useState("");
+
+  React.useEffect(() => {
+    if (selectedShipment) {
+      const nextDefault: ShipmentStatus =
+        selectedShipment.status === "manifested"
+          ? "picked_up"
+          : selectedShipment.status === "picked_up"
+            ? "in_transit"
+            : selectedShipment.status === "in_transit"
+              ? "out_for_delivery"
+              : selectedShipment.status === "out_for_delivery"
+                ? "delivered"
+                : selectedShipment.status;
+      setNewStatus(nextDefault);
+    }
+  }, [selectedShipment]);
 
   // Fetch Shipments
   const {
@@ -158,11 +180,53 @@ export default function AdminShipmentsPage() {
       }),
   });
 
-  // Fetch pending/confirmed/processing orders for quick fulfillment
+  // Fetch confirmed/processing/partially shipped orders for quick fulfillment
   const { data: unfulfilledOrdersData } = useQuery({
     queryKey: ["admin-unfulfilled-orders"],
-    queryFn: () => adminOrdersApi.listOrders({ status: "processing", limit: 20 }),
+    queryFn: () => adminOrdersApi.listOrders({ limit: 50 }),
   });
+
+  const eligibleOrders = React.useMemo(
+    () =>
+      (unfulfilledOrdersData?.items || []).filter((o) =>
+        ["confirmed", "processing", "shipped"].includes(o.status)
+      ),
+    [unfulfilledOrdersData]
+  );
+
+  // Fetch selected order + existing shipments for partial fulfillment calculation
+  const isValidOrderId = /^[a-f\d]{24}$/i.test(orderIdInput.trim());
+  const { data: selectedOrderForFulfill } = useQuery({
+    queryKey: ["admin-order-for-fulfill", orderIdInput.trim()],
+    queryFn: () => adminOrdersApi.getOrder(orderIdInput.trim()),
+    enabled: isCreateOpen && isValidOrderId,
+  });
+
+  const { data: existingOrderShipments } = useQuery({
+    queryKey: ["admin-order-shipments", orderIdInput.trim()],
+    queryFn: () => adminShippingApi.getOrderShipments(orderIdInput.trim()),
+    enabled: isCreateOpen && isValidOrderId,
+  });
+
+  const remainingByItemId = React.useMemo(() => {
+    const shippedMap = new Map<string, number>();
+    for (const s of existingOrderShipments || []) {
+      if (s.status !== "cancelled" && s.operationState !== "failed") {
+        for (const item of s.items || []) {
+          shippedMap.set(item.orderItemId, (shippedMap.get(item.orderItemId) || 0) + item.quantity);
+        }
+      }
+    }
+    const remaining: Record<string, number> = {};
+    for (const item of selectedOrderForFulfill?.items || []) {
+      remaining[item.id] = Math.max(0, item.quantity - (shippedMap.get(item.id) || 0));
+    }
+    return remaining;
+  }, [selectedOrderForFulfill, existingOrderShipments]);
+
+  React.useEffect(() => {
+    setPartialQuantities(remainingByItemId);
+  }, [remainingByItemId]);
 
   // Create Shipment Mutation
   const createShipmentMutation = useMutation({
@@ -175,6 +239,13 @@ export default function AdminShipmentsPage() {
       setOrderIdInput("");
       setCustomAwbInput("");
       setFulfillmentNotes("");
+      setMarkAsShipped(false);
+      setPartialQuantities({});
+      setCreateIdempotencyKey(
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `shp_${Date.now()}`
+      );
     },
     onError: (err: any) => {
       notifyApiError(err);
@@ -219,12 +290,24 @@ export default function AdminShipmentsPage() {
       return;
     }
 
+    const selectedItems = Object.entries(partialQuantities)
+      .filter(([, qty]) => Number(qty) > 0)
+      .map(([orderItemId, quantity]) => ({ orderItemId, quantity: Number(quantity) }));
+
+    if (selectedOrderForFulfill && selectedItems.length === 0) {
+      notifyWarning("Select at least one item with quantity > 0 to fulfill.");
+      return;
+    }
+
     createShipmentMutation.mutate({
       orderId: orderIdInput.trim(),
       carrier: selectedCarrier,
       shippingMethod: shippingMethodInput,
       trackingNumber: customAwbInput.trim() || undefined,
       notes: fulfillmentNotes.trim() || undefined,
+      idempotencyKey: createIdempotencyKey,
+      markAsShipped,
+      ...(selectedItems.length > 0 ? { items: selectedItems } : {}),
     });
   };
 
@@ -329,6 +412,7 @@ export default function AdminShipmentsPage() {
                 <SelectItem value="shiprocket">Shiprocket</SelectItem>
                 <SelectItem value="bluedart">Blue Dart</SelectItem>
                 <SelectItem value="fedex">FedEx</SelectItem>
+                <SelectItem value="dhl">DHL Express</SelectItem>
                 <SelectItem value="custom">White-Glove</SelectItem>
               </SelectContent>
             </Select>
@@ -345,11 +429,13 @@ export default function AdminShipmentsPage() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All Statuses</SelectItem>
+                <SelectItem value="pending">Awaiting Dispatch</SelectItem>
                 <SelectItem value="manifested">Manifested</SelectItem>
                 <SelectItem value="picked_up">Picked Up</SelectItem>
                 <SelectItem value="in_transit">In Transit</SelectItem>
                 <SelectItem value="out_for_delivery">Out for Delivery</SelectItem>
                 <SelectItem value="delivered">Delivered</SelectItem>
+                <SelectItem value="failed_delivery">Failed Delivery</SelectItem>
                 <SelectItem value="returned">Returned</SelectItem>
                 <SelectItem value="cancelled">Cancelled</SelectItem>
               </SelectContent>
@@ -666,12 +752,14 @@ export default function AdminShipmentsPage() {
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
+                          <SelectItem value="manifested">Manifested</SelectItem>
                           <SelectItem value="picked_up">Picked Up</SelectItem>
                           <SelectItem value="in_transit">In Transit</SelectItem>
                           <SelectItem value="out_for_delivery">Out for Delivery</SelectItem>
                           <SelectItem value="delivered">Delivered</SelectItem>
                           <SelectItem value="failed_delivery">Failed Delivery</SelectItem>
                           <SelectItem value="returned">Returned</SelectItem>
+                          <SelectItem value="cancelled">Cancelled</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>
@@ -728,32 +816,90 @@ export default function AdminShipmentsPage() {
 
           <form onSubmit={handleCreateSubmit} className="space-y-4 pt-2">
             <div>
-              <Label className="text-xs font-medium">Select Unfulfilled Order</Label>
-              {unfulfilledOrdersData &&
-              unfulfilledOrdersData.items &&
-              unfulfilledOrdersData.items.length > 0 ? (
-                <Select value={orderIdInput} onValueChange={(val) => setOrderIdInput(val)}>
+              <Label className="text-xs font-medium">Select Order or Paste Order ID</Label>
+              {eligibleOrders.length > 0 && (
+                <Select
+                  value={orderIdInput}
+                  onValueChange={(val) => {
+                    setOrderIdInput(val);
+                    setCreateIdempotencyKey(
+                      typeof crypto !== "undefined" && crypto.randomUUID
+                        ? crypto.randomUUID()
+                        : `shp_${Date.now()}`
+                    );
+                  }}
+                >
                   <SelectTrigger className="mt-1 text-xs">
                     <SelectValue placeholder="Select an order awaiting fulfillment" />
                   </SelectTrigger>
                   <SelectContent>
-                    {unfulfilledOrdersData.items.map((o) => (
+                    {eligibleOrders.map((o) => (
                       <SelectItem key={o.id} value={o.id}>
-                        #{o.orderNumber} — {o.customerName} (₹{o.total.toLocaleString("en-IN")})
+                        #{o.orderNumber} ({o.status}) — {o.customerName} (₹
+                        {o.total.toLocaleString("en-IN")})
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
-              ) : (
-                <Input
-                  placeholder="Paste Order ID (MongoDB ObjectId)"
-                  value={orderIdInput}
-                  onChange={(e) => setOrderIdInput(e.target.value)}
-                  className="mt-1 text-xs font-mono"
-                  required
-                />
               )}
+              <Input
+                placeholder="Or paste Order ID (MongoDB ObjectId)"
+                value={orderIdInput}
+                onChange={(e) => setOrderIdInput(e.target.value)}
+                className="mt-2 text-xs font-mono"
+                required
+              />
             </div>
+
+            {selectedOrderForFulfill && selectedOrderForFulfill.items.length > 0 && (
+              <div className="space-y-2 rounded-lg border p-3 bg-muted/20">
+                <Label className="text-xs font-semibold">
+                  Partial / Line-Item Fulfillment Quantities
+                </Label>
+                <div className="space-y-2 max-h-40 overflow-y-auto">
+                  {selectedOrderForFulfill.items.map((item) => {
+                    const maxRem = remainingByItemId[item.id] ?? item.quantity;
+                    return (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-medium">{item.title}</div>
+                          <div className="text-muted-foreground">
+                            SKU: {item.sku} · Ordered {item.quantity} · Remaining {maxRem}
+                          </div>
+                        </div>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={maxRem}
+                          disabled={maxRem === 0}
+                          value={partialQuantities[item.id] ?? maxRem}
+                          onChange={(e) =>
+                            setPartialQuantities((prev) => ({
+                              ...prev,
+                              [item.id]: Math.max(0, Math.min(maxRem, Number(e.target.value) || 0)),
+                            }))
+                          }
+                          className="w-20 h-8 text-xs text-right"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                checked={markAsShipped}
+                onChange={(e) => setMarkAsShipped(e.target.checked)}
+                className="rounded border-input"
+              />
+              Mark order as physically dispatched (`shipped`) immediately & commit reserved stock
+            </label>
 
             <div className="grid grid-cols-2 gap-3">
               <div>

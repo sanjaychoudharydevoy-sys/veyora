@@ -200,6 +200,7 @@ jobs:
         run: |
           npm run test --workspace=@veyora/api -- src/__tests__/coupon-idempotency.integration.test.ts src/__tests__/distributed-refresh.integration.test.ts --no-file-parallelism
           npm run test --workspace=@veyora/api -- src/__tests__/inventory-atomicity.integration.test.ts
+          npm run test --workspace=@veyora/api -- src/__tests__/shipping-fulfillment.integration.test.ts
           npm run test --workspace=@veyora/worker -- src/__tests__/coupon-expiration.integration.test.ts
 
   build:
