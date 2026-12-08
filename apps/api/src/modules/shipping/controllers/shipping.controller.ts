@@ -219,6 +219,38 @@ export class ShippingController {
       next(error);
     }
   }
+
+  /**
+   * POST /shipping/webhooks/:carrier
+   */
+  public async carrierWebhook(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const carrier = String(req.params.carrier || "");
+      const rawBody =
+        typeof (req as Request & { rawBody?: string }).rawBody === "string"
+          ? (req as Request & { rawBody?: string }).rawBody!
+          : JSON.stringify(req.body);
+      const signature = req.header("x-webhook-signature");
+      const timestamp = req.header("x-webhook-timestamp");
+
+      const shipment = await shippingService.handleCarrierWebhook(
+        carrier,
+        rawBody,
+        signature,
+        timestamp,
+        req.body
+      );
+
+      sendSuccess(res, {
+        statusCode: 200,
+        code: ApiShippingCode.SHIPMENT_TRACKING_UPDATED,
+        message: "Carrier webhook processed successfully.",
+        data: shipment,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
 }
 
 export const shippingController = new ShippingController();

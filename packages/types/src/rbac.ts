@@ -32,6 +32,9 @@ export type StandardPermission =
   | "coupons:delete"
   // Analytics
   | "analytics:read"
+  // Shipping & Fulfillment
+  | "shipping:read"
+  | "shipping:write"
   // Settings
   | "settings:read"
   | "settings:write"

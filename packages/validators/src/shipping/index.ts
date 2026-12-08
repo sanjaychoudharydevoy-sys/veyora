@@ -1,5 +1,12 @@
 import { z } from "zod";
 
+const httpUrlSchema = z
+  .string()
+  .url("Must be a valid HTTP or HTTPS URL.")
+  .refine((val) => /^https?:\/\//i.test(val), {
+    message: "URL must use http:// or https://.",
+  });
+
 export const calculateShippingSchema = z.object({
   destinationPostalCode: z.string().min(3).max(12),
   destinationCountry: z.string().min(2).max(60).default("IN"),
@@ -23,14 +30,16 @@ export const shipmentItemSchema = z.object({
 
 export const createShipmentSchema = z.object({
   orderId: z.string().min(1, "Order ID is required"),
-  carrier: z.string().max(50).optional().default("delhivery"),
+  carrier: z.string().min(2).max(50).optional().default("delhivery"),
   carrierName: z.string().max(100).optional(),
   shippingMethod: z.string().max(50).optional().default("standard"),
-  trackingNumber: z.string().max(100).optional(),
-  trackingUrl: z.string().url().optional().or(z.literal("")),
-  items: z.array(shipmentItemSchema).optional(),
+  trackingNumber: z.string().min(3).max(100).optional(),
+  trackingUrl: httpUrlSchema.optional().or(z.literal("")),
+  items: z.array(shipmentItemSchema).min(1, "At least one item is required").optional(),
   estimatedDeliveryAt: z.string().datetime().optional(),
   notes: z.string().max(500).optional(),
+  idempotencyKey: z.string().min(4).max(128).optional(),
+  markAsShipped: z.boolean().optional(),
 });
 
 export const shipmentStatusEnum = z.enum([
@@ -49,9 +58,20 @@ export const updateShipmentTrackingSchema = z.object({
   status: shipmentStatusEnum,
   location: z.string().max(150).optional(),
   description: z.string().max(500).optional(),
-  trackingNumber: z.string().max(100).optional(),
-  trackingUrl: z.string().url().optional().or(z.literal("")),
-  carrier: z.string().max(50).optional(),
+  trackingNumber: z.string().min(3).max(100).optional(),
+  trackingUrl: httpUrlSchema.optional().or(z.literal("")),
+  carrier: z.string().min(2).max(50).optional(),
+  eventId: z.string().min(1).max(128).optional(),
+  timestamp: z.string().datetime().optional(),
+});
+
+export const carrierWebhookSchema = z.object({
+  trackingNumber: z.string().min(3).max(100),
+  status: shipmentStatusEnum,
+  eventId: z.string().min(1).max(128),
+  timestamp: z.string().datetime().optional(),
+  location: z.string().max(150).optional(),
+  description: z.string().max(500).optional(),
 });
 
 export const shipmentListQuerySchema = z.object({
@@ -73,15 +93,39 @@ export const createShippingZoneSchema = z.object({
   isActive: z.boolean().optional().default(true),
 });
 
-export const createShippingMethodSchema = z.object({
-  zoneId: z.string().optional(),
-  code: z.string().min(2).max(50),
-  name: z.string().min(2).max(100),
-  description: z.string().max(300).default(""),
-  carrier: z.string().min(2).max(50).default("delhivery"),
-  rate: z.number().min(0),
-  freeShippingThreshold: z.number().min(0).nullable().optional(),
-  estimatedDaysMin: z.number().int().min(0).default(2),
-  estimatedDaysMax: z.number().int().min(1).default(5),
-  isActive: z.boolean().optional().default(true),
+export const createShippingMethodSchema = z
+  .object({
+    zoneId: z.string().optional(),
+    code: z.string().min(2).max(50),
+    name: z.string().min(2).max(100),
+    description: z.string().max(300).default(""),
+    carrier: z.string().min(2).max(50).default("delhivery"),
+    rate: z.number().min(0),
+    freeShippingThreshold: z.number().min(0).nullable().optional(),
+    estimatedDaysMin: z.number().int().min(0).default(2),
+    estimatedDaysMax: z.number().int().min(1).default(5),
+    isActive: z.boolean().optional().default(true),
+  })
+  .refine((data) => data.estimatedDaysMin <= data.estimatedDaysMax, {
+    message: "estimatedDaysMin must be less than or equal to estimatedDaysMax.",
+    path: ["estimatedDaysMax"],
+  });
+
+export const trackingIdentifierParamSchema = z.object({
+  identifier: z.string().min(3).max(120),
+});
+
+export const objectIdParamSchema = z.object({
+  id: z.string().regex(/^[a-f\d]{24}$/i, "Invalid ID format."),
+});
+
+export const orderIdParamSchema = z.object({
+  orderId: z.string().regex(/^[a-f\d]{24}$/i, "Invalid Order ID format."),
+});
+
+export const listShippingMethodsQuerySchema = z.object({
+  zoneId: z
+    .string()
+    .regex(/^[a-f\d]{24}$/i, "Invalid zoneId format.")
+    .optional(),
 });

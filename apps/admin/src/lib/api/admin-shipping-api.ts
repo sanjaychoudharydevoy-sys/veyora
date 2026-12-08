@@ -21,10 +21,21 @@ export interface PaginatedShipmentsResponse {
 }
 
 export const adminShippingApi = {
-  listShipments: (query?: ShipmentListQuery): Promise<PaginatedShipmentsResponse> =>
-    apiClient.get<PaginatedShipmentsResponse>("/admin/shipments", {
+  listShipments: async (query?: ShipmentListQuery): Promise<PaginatedShipmentsResponse> => {
+    const res = await apiClient.getWithMeta<ShipmentDto[]>("/admin/shipments", {
       params: query as Record<string, string | number | boolean | undefined | null>,
-    }),
+    });
+    const metaPag = res.meta?.pagination as
+      { total?: number; limit?: number; page?: number; totalPages?: number } | undefined;
+    const total = metaPag?.total ?? res.data.length;
+    const limit = metaPag?.limit ?? query?.limit ?? 20;
+    const page = metaPag?.page ?? query?.page ?? 1;
+    const pages = metaPag?.totalPages ?? (Math.ceil(total / limit) || 1);
+    return {
+      data: res.data || [],
+      pagination: { total, page, limit, pages },
+    };
+  },
 
   getShipment: (id: string): Promise<ShipmentDto> =>
     apiClient.get<ShipmentDto>(`/admin/shipments/${id}`),
