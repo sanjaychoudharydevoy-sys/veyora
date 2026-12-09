@@ -7,8 +7,10 @@ on:
       - main
   push:
     branches:
-      - develop
       - main
+      - develop
+      - "feat/**"
+      - "fix/**"
   workflow_dispatch:
 
 concurrency:
@@ -50,14 +52,7 @@ jobs:
         run: npm ci
 
       - name: Run ESLint check
-        env:
-          TURBO_SCM_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
-        run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            npx turbo run lint --affected
-          else
-            npx turbo run lint
-          fi
+        run: npm run lint:check
 
       - name: Run Prettier format check
         run: npm run format:check
@@ -92,14 +87,7 @@ jobs:
         run: npm ci
 
       - name: Run monorepo typecheck
-        env:
-          TURBO_SCM_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
-        run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            npx turbo run typecheck --affected
-          else
-            npx turbo run typecheck
-          fi
+        run: npm run typecheck
 
   test-suite:
     name: Unit & Integration Tests
@@ -131,14 +119,7 @@ jobs:
         run: npm ci
 
       - name: Run package and application tests
-        env:
-          TURBO_SCM_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
-        run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            npx turbo run test --affected
-          else
-            npx turbo run test
-          fi
+        run: npm run test
 
   replica-set-integration:
     name: MongoDB Replica-Set & Redis Integration Tests
@@ -234,14 +215,7 @@ jobs:
         run: npm ci
 
       - name: Build packages and applications
-        env:
-          TURBO_SCM_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
-        run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            npx turbo run build --affected
-          else
-            npx turbo run build
-          fi
+        run: npm run build
 
   docker-build:
     name: Production Docker Build Validation

@@ -1,10 +1,11 @@
-name: Veyora Production Deployment (Render + Vercel)
+name: Veyora Deployment (Render + Vercel)
 
 on:
   workflow_dispatch:
   push:
     branches:
       - main
+      - develop
 
 concurrency:
   group: deploy-production-${{ github.ref }}
@@ -47,10 +48,10 @@ jobs:
   deploy-render:
     name: Deploy API & Background Worker to Render
     needs: [validate-and-gate]
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     environment:
-      name: production
+      name: ${{ github.ref == 'refs/heads/main' && 'production' || 'staging' }}
     steps:
       # ------------------------------------------------------------------------
       # Trigger Render API Web Service Deployment
@@ -119,10 +120,10 @@ jobs:
   deploy-vercel:
     name: Trigger Vercel Deployments (Web & Admin)
     needs: [validate-and-gate]
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     environment:
-      name: production
+      name: ${{ github.ref == 'refs/heads/main' && 'production' || 'staging' }}
     steps:
       - name: Trigger Vercel Web Deploy Hook
         if: env.VERCEL_WEB_DEPLOY_HOOK_URL != ''
