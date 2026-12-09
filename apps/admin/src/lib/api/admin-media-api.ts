@@ -1,73 +1,50 @@
 import { apiClient } from "./api-client";
-import { AvatarUploadSignatureResponse } from "@veyora/types";
+import { ALLOWED_IMAGE_MIME_TYPES, MAX_FILE_SIZE, type AdminMediaScope } from "@veyora/validators";
 
-export type AdminMediaScope = "products" | "storefront" | "catalog";
+export type { AdminMediaScope };
 
-const ALLOWED_IMAGE_MIME_TYPES = ["image/jpeg", "image/jpg", "image/png", "image/webp"];
-const MAX_ADMIN_MEDIA_BYTES = 5 * 1024 * 1024; // 5 MB
+export interface UploadedAdminMediaAsset {
+  publicId: string;
+  secureUrl: string;
+  width?: number;
+  height?: number;
+  format?: string;
+  bytes?: number;
+}
 
 export const adminMediaApi = {
-  getUploadSignature: (
-    scope: AdminMediaScope = "products",
-    metadata?: { fileSize?: number; mimeType?: string }
-  ) =>
-    apiClient.post<AvatarUploadSignatureResponse>("/admin/media/upload-signature", {
-      scope,
-      ...(metadata?.fileSize !== undefined ? { fileSize: metadata.fileSize } : {}),
-      ...(metadata?.mimeType ? { mimeType: metadata.mimeType } : {}),
-    }),
+  uploadMedia: (file: File, scope: AdminMediaScope = "products") => {
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("scope", scope);
+    return apiClient.post<UploadedAdminMediaAsset>("/admin/media/upload", formData);
+  },
 };
 
 /**
- * Uploads an admin product/storefront image directly to Cloudinary using a server-signed
- * authorization signature and returns the hosted HTTPS `secure_url`.
+ * Uploads an admin product/storefront/catalog image through the backend API
+ * (which enforces the 5 MB limit, MIME type, and magic-byte validation before
+ * streaming to Cloudinary) and returns the hosted HTTPS `secureUrl`.
  * Never returns an inline Base64 data URL.
  */
 export async function uploadAdminImageToCloudinary(
   file: File,
   scope: AdminMediaScope = "products"
 ): Promise<string> {
-  if (!ALLOWED_IMAGE_MIME_TYPES.includes(file.type)) {
+  if (!ALLOWED_IMAGE_MIME_TYPES.includes(file.type as (typeof ALLOWED_IMAGE_MIME_TYPES)[number])) {
     throw new Error("Invalid file format. Please upload a JPEG, PNG, or WebP image.");
   }
-  if (file.size > MAX_ADMIN_MEDIA_BYTES) {
+  if (file.size > MAX_FILE_SIZE) {
     throw new Error("File size exceeds the 5 MB limit.");
   }
 
-  const signatureData = await adminMediaApi.getUploadSignature(scope, {
-    fileSize: file.size,
-    mimeType: file.type,
-  });
-
-  const formData = new FormData();
-  formData.append("file", file);
-  formData.append("api_key", signatureData.apiKey);
-  formData.append("timestamp", String(signatureData.timestamp));
-  formData.append("signature", signatureData.signature);
-  formData.append("allowed_formats", signatureData.allowedFormats.join(","));
-  formData.append("folder", signatureData.folder);
-  const publicIdShort = signatureData.publicId.split("/").pop() || `media_${Date.now()}`;
-  formData.append("public_id", publicIdShort);
-  formData.append("tags", signatureData.tags.join(","));
-
-  const uploadUrl = `https://api.cloudinary.com/v1_1/${signatureData.cloudName}/image/upload`;
-  const cloudinaryRes = await fetch(uploadUrl, {
-    method: "POST",
-    body: formData,
-  });
-
-  if (!cloudinaryRes.ok) {
-    const errorJson = await cloudinaryRes.json().catch(() => ({}));
-    throw new Error(errorJson?.error?.message || "Cloudinary upload failed.");
-  }
-
-  const uploadResult = await cloudinaryRes.json();
+  const uploadResult = await adminMediaApi.uploadMedia(file, scope);
   if (
-    typeof uploadResult?.secure_url !== "string" ||
-    !uploadResult.secure_url.startsWith("https://")
+    typeof uploadResult?.secureUrl !== "string" ||
+    !uploadResult.secureUrl.startsWith("https://")
   ) {
-    throw new Error("Cloudinary did not return a valid secure_url.");
+    throw new Error("Upload service did not return a valid secureUrl.");
   }
 
-  return uploadResult.secure_url;
+  return uploadResult.secureUrl;
 }

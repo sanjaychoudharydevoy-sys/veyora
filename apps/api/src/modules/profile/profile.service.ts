@@ -95,6 +95,56 @@ export class ProfileService {
   }
 
   /**
+   * Uploads a validated avatar image buffer to Cloudinary and persists metadata on the user.
+   * Cleans up the newly uploaded Cloudinary asset if persisting to MongoDB fails.
+   */
+  public async uploadAvatar(userId: string, buffer: Buffer, role: string): Promise<UserProfileDto> {
+    const user = await User.findById(userId);
+    if (!user || !user.isActive) {
+      throw new NotFoundError(
+        "Profile not found or account is deactivated.",
+        undefined,
+        ApiProfileCode.PROFILE_NOT_FOUND
+      );
+    }
+
+    const oldPublicId = user.avatar?.publicId;
+    const uploadedAsset = await cloudinaryService.uploadProfileAvatar(buffer, userId, role);
+
+    user.avatar = {
+      publicId: uploadedAsset.publicId,
+      secureUrl: uploadedAsset.secureUrl,
+      width: uploadedAsset.width,
+      height: uploadedAsset.height,
+      format: uploadedAsset.format,
+      bytes: uploadedAsset.bytes,
+    };
+
+    try {
+      await user.save();
+    } catch (err) {
+      await cloudinaryService.deleteAsset(uploadedAsset.publicId);
+      throw err;
+    }
+
+    if (oldPublicId && oldPublicId !== uploadedAsset.publicId) {
+      cloudinaryService.deleteAsset(oldPublicId).catch((err) => {
+        logger.error(
+          { oldPublicId, error: (err as Error).message },
+          "Failed to delete previous avatar asset from Cloudinary"
+        );
+      });
+    }
+
+    logger.info(
+      { userId: user._id.toString(), publicId: uploadedAsset.publicId },
+      "Profile avatar uploaded and saved successfully."
+    );
+
+    return ProfileMapper.toDto(user);
+  }
+
+  /**
    * Validates and attaches uploaded Cloudinary asset metadata to the user's profile
    */
   public async updateAvatar(
