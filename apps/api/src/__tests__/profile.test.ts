@@ -1,10 +1,13 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { Writable } from "node:stream";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import request from "supertest";
 import mongoose from "mongoose";
 import jwt from "jsonwebtoken";
+import { MAX_FILE_SIZE } from "@veyora/validators";
 import { createApp } from "../app";
 import { env } from "../config/env";
+import { cloudinary } from "../infrastructure/cloudinary/cloudinary.config";
 
 const mockCustomerSessionId = new mongoose.Types.ObjectId();
 const mockCustomerId = new mongoose.Types.ObjectId();
@@ -20,6 +23,24 @@ vi.mock("../infrastructure/cloudinary/cloudinary.config", () => ({
     },
     uploader: {
       destroy: vi.fn().mockResolvedValue({ result: "ok" }),
+      upload_stream: vi.fn((options: any, callback: any) => {
+        const stream = new Writable({
+          write(_chunk, _encoding, cb) {
+            cb();
+          },
+        });
+        stream.on("finish", () => {
+          callback(null, {
+            public_id: `${options.folder}/${options.public_id}`,
+            secure_url: `https://res.cloudinary.com/veyora-cloud/image/upload/v1/${options.folder}/${options.public_id}.webp`,
+            width: 500,
+            height: 500,
+            format: "webp",
+            bytes: 4096,
+          });
+        });
+        return stream as any;
+      }),
     },
     url: vi.fn(
       (publicId: string) => `https://res.cloudinary.com/veyora-cloud/image/upload/${publicId}`
@@ -215,21 +236,74 @@ describe("Profile Management System API", () => {
   });
 
   describe("POST /api/v1/profile/avatar/upload-signature", () => {
-    it("generates signed upload authorization bounded to the user folder", async () => {
+    it("disables direct client-to-Cloudinary upload signature issuance", async () => {
       const res = await request(app)
         .post("/api/v1/profile/avatar/upload-signature")
         .set("Authorization", `Bearer ${customerToken}`);
 
+      expect(res.status).toBe(410);
+      expect(res.body.code).toBe("DIRECT_UPLOAD_DISABLED");
+    });
+  });
+
+  describe("POST /api/v1/profile/avatar", () => {
+    const makeWebpBuffer = (size: number) => {
+      const buf = Buffer.alloc(Math.max(size, 12), 0x00);
+      buf.write("RIFF", 0, "ascii");
+      buf.write("WEBP", 8, "ascii");
+      return buf;
+    };
+
+    it("uploads a valid avatar within 5 MB and saves metadata to user profile", async () => {
+      const res = await request(app)
+        .post("/api/v1/profile/avatar")
+        .set("Authorization", `Bearer ${customerToken}`)
+        .attach("file", makeWebpBuffer(1024), {
+          filename: "avatar.webp",
+          contentType: "image/webp",
+        });
+
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
-      expect(res.body.data.signature).toBe("mock_test_cloudinary_signature_xyz123");
-      expect(res.body.data.apiKey).toBeDefined();
-      expect(res.body.data.cloudName).toBeDefined();
-      expect(res.body.data.folder).toBe(`veyora/profiles/customers/${mockCustomerId.toString()}`);
-      expect(res.body.data.publicId).toContain(
+      expect(res.body.data.avatar.publicId).toContain(
         `veyora/profiles/customers/${mockCustomerId.toString()}/avatar_`
       );
-      expect(res.body.data.allowedFormats).toContain("webp");
+      expect(mockCurrentUser.save).toHaveBeenCalled();
+    });
+
+    it("returns HTTP 413 for avatar uploads exceeding 5 MB without calling Cloudinary", async () => {
+      vi.mocked(cloudinary.uploader.upload_stream).mockClear();
+
+      const res = await request(app)
+        .post("/api/v1/profile/avatar")
+        .set("Authorization", `Bearer ${customerToken}`)
+        .attach("file", makeWebpBuffer(MAX_FILE_SIZE + 1), {
+          filename: "oversized-avatar.webp",
+          contentType: "image/webp",
+        });
+
+      expect(res.status).toBe(413);
+      expect(res.body.code).toBe("PAYLOAD_TOO_LARGE");
+      expect(cloudinary.uploader.upload_stream).not.toHaveBeenCalled();
+    });
+
+    it("deletes newly uploaded Cloudinary asset if saving user profile fails", async () => {
+      vi.mocked(cloudinary.uploader.destroy).mockClear();
+      mockCurrentUser.save.mockRejectedValueOnce(new Error("DB write failed"));
+
+      const res = await request(app)
+        .post("/api/v1/profile/avatar")
+        .set("Authorization", `Bearer ${customerToken}`)
+        .attach("file", makeWebpBuffer(512), {
+          filename: "avatar.webp",
+          contentType: "image/webp",
+        });
+
+      expect(res.status).toBe(500);
+      expect(cloudinary.uploader.destroy).toHaveBeenCalledWith(
+        expect.stringContaining(`veyora/profiles/customers/${mockCustomerId.toString()}/avatar_`),
+        expect.objectContaining({ resource_type: "image" })
+      );
     });
   });
 

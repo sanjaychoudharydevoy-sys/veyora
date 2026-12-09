@@ -6,6 +6,7 @@ import {
   type ProductImageItem,
 } from "@/components/products/product-images-card";
 import { apiClient } from "@/lib/api/api-client";
+import { MAX_FILE_SIZE } from "@veyora/validators";
 
 vi.mock("@/lib/api/api-client", () => ({
   apiClient: {
@@ -18,32 +19,21 @@ vi.mock("@/lib/notifications", () => ({
   notifyApiSuccess: vi.fn(),
 }));
 
-describe("Admin Media Upload (No Inline Base64)", () => {
+describe("Admin Media Upload (Backend-Enforced, No Inline Base64)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it("uploads product image to Cloudinary using signed params and sets HTTPS secure_url instead of Base64", async () => {
+  it("uploads product image via backend /admin/media/upload endpoint and sets HTTPS secureUrl", async () => {
     vi.mocked(apiClient.post).mockResolvedValue({
-      signature: "sig_abc",
-      timestamp: 1700000000,
-      apiKey: "key_123",
-      cloudName: "veyora-cloud",
-      folder: "veyora/admin/products",
-      allowedFormats: ["jpg", "jpeg", "png", "webp"],
-      maxFileSize: 5242880,
       publicId: "veyora/admin/products/media_1700000000_xyz",
-      tags: ["admin_media", "products"],
+      secureUrl:
+        "https://res.cloudinary.com/veyora-cloud/image/upload/v1/veyora/admin/products/media_1700000000_xyz.webp",
+      width: 800,
+      height: 800,
+      format: "webp",
+      bytes: 1024,
     });
-
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        secure_url:
-          "https://res.cloudinary.com/veyora-cloud/image/upload/v1/veyora/admin/products/media_1700000000_xyz.webp",
-      }),
-    });
-    vi.stubGlobal("fetch", fetchMock);
 
     let currentImages: ProductImageItem[] = [];
     const onChange: React.Dispatch<React.SetStateAction<ProductImageItem[]>> = (updater) => {
@@ -60,26 +50,17 @@ describe("Admin Media Upload (No Inline Base64)", () => {
       expect(currentImages.length).toBe(1);
     });
 
-    expect(apiClient.post).toHaveBeenCalledWith("/admin/media/upload-signature", {
-      scope: "products",
-      fileSize: file.size,
-      mimeType: "image/webp",
-    });
-    expect(fetchMock).toHaveBeenCalledWith(
-      "https://api.cloudinary.com/v1_1/veyora-cloud/image/upload",
-      expect.objectContaining({ method: "POST" })
-    );
-    const uploadedFormData = fetchMock.mock.calls[0]?.[1]?.body as FormData;
-    expect(uploadedFormData.get("allowed_formats")).toBe("jpg,jpeg,png,webp");
+    expect(apiClient.post).toHaveBeenCalledWith("/admin/media/upload", expect.any(FormData));
+    const formDataArg = vi.mocked(apiClient.post).mock.calls[0]?.[1] as FormData;
+    expect(formDataArg.get("scope")).toBe("products");
+    expect(formDataArg.get("file")).toBe(file);
     expect(currentImages[0]?.url).toBe(
       "https://res.cloudinary.com/veyora-cloud/image/upload/v1/veyora/admin/products/media_1700000000_xyz.webp"
     );
     expect(currentImages[0]?.url).not.toMatch(/^data:image\//i);
-
-    vi.unstubAllGlobals();
   });
 
-  it("rejects non-image files cleanly without generating a Base64 URL", async () => {
+  it("rejects non-image files and files exceeding 5 MB cleanly before calling the API", async () => {
     let currentImages: ProductImageItem[] = [];
     const onChange: React.Dispatch<React.SetStateAction<ProductImageItem[]>> = (updater) => {
       currentImages = typeof updater === "function" ? updater(currentImages) : updater;
@@ -87,14 +68,22 @@ describe("Admin Media Upload (No Inline Base64)", () => {
 
     const { container } = render(<ProductImagesCard images={currentImages} onChange={onChange} />);
     const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
-    const badFile = new File(["hello"], "notes.txt", { type: "text/plain" });
 
+    const badFile = new File(["hello"], "notes.txt", { type: "text/plain" });
     fireEvent.change(fileInput, { target: { files: [badFile] } });
 
     await waitFor(() => {
       expect(screen.queryByText(/notes\.txt/)).not.toBeInTheDocument();
     });
+
+    const oversizedFile = new File([new Uint8Array(MAX_FILE_SIZE + 1)], "huge.webp", {
+      type: "image/webp",
+    });
+    fireEvent.change(fileInput, { target: { files: [oversizedFile] } });
+
+    await waitFor(() => {
+      expect(apiClient.post).not.toHaveBeenCalled();
+    });
     expect(currentImages.length).toBe(0);
-    expect(apiClient.post).not.toHaveBeenCalled();
   });
 });
