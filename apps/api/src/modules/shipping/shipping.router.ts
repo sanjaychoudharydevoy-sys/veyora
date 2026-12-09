@@ -2,13 +2,18 @@ import { Router } from "express";
 import { shippingController } from "./controllers/shipping.controller";
 import { requireAuth, requireRole, requirePermission } from "../../middleware/auth";
 import { validate } from "../../middleware/validate-request";
+import { trackingRateLimiter } from "../../middleware/rate-limiter";
 import {
   calculateShippingSchema,
   createShipmentSchema,
   updateShipmentTrackingSchema,
+  carrierWebhookSchema,
   shipmentListQuerySchema,
   createShippingZoneSchema,
   createShippingMethodSchema,
+  trackingIdentifierParamSchema,
+  orderIdParamSchema,
+  listShippingMethodsQuerySchema,
 } from "@veyora/validators";
 
 const router = Router();
@@ -27,6 +32,8 @@ router.post(
 // 2. Public Tracking lookup by tracking number, shipment number, or shipment ID
 router.get(
   "/shipping/track/:identifier",
+  trackingRateLimiter,
+  validate({ params: trackingIdentifierParamSchema }),
   shippingController.trackShipment.bind(shippingController)
 );
 
@@ -34,7 +41,15 @@ router.get(
 router.get(
   "/shipping/orders/:orderId",
   requireAuth,
+  validate({ params: orderIdParamSchema }),
   shippingController.getOrderShipments.bind(shippingController)
+);
+
+// 3b. Signed Carrier Tracking Webhook (Requires HMAC signature + replay timestamp)
+router.post(
+  "/shipping/webhooks/:carrier",
+  validate({ body: carrierWebhookSchema }),
+  shippingController.carrierWebhook.bind(shippingController)
 );
 
 // ==========================================
@@ -91,6 +106,7 @@ router.post(
 router.get(
   "/admin/shipping/methods",
   requirePermission("shipping:read"),
+  validate({ query: listShippingMethodsQuerySchema }),
   shippingController.adminListMethods.bind(shippingController)
 );
 router.post(

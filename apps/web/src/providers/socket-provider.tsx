@@ -87,6 +87,8 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
       (_shipmentData: { trackingNumber: string; status: string }) => {
         queryClient.invalidateQueries({ queryKey: ["orders"] });
         queryClient.invalidateQueries({ queryKey: ["order"] });
+        queryClient.invalidateQueries({ queryKey: ["order-shipments"] });
+        queryClient.invalidateQueries({ queryKey: ["public-tracking"] });
       }
     );
 

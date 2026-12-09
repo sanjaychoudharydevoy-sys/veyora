@@ -128,3 +128,13 @@ export const newsletterRateLimiter = createLimiter(
   "RATE_LIMIT_EXCEEDED",
   "Too many newsletter requests. Please try again shortly."
 );
+
+/**
+ * Public shipment tracking lookup rate limiter
+ */
+export const trackingRateLimiter = createLimiter(
+  15 * 60 * 1000,
+  60,
+  "RATE_LIMIT_EXCEEDED",
+  "Too many tracking lookup requests. Please try again shortly."
+);

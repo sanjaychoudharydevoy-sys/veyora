@@ -1,14 +1,16 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   IShippingProvider,
   ProviderCreateShipmentParams,
   ProviderShipmentResult,
 } from "./shipping-provider.interface";
+import { AppError } from "@veyora/utils";
 import { CarrierType, ShipmentStatus, TrackingEventDto } from "@veyora/types";
 
 export class MockLogisticsProvider implements IShippingProvider {
   public readonly carrierCode: CarrierType;
   public readonly carrierName: string;
+  public readonly providerMode = "mock" as const;
 
   constructor(code: CarrierType = "delhivery", name: string = "Delhivery Express") {
     this.carrierCode = code;
@@ -16,10 +18,18 @@ export class MockLogisticsProvider implements IShippingProvider {
   }
 
   async createShipment(params: ProviderCreateShipmentParams): Promise<ProviderShipmentResult> {
+    if (process.env["NODE_ENV"] === "production") {
+      throw new AppError(
+        `Mock shipping provider "${this.carrierCode}" cannot be used in production.`,
+        503,
+        "SHIPPING_PROVIDER_UNAVAILABLE"
+      );
+    }
+
     const timestamp = new Date().toISOString();
     const trackingNumber =
       params.customTrackingNumber ||
-      `VEY-${this.carrierCode.toUpperCase()}-${Math.floor(10000000 + Math.random() * 90000000)}`;
+      `VEY-${this.carrierCode.toUpperCase()}-${randomBytes(5).toString("hex").toUpperCase()}`;
 
     const trackingUrl = `https://track.veyora.luxury/?carrier=${encodeURIComponent(
       this.carrierCode
@@ -43,6 +53,8 @@ export class MockLogisticsProvider implements IShippingProvider {
       trackingUrl,
       carrier: this.carrierCode,
       carrierName: this.carrierName,
+      providerReferenceId: `mock_ref_${randomUUID()}`,
+      providerMode: "mock",
       labelUrl: `https://labels.veyora.luxury/shipping/${trackingNumber}.pdf`,
       estimatedDeliveryDate: estDelivery,
       initialEvents,

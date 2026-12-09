@@ -137,6 +137,21 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
     category: "analytics",
   },
 
+  // Shipping & Fulfillment
+  {
+    key: "shipping:read",
+    label: "View Shipments & Shipping Zones",
+    description: "View shipments, tracking events, shipping zones, and carrier methods.",
+    category: "orders",
+  },
+  {
+    key: "shipping:write",
+    label: "Manage Shipments & Fulfillment",
+    description:
+      "Create shipments, update tracking statuses, and configure shipping zones/methods.",
+    category: "orders",
+  },
+
   // Settings
   {
     key: "settings:read",

@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { Container } from "@/components/ui/container";
 import { Input } from "@/components/ui/input";
@@ -18,8 +19,17 @@ import {
   MapPin,
   AlertCircle,
   Copy,
+  ExternalLink,
 } from "lucide-react";
 import { notifyInfo, notifyWarning } from "@/lib/notifications";
+
+const DELIVERY_MILESTONES: { status: ShipmentStatus; label: string }[] = [
+  { status: "manifested", label: "Manifested" },
+  { status: "picked_up", label: "Picked Up" },
+  { status: "in_transit", label: "In Transit" },
+  { status: "out_for_delivery", label: "Out for Delivery" },
+  { status: "delivered", label: "Delivered" },
+];
 
 const STATUS_MAP: Record<
   ShipmentStatus,
@@ -72,9 +82,18 @@ const STATUS_MAP: Record<
   },
 };
 
-export default function TrackingPage() {
-  const [queryInput, setQueryInput] = React.useState("");
-  const [activeTrackingNumber, setActiveTrackingNumber] = React.useState("");
+function TrackingPageContent() {
+  const searchParams = useSearchParams();
+  const initialAwb = (searchParams.get("awb") || "").trim();
+  const [queryInput, setQueryInput] = React.useState(initialAwb);
+  const [activeTrackingNumber, setActiveTrackingNumber] = React.useState(initialAwb);
+
+  React.useEffect(() => {
+    if (initialAwb && initialAwb !== activeTrackingNumber) {
+      setQueryInput(initialAwb);
+      setActiveTrackingNumber(initialAwb);
+    }
+  }, [initialAwb, activeTrackingNumber]);
 
   const {
     data: shipment,
@@ -218,14 +237,73 @@ export default function TrackingPage() {
               </span>
             </div>
             <div className="p-3 rounded-2xl bg-muted/30">
-              <span className="text-muted-foreground block text-[11px]">Estimated Arrival</span>
+              <span className="text-muted-foreground block text-[11px]">
+                {shipment.deliveredAt ? "Delivered Date" : "Estimated Arrival"}
+              </span>
               <span className="font-semibold text-primary block mt-0.5">
-                {shipment.estimatedDeliveryAt
-                  ? new Date(shipment.estimatedDeliveryAt).toLocaleDateString()
-                  : "2-4 Business Days"}
+                {shipment.deliveredAt
+                  ? new Date(shipment.deliveredAt).toLocaleDateString()
+                  : shipment.estimatedDeliveryAt
+                    ? new Date(shipment.estimatedDeliveryAt).toLocaleDateString()
+                    : "2-4 Business Days"}
               </span>
             </div>
           </div>
+
+          {/* Delivery Progress Bar or Exception Banner */}
+          {["failed_delivery", "returned", "cancelled"].includes(shipment.status) ? (
+            <div
+              role="alert"
+              className="flex items-center gap-3 rounded-2xl border border-rose-500/20 bg-rose-500/10 px-4 py-3 text-xs text-rose-700 dark:text-rose-300"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>
+                {shipment.status === "failed_delivery"
+                  ? "Delivery attempt was unsuccessful. Our carrier will re-attempt or hold for instructions."
+                  : shipment.status === "returned"
+                    ? "This parcel has been returned to the Veyora Atelier."
+                    : "This shipment has been cancelled."}
+              </span>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <div className="grid grid-cols-5 gap-2">
+                {DELIVERY_MILESTONES.map((step, idx) => {
+                  const activeIdx = DELIVERY_MILESTONES.findIndex(
+                    (m) => m.status === shipment.status
+                  );
+                  const reached = activeIdx >= idx;
+                  return (
+                    <div key={step.status} className="space-y-1.5 text-center">
+                      <div
+                        className={`h-1.5 rounded-full transition-colors ${
+                          reached ? "bg-primary" : "bg-muted"
+                        }`}
+                      />
+                      <span
+                        className={`text-[10px] block font-medium ${
+                          reached ? "text-foreground" : "text-muted-foreground"
+                        }`}
+                      >
+                        {step.label}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {shipment.trackingUrl && (
+            <div className="flex justify-end">
+              <Button asChild variant="outline" size="sm" className="rounded-xl text-xs gap-1.5">
+                <a href={shipment.trackingUrl} target="_blank" rel="noopener noreferrer">
+                  External Carrier Portal
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              </Button>
+            </div>
+          )}
 
           <Separator />
 
@@ -280,5 +358,19 @@ export default function TrackingPage() {
         </div>
       )}
     </Container>
+  );
+}
+
+export default function TrackingPage() {
+  return (
+    <React.Suspense
+      fallback={
+        <Container className="py-12 max-w-4xl">
+          <div className="h-64 rounded-3xl bg-muted/40 animate-pulse" />
+        </Container>
+      }
+    >
+      <TrackingPageContent />
+    </React.Suspense>
   );
 }

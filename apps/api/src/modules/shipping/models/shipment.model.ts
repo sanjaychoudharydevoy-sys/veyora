@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import mongoose, { Document, Schema, Types, Model } from "mongoose";
-import { ShipmentStatus, CarrierType } from "@veyora/types";
+import { ShipmentStatus, ShipmentOperationState, CarrierType } from "@veyora/types";
 
 export interface IShipmentItem {
   orderItemId: string;
@@ -15,6 +15,7 @@ export interface IShipmentItem {
 
 export interface ITrackingEvent {
   id: string;
+  eventId?: string;
   status: ShipmentStatus;
   location?: string;
   description: string;
@@ -31,6 +32,12 @@ export interface IShipmentDoc extends Document {
   carrierName: string;
   shippingMethod: string;
   status: ShipmentStatus;
+  operationState: ShipmentOperationState;
+  idempotencyKey?: string;
+  requestFingerprint?: string;
+  providerReferenceId?: string;
+  providerMode?: "mock" | "live";
+  providerError?: string;
   items: IShipmentItem[];
   shippingAddress: {
     firstName: string;
@@ -71,6 +78,7 @@ const shipmentItemSchema = new Schema<IShipmentItem>(
 const trackingEventSchema = new Schema<ITrackingEvent>(
   {
     id: { type: String, required: true },
+    eventId: { type: String, default: undefined },
     status: {
       type: String,
       required: true,
@@ -134,12 +142,24 @@ const shipmentSchema = new Schema<IShipmentDoc>(
       ],
       index: true,
     },
+    operationState: {
+      type: String,
+      required: true,
+      default: "finalized",
+      enum: ["pending", "creating", "manifested", "failed", "finalized"],
+      index: true,
+    },
+    idempotencyKey: { type: String, default: undefined },
+    requestFingerprint: { type: String, default: undefined },
+    providerReferenceId: { type: String, default: undefined },
+    providerMode: { type: String, enum: ["mock", "live"], default: undefined },
+    providerError: { type: String, default: undefined },
     items: [shipmentItemSchema],
     shippingAddress: { type: shipmentAddressSchema, required: true },
     trackingUrl: { type: String, default: "" },
     labelUrl: { type: String, default: "" },
     trackingEvents: [trackingEventSchema],
-    shippedAt: { type: Date, default: Date.now },
+    shippedAt: { type: Date, default: null },
     deliveredAt: { type: Date, default: null },
     estimatedDeliveryAt: { type: Date, default: null },
     notes: { type: String, default: "" },
@@ -160,6 +180,7 @@ const shipmentSchema = new Schema<IShipmentDoc>(
 
 shipmentSchema.index({ orderId: 1, createdAt: -1 });
 shipmentSchema.index({ carrier: 1, status: 1 });
+shipmentSchema.index({ idempotencyKey: 1 }, { unique: true, sparse: true });
 
 export const ShipmentModel: Model<IShipmentDoc> =
   mongoose.models["Shipment"] || mongoose.model<IShipmentDoc>("Shipment", shipmentSchema);

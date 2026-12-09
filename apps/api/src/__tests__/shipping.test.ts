@@ -24,6 +24,7 @@ function mockQuery<T>(execFn: () => Promise<T> | T) {
     limit: vi.fn(() => queryObj),
     lean: vi.fn(() => queryObj),
     select: vi.fn(() => queryObj),
+    session: vi.fn(() => queryObj),
     then: (resolve: (val: T) => any, reject?: (err: any) => any) => {
       try {
         return Promise.resolve(execFn()).then(resolve, reject);
@@ -82,6 +83,38 @@ vi.mock("../modules/checkout/models/order.model", () => ({
       const idStr = id?.toString ? id.toString() : String(id);
       const order = mockOrders.find((o) => o._id.toString() === idStr);
       return Promise.resolve(order || null);
+    }),
+    findOne: vi.fn((filter: any) =>
+      mockQuery(() => {
+        if (filter?._id) {
+          return mockOrders.find((o) => o._id.toString() === filter._id.toString()) || null;
+        }
+        if (filter?.orderNumber) {
+          return mockOrders.find((o) => o.orderNumber === filter.orderNumber) || null;
+        }
+        return mockOrders[0] || null;
+      })
+    ),
+    findOneAndUpdate: vi.fn((filter: any, update: any) => {
+      const idx = mockOrders.findIndex((o) => {
+        if (filter?._id && o._id.toString() !== filter._id.toString()) return false;
+        if (filter?.status && o.status !== filter.status) return false;
+        return true;
+      });
+      if (idx === -1) return Promise.resolve(null);
+      const doc = mockOrders[idx];
+      if (update?.$set) {
+        Object.assign(doc, update.$set);
+      }
+      if (update?.$push?.statusHistory) {
+        doc.statusHistory = [...(doc.statusHistory || []), update.$push.statusHistory];
+      }
+      return Promise.resolve(doc);
+    }),
+    updateOne: vi.fn((filter: any, update: any) => {
+      const doc = mockOrders.find((o) => o._id.toString() === filter?._id?.toString());
+      if (doc && update?.$set) Object.assign(doc, update.$set);
+      return Promise.resolve({ matchedCount: doc ? 1 : 0, modifiedCount: doc ? 1 : 0 });
     }),
     find: vi.fn(() => mockQuery(() => [...mockOrders])),
   },
@@ -195,7 +228,18 @@ vi.mock("../modules/shipping/models/shipment.model", () => {
         results = results.filter((s) => s.orderId.toString() === filter.orderId.toString());
       }
       if (filter.status) {
-        results = results.filter((s) => s.status === filter.status);
+        if (typeof filter.status === "object" && filter.status.$ne) {
+          results = results.filter((s) => s.status !== filter.status.$ne);
+        } else {
+          results = results.filter((s) => s.status === filter.status);
+        }
+      }
+      if (
+        filter.operationState &&
+        typeof filter.operationState === "object" &&
+        filter.operationState.$ne
+      ) {
+        results = results.filter((s) => s.operationState !== filter.operationState.$ne);
       }
       if (filter.carrier) {
         results = results.filter((s) => s.carrier === filter.carrier);
@@ -316,6 +360,16 @@ describe("Phase O — Veyora Shipping & Order Fulfillment Integration Tests", ()
         country: "IN",
         phone: "+919876543210",
       },
+      billingAddress: {
+        firstName: "Aarav",
+        lastName: "Singhania",
+        street: "7 Altamount Road",
+        city: "Mumbai",
+        state: "Maharashtra",
+        postalCode: "400026",
+        country: "IN",
+        phone: "+919876543210",
+      },
       items: [
         {
           id: orderItemId,
@@ -327,6 +381,7 @@ describe("Phase O — Veyora Shipping & Order Fulfillment Integration Tests", ()
           quantity: 1,
           subtotal: 5500,
           image: "https://cdn.veyora.luxury/sherwani.jpg",
+          stockAllocationSource: "untracked",
         },
       ],
       statusHistory: [
@@ -416,9 +471,9 @@ describe("Phase O — Veyora Shipping & Order Fulfillment Integration Tests", ()
       expect(res.body.data.status).toBe("manifested");
       expect(res.body.data.trackingEvents.length).toBeGreaterThanOrEqual(1);
 
-      // Verify linked order status was updated
+      // Verify linked order stays in "processing" on manifest-only and stores tracking metadata
       const order = mockOrders[0];
-      expect(order.status).toBe("shipped");
+      expect(order.status).toBe("processing");
       expect(order.tracking.trackingNumber).toBe(res.body.data.trackingNumber);
       expect(order.save).toHaveBeenCalled();
     });
