@@ -3,7 +3,7 @@
 import * as React from "react";
 import { Button } from "@/components/ui/button";
 import { NotificationBadge } from "./NotificationBadge";
-import { CheckCheck, LoaderCircle } from "lucide-react";
+import { CheckCheck, Loader } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 interface NotificationHeaderProps {
@@ -42,7 +42,7 @@ export function NotificationHeader({
           aria-label="Mark all notifications as read"
         >
           {isMarkingAllRead ? (
-            <LoaderCircle className="h-3 w-3 animate-spin" />
+            <Loader className="h-3 w-3 animate-spin" />
           ) : (
             <CheckCheck className="h-3 w-3" />
           )}

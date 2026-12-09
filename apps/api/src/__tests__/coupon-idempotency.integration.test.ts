@@ -1410,7 +1410,7 @@ describe.skipIf(!runRealInfra)(
         type: "reservation_release",
       });
       expect(releaseMovements).toHaveLength(1);
-      expect(releaseMovements[0]?.quantity).toBe(2);
+      expect(releaseMovements[0]?.quantity).toBe(-2);
 
       await Cart.deleteOne({ _id: cart._id });
       await StockMovement.deleteMany({ inventoryId: inventory._id });

@@ -39,7 +39,7 @@ import {
   Circle,
   AlertCircle,
   RefreshCw,
-  LoaderCircle,
+  Loader,
 } from "lucide-react";
 
 export default function AdminProfilePage() {
@@ -203,7 +203,7 @@ export default function AdminProfilePage() {
 
                   {isAvatarLoading && (
                     <div className="absolute inset-0 bg-background/70 backdrop-blur-xs flex items-center justify-center z-10">
-                      <LoaderCircle className="h-6 w-6 text-primary animate-spin" />
+                      <Loader className="h-6 w-6 text-primary animate-spin" />
                     </div>
                   )}
                 </div>
@@ -260,7 +260,7 @@ export default function AdminProfilePage() {
                   >
                     {isUploading ? (
                       <>
-                        <LoaderCircle className="h-3 w-3 mr-1.5 animate-spin" />
+                        <Loader className="h-3 w-3 mr-1.5 animate-spin" />
                         Uploading...
                       </>
                     ) : (
@@ -282,7 +282,7 @@ export default function AdminProfilePage() {
                     >
                       {isRemoving ? (
                         <>
-                          <LoaderCircle className="h-3 w-3 mr-1.5 animate-spin" />
+                          <Loader className="h-3 w-3 mr-1.5 animate-spin" />
                           Removing...
                         </>
                       ) : (
@@ -452,7 +452,7 @@ export default function AdminProfilePage() {
                 >
                   {isSaving ? (
                     <>
-                      <LoaderCircle className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                      <Loader className="h-3.5 w-3.5 mr-1.5 animate-spin" />
                       Saving Changes...
                     </>
                   ) : (

@@ -1,8 +1,10 @@
-import { Router } from "express";
+import { Router, Request, Response, NextFunction } from "express";
 import { profileController } from "./profile.controller";
 import { requireAuth } from "../../middleware/auth";
 import { validateRequest } from "../../middleware/validate-request";
+import { uploadSingleImage } from "../../middleware/upload";
 import { updateProfileSchema, updateAvatarSchema } from "@veyora/validators";
+import { AppError } from "@veyora/utils";
 
 const router = Router();
 
@@ -19,7 +21,22 @@ router.patch(
 router.post(
   "/profile/avatar/upload-signature",
   requireAuth,
-  profileController.getAvatarUploadSignature.bind(profileController)
+  (_req: Request, _res: Response, next: NextFunction) => {
+    next(
+      new AppError(
+        "Direct client-to-Cloudinary uploads are disabled. Use POST /api/v1/profile/avatar.",
+        410,
+        "DIRECT_UPLOAD_DISABLED"
+      )
+    );
+  }
+);
+
+router.post(
+  "/profile/avatar",
+  requireAuth,
+  uploadSingleImage("file"),
+  profileController.uploadAvatar.bind(profileController)
 );
 
 router.patch(

@@ -22,7 +22,7 @@ import {
   Tag,
   AlertCircle,
   X,
-  LoaderCircle,
+  Loader,
 } from "lucide-react";
 
 export default function CartPage() {
@@ -379,11 +379,7 @@ export default function CartPage() {
                     disabled={isApplyingCoupon || !promoCode.trim()}
                     className="rounded-xl text-xs h-9 px-3"
                   >
-                    {isApplyingCoupon ? (
-                      <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      "Apply"
-                    )}
+                    {isApplyingCoupon ? <Loader className="h-3.5 w-3.5 animate-spin" /> : "Apply"}
                   </Button>
                 </form>
 

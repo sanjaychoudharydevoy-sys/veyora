@@ -33,6 +33,7 @@ import { profileRouter } from "./modules/profile/profile.router";
 import { newsletterRouter } from "./modules/newsletter/newsletter.router";
 import { storefrontRouter } from "./modules/storefront/storefront.router";
 import { emailRouter } from "./modules/email/email.router";
+import { adminMediaRouter } from "./modules/media/admin-media.router";
 import { openApiSpec } from "./docs/openapi";
 
 export function createApp(): Application {
@@ -170,6 +171,7 @@ export function createApp(): Application {
   apiV1Router.use("/", newsletterRouter);
   apiV1Router.use("/", storefrontRouter);
   apiV1Router.use("/", emailRouter);
+  apiV1Router.use("/", adminMediaRouter);
 
   app.use(env.API_PREFIX, apiV1Router);
 

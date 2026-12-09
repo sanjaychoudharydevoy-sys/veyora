@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Mail, RefreshCw, RotateCcw, CheckCircle2, XCircle, Clock, Loader2 } from "lucide-react";
+import { Mail, RefreshCw, RotateCcw, CheckCircle2, XCircle, Clock, Loader } from "lucide-react";
 import { adminEmailApi } from "@/lib/api/admin-email-api";
 import { notifyApiError, notifyApiSuccess } from "@/lib/notifications";
 import { EmailDeliveryDto, EmailDeliveryStatus } from "@veyora/types";
@@ -107,7 +107,7 @@ export default function EmailDeliveriesPage() {
       <div className="rounded-xl border border-border bg-card overflow-hidden">
         {isLoading ? (
           <div className="flex items-center justify-center py-16 text-sm text-muted-foreground gap-2">
-            <Loader2 className="h-4 w-4 animate-spin" />
+            <Loader className="h-4 w-4 animate-spin" />
             Loading email delivery logs...
           </div>
         ) : deliveries.length === 0 ? (

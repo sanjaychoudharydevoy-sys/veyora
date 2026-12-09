@@ -5,6 +5,7 @@ import {
   ReserveStockInput,
   ReleaseReservationInput,
   CommitReservationInput,
+  RestockReturnInput,
   InventoryQueryInput,
   UpdateThresholdInput,
 } from "@veyora/validators";
@@ -30,7 +31,9 @@ export const adminInventoryApi = {
     }),
 
   adjustStock: (data: AdjustStockInput) =>
-    apiClient.post<InventoryItem>("/admin/inventory/adjust", data),
+    apiClient.post<InventoryItem>("/admin/inventory/adjust", data, {
+      headers: data.idempotencyKey ? { "X-Idempotency-Key": data.idempotencyKey } : undefined,
+    }),
 
   reserveStock: (data: ReserveStockInput) =>
     apiClient.post<InventoryItem>("/admin/inventory/reserve", data),
@@ -40,6 +43,11 @@ export const adminInventoryApi = {
 
   commitReservation: (data: CommitReservationInput) =>
     apiClient.post<InventoryItem>("/admin/inventory/commit", data),
+
+  restockReturn: (data: RestockReturnInput) =>
+    apiClient.post<InventoryItem>("/admin/inventory/restock-return", data),
+
+  reconcileLedger: () => apiClient.get<Record<string, unknown>>("/admin/inventory/reconcile"),
 
   updateThreshold: (skuOrId: string, data: UpdateThresholdInput) =>
     apiClient.patch<InventoryItem>(`/admin/inventory/${skuOrId}/threshold`, data),

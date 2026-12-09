@@ -44,8 +44,11 @@
     "test:turbo": "turbo run test",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "check": "npm run build:packages && npm run typecheck && npm run lint && npm run format:check && npm run test && npm run build",
-    "check:push": "npm run build:packages && npm run typecheck && npm run lint && npm run format:check && npm run test",
+    "check": "turbo run typecheck lint test build && npm run format:check",
+    "check:push": "turbo run typecheck lint test && npm run format:check",
+    "check:affected": "turbo run typecheck lint test --affected",
+    "test:affected": "turbo run test --affected",
+    "build:affected": "turbo run build --affected",
     "check:turbo": "turbo run typecheck lint test build",
     "clean": "rimraf node_modules apps/*/node_modules apps/*/.next apps/*/dist packages/*/node_modules packages/*/dist .turbo",
     "prepare": "node -e \"if (process.env.NODE_ENV !== 'production' && !process.env.CI) { try { require('child_process').execSync('husky', { stdio: 'ignore' }); } catch {} }\""

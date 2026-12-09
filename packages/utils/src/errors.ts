@@ -92,6 +92,16 @@ export class ValidationError extends AppError {
   }
 }
 
+export class PayloadTooLargeError extends AppError {
+  constructor(
+    message = "Payload exceeds maximum allowed size",
+    details?: ApiErrorDetail[],
+    code = "PAYLOAD_TOO_LARGE"
+  ) {
+    super(message, 413, code, details);
+  }
+}
+
 export class InternalServerError extends AppError {
   constructor(message = "Internal server error") {
     super(message, 500, "INTERNAL_SERVER_ERROR", undefined, false);

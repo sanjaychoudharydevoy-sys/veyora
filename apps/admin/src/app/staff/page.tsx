@@ -46,7 +46,7 @@ import {
   Edit2,
   Trash2,
   Power,
-  Loader2,
+  Loader,
   Key,
   Shield,
   Phone,
@@ -386,7 +386,7 @@ export default function StaffManagementPage() {
               <TableRow>
                 <TableCell colSpan={7} className="h-40 text-center text-muted-foreground">
                   <div className="flex flex-col items-center justify-center gap-2">
-                    <Loader2 className="h-6 w-6 animate-spin text-primary" />
+                    <Loader className="h-6 w-6 animate-spin text-primary" />
                     <span className="text-xs">Loading staff roster...</span>
                   </div>
                 </TableCell>
@@ -775,7 +775,7 @@ export default function StaffManagementPage() {
                 Cancel
               </Button>
               <Button type="submit" disabled={submitting} className="gap-2">
-                {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                {submitting && <Loader className="h-4 w-4 animate-spin" />}
                 <span>{editingStaff ? "Save Dossier" : "Enroll Member"}</span>
               </Button>
             </DialogFooter>
@@ -825,7 +825,7 @@ export default function StaffManagementPage() {
               disabled={updatingStatus}
               className="gap-2"
             >
-              {updatingStatus && <Loader2 className="h-4 w-4 animate-spin" />}
+              {updatingStatus && <Loader className="h-4 w-4 animate-spin" />}
               <span>Confirm Deactivation</span>
             </Button>
           </DialogFooter>

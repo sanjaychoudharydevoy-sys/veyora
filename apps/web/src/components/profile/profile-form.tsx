@@ -16,7 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { LoaderCircle, Check, RotateCcw } from "lucide-react";
+import { Loader, Check, RotateCcw } from "lucide-react";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 
 interface ProfileFormProps {
@@ -261,7 +261,7 @@ export function ProfileForm({ profile }: ProfileFormProps) {
         >
           {isSubmitting ? (
             <>
-              <LoaderCircle className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+              <Loader className="h-3.5 w-3.5 mr-1.5 animate-spin" />
               Saving...
             </>
           ) : (

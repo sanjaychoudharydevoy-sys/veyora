@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import { ApiProfileCode } from "@veyora/types";
 import { profileService } from "./profile.service";
-import { UnauthorizedError } from "@veyora/utils";
+import { UnauthorizedError, BadRequestError } from "@veyora/utils";
 import { sendSuccess } from "../../utils/response";
 
 export class ProfileController {
@@ -56,6 +56,31 @@ export class ProfileController {
         code: ApiProfileCode.AVATAR_SIGNATURE_GENERATED,
         message: "Avatar upload signature generated successfully.",
         data: signatureData,
+        extra: { timestamp: new Date().toISOString() },
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  public async uploadAvatar(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      if (!req.user) {
+        throw new UnauthorizedError("Authentication is required.");
+      }
+      if (!req.file || !req.file.buffer) {
+        throw new BadRequestError("An image file is required.");
+      }
+      const profile = await profileService.uploadAvatar(
+        req.user.id,
+        req.file.buffer,
+        req.user.role
+      );
+      sendSuccess(res, {
+        statusCode: 200,
+        code: ApiProfileCode.AVATAR_UPDATED,
+        message: "Profile avatar uploaded successfully.",
+        data: profile,
         extra: { timestamp: new Date().toISOString() },
       });
     } catch (error) {

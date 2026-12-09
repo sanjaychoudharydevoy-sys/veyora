@@ -26,3 +26,4 @@ export * from "./profile/profile.schema";
 export * from "./system";
 export * from "./newsletter";
 export * from "./storefront/storefront.schema";
+export * from "./media";

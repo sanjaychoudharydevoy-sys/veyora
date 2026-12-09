@@ -7,6 +7,7 @@ import {
   reserveStockSchema,
   releaseReservationSchema,
   commitReservationSchema,
+  restockReturnSchema,
   updateThresholdSchema,
   inventoryQuerySchema,
 } from "@veyora/validators";
@@ -28,6 +29,13 @@ router.get(
   "/admin/inventory/low-stock",
   requirePermission("inventory:read"),
   inventoryController.getLowStock.bind(inventoryController)
+);
+
+// 2b. Read-only Inventory Ledger Reconciliation
+router.get(
+  "/admin/inventory/reconcile",
+  requirePermission("inventory:read"),
+  inventoryController.reconcileLedger.bind(inventoryController)
 );
 
 // 3. Inventory Listing with Search & Filters
@@ -82,6 +90,14 @@ router.post(
   requirePermission("inventory:write"),
   validate({ body: commitReservationSchema }),
   inventoryController.commitReservation.bind(inventoryController)
+);
+
+// 9b. Inspected Return Restock
+router.post(
+  "/admin/inventory/restock-return",
+  requirePermission("inventory:write"),
+  validate({ body: restockReturnSchema }),
+  inventoryController.restockReturn.bind(inventoryController)
 );
 
 // 10. Update Low Stock Threshold

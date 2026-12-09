@@ -3,8 +3,8 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { profileApi } from "@/lib/api/profile-api";
 import { profileKeys } from "@/lib/api/query-keys";
-import { UserProfileDto, ProfileCompletionDto, AvatarUploadSignatureResponse } from "@veyora/types";
-import { UpdateProfileInput, UpdateAvatarInput } from "@veyora/validators";
+import { UserProfileDto, ProfileCompletionDto } from "@veyora/types";
+import { ALLOWED_IMAGE_MIME_TYPES, MAX_FILE_SIZE, UpdateProfileInput } from "@veyora/validators";
 import { notifyApiError, notifyApiSuccess } from "@/lib/notifications";
 import { useAuthStore } from "@/stores/auth-store";
 
@@ -62,55 +62,19 @@ export function useUploadAvatar() {
 
   return useMutation({
     mutationFn: async (file: File) => {
-      // 1. Client file validation
-      const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
-      if (!allowedTypes.includes(file.type)) {
+      // 1. Client file pre-validation (authoritative enforcement is on the backend)
+      if (
+        !ALLOWED_IMAGE_MIME_TYPES.includes(file.type as (typeof ALLOWED_IMAGE_MIME_TYPES)[number])
+      ) {
         throw new Error("Invalid file format. Please upload a JPEG, PNG, or WebP image.");
       }
 
-      if (file.size > 5 * 1024 * 1024) {
+      if (file.size > MAX_FILE_SIZE) {
         throw new Error("File size exceeds 5MB. Please choose a smaller image.");
       }
 
-      // 2. Request authorized signed upload params from backend
-      const signatureData: AvatarUploadSignatureResponse =
-        await profileApi.getAvatarUploadSignature();
-
-      // 3. Post directly to Cloudinary CDN via signed parameters
-      const formData = new FormData();
-      formData.append("file", file);
-      formData.append("api_key", signatureData.apiKey);
-      formData.append("timestamp", String(signatureData.timestamp));
-      formData.append("signature", signatureData.signature);
-      formData.append("folder", signatureData.folder);
-      const publicIdShort = signatureData.publicId.split("/").pop() || `avatar_${Date.now()}`;
-      formData.append("public_id", publicIdShort);
-      formData.append("tags", signatureData.tags.join(","));
-
-      const uploadUrl = `https://api.cloudinary.com/v1_1/${signatureData.cloudName}/image/upload`;
-      const cloudinaryRes = await fetch(uploadUrl, {
-        method: "POST",
-        body: formData,
-      });
-
-      if (!cloudinaryRes.ok) {
-        const errorJson = await cloudinaryRes.json().catch(() => ({}));
-        throw new Error(errorJson?.error?.message || "Cloudinary upload service failed.");
-      }
-
-      const uploadResult = await cloudinaryRes.json();
-
-      // 4. Attach verified asset metadata to user profile via API
-      const avatarPayload: UpdateAvatarInput = {
-        publicId: uploadResult.public_id,
-        secureUrl: uploadResult.secure_url,
-        width: uploadResult.width,
-        height: uploadResult.height,
-        format: uploadResult.format,
-        bytes: uploadResult.bytes,
-      };
-
-      return profileApi.updateAvatar(avatarPayload);
+      // 2. Upload through backend API (enforces 5 MB limit, MIME & magic bytes before Cloudinary)
+      return profileApi.uploadAvatar(file);
     },
     onSuccess: (updatedProfile) => {
       queryClient.setQueryData(profileKeys.current(), updatedProfile);

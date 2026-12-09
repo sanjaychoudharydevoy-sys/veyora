@@ -7,7 +7,7 @@ Media assets and web typography represent the single largest contributor to page
 Task 18 establishes a standardized, high-performance image and typography delivery pipeline across `@veyora/web` and `@veyora/admin`:
 
 1. **Modern Format Negotiation & Caching**: Configured Next.js 16 image optimization with AVIF and WebP format priority, fine-grained device sizes, and an extended 24-hour cache TTL (`minimumCacheTTL: 86400`) backed by strict origin remote patterns (`res.cloudinary.com`, `images.unsplash.com`, `placehold.co`).
-2. **Visual Loading States with Lucide `Loader2`**: Implemented accessible, spinning `Loader2` loading indicators inside `OptimizedImage` (`role="status"`, `aria-live="polite"`) that gracefully unmount and fade in the image (`opacity-0` to `opacity-100`) upon successful load.
+2. **Visual Loading States with Lucide `Loader`**: Implemented accessible, spinning `Loader` loading indicators inside `OptimizedImage` (`role="status"`, `aria-live="polite"`) that gracefully unmount and fade in the image (`opacity-0` to `opacity-100`) upon successful load.
 3. **Cloudinary Dynamic Optimization Pipeline**: Transparently injects modern transformation parameters (`f_auto,q_auto,w_...,c_limit`) into Cloudinary CDN image URLs on the client/render tier without modifying MongoDB product records, API contracts, or backend database schemas.
 4. **Layout Shift (CLS) Elimination**: Enforced container aspect ratios (`aspect-[4/5]` for luxury apparel cards, `aspect-square` for thumbnails) and Next.js `sizes` attributes across catalog grids and detail dossiers, ensuring zero layout instability during asset decoding.
 5. **Zero-Overhead Font Delivery**:
@@ -27,8 +27,8 @@ flowchart TD
     CompRender --> AspectBox[Aspect-Ratio Container: aspect-4/5 or aspect-square]
 
     AspectBox --> StateCheck{Loading State}
-    StateCheck -->|Pending Load| Spinner[Lucide Loader2 animate-spin Overlay & role=status]
-    StateCheck -->|Decode Complete| Reveal[Unmount Loader2 & Transition opacity-100]
+    StateCheck -->|Pending Load| Spinner[Lucide Loader animate-spin Overlay & role=status]
+    StateCheck -->|Decode Complete| Reveal[Unmount Loader & Transition opacity-100]
     StateCheck -->|Network Error| Fallback[Lucide Package Placeholder & Error State]
 
     AspectBox --> NextImage[Next.js next/image Pipeline]
@@ -43,16 +43,16 @@ flowchart TD
 
 An exhaustive audit of both `apps/web` and `apps/admin` was performed across layouts, routes, and UI components:
 
-| Application | File / Scope                                   | Pattern Used                                                   | Optimization Status                                                                                                                                       |
-| :---------- | :--------------------------------------------- | :------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Web**     | `src/components/ui/optimized-image.tsx`        | Custom `OptimizedImage` & `ProductImage` wrapping `next/image` | **Hardened**: Added Lucide `Loader2` spinning loader (`aria-live="polite"`), Cloudinary `f_auto,q_auto` URL optimization, and smooth opacity transitions. |
-| **Web**     | `src/components/product/product-card.tsx`      | `ProductImage` (`aspect-[4/5]`)                                | **Hardened**: Uses `sizes` string matching 4-column responsive grid; lazy loaded by default.                                                              |
-| **Web**     | `src/app/products/[slug]/product-gallery.tsx`  | `OptimizedImage` with thumb previews                           | **Hardened**: Priority loading on index `0` (main lookbook shot); lazy loading on subsequent gallery thumbs.                                              |
-| **Web**     | `src/components/home/hero-section.tsx`         | Hero Banner (`next/image`)                                     | Configured with `priority={true}` and LCP optimization.                                                                                                   |
-| **Admin**   | `src/components/ui/optimized-image.tsx`        | Custom `OptimizedImage` & `ProductImage`                       | **Hardened**: Matching `Loader2` loader integration, Cloudinary transformation, and thumbnail fallback.                                                   |
-| **Admin**   | `src/app/products/page.tsx` & table components | 48x48 product thumbnails                                       | Aspect-ratio constrained, Cloudinary width scaled (`w_96` for 2x DPR).                                                                                    |
-| **Admin**   | `src/app/products/[id]/product-images.tsx`     | Multi-image media uploader & previews                          | Smooth loading feedback with `Loader2` overlay during Cloudinary uploads and thumbnail previews.                                                          |
-| **Global**  | Monorepo JSX codebases                         | Native `<img>` audit                                           | **Zero raw `<img>` tags found**: 100% of image rendering uses Next.js Image abstractions.                                                                 |
+| Application | File / Scope                                   | Pattern Used                                                   | Optimization Status                                                                                                                                      |
+| :---------- | :--------------------------------------------- | :------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Web**     | `src/components/ui/optimized-image.tsx`        | Custom `OptimizedImage` & `ProductImage` wrapping `next/image` | **Hardened**: Added Lucide `Loader` spinning loader (`aria-live="polite"`), Cloudinary `f_auto,q_auto` URL optimization, and smooth opacity transitions. |
+| **Web**     | `src/components/product/product-card.tsx`      | `ProductImage` (`aspect-[4/5]`)                                | **Hardened**: Uses `sizes` string matching 4-column responsive grid; lazy loaded by default.                                                             |
+| **Web**     | `src/app/products/[slug]/product-gallery.tsx`  | `OptimizedImage` with thumb previews                           | **Hardened**: Priority loading on index `0` (main lookbook shot); lazy loading on subsequent gallery thumbs.                                             |
+| **Web**     | `src/components/home/hero-section.tsx`         | Hero Banner (`next/image`)                                     | Configured with `priority={true}` and LCP optimization.                                                                                                  |
+| **Admin**   | `src/components/ui/optimized-image.tsx`        | Custom `OptimizedImage` & `ProductImage`                       | **Hardened**: Matching `Loader` loader integration, Cloudinary transformation, and thumbnail fallback.                                                   |
+| **Admin**   | `src/app/products/page.tsx` & table components | 48x48 product thumbnails                                       | Aspect-ratio constrained, Cloudinary width scaled (`w_96` for 2x DPR).                                                                                   |
+| **Admin**   | `src/app/products/[id]/product-images.tsx`     | Multi-image media uploader & previews                          | Smooth loading feedback with `Loader` overlay during Cloudinary uploads and thumbnail previews.                                                          |
+| **Global**  | Monorepo JSX codebases                         | Native `<img>` audit                                           | **Zero raw `<img>` tags found**: 100% of image rendering uses Next.js Image abstractions.                                                                |
 
 ---
 
@@ -97,16 +97,16 @@ images: {
 
 ---
 
-## 4. `OptimizedImage` & Lucide `Loader2` Integration
+## 4. `OptimizedImage` & Lucide `Loader` Integration
 
-In compliance with design system guidelines and the explicit requirement to provide visual loading feedback with Lucide's `Loader2` spinner, `OptimizedImage` has been standardized across Web and Admin:
+In compliance with design system guidelines and the explicit requirement to provide visual loading feedback with Lucide's `Loader` spinner, `OptimizedImage` has been standardized across Web and Admin:
 
 ### Visual Loading Architecture:
 
-- While an image is decoding (`loaded === false`), a non-blocking overlay renders a spinning Lucide `Loader2` icon (`lucide-loader-circle animate-spin`).
+- While an image is decoding (`loaded === false`), a non-blocking overlay renders a spinning Lucide `Loader` icon (`lucide-loader-circle animate-spin`).
 - Accessible semantic container with `role="status"` and `aria-live="polite"` announces `"Loading garment image..."` to assistive technologies without interfering with pointer interactions (`pointer-events-none`).
 - When Next.js's underlying image completes decoding and executes `onLoad`, `loaded` switches to `true`:
-  - The `Loader2` container unmounts.
+  - The `Loader` container unmounts.
   - The image smoothly transitions from `opacity-0` to `opacity-100` via Tailwind CSS transition utilities (`transition-all duration-300`).
 - If image network retrieval fails or the source is invalid, a structured fallback container displays a subdued Lucide `Package` icon with `bg-muted/40 text-muted-foreground`.
 
@@ -119,7 +119,7 @@ In compliance with design system guidelines and the explicit requirement to prov
       aria-live="polite"
       className="absolute inset-0 flex items-center justify-center bg-muted/20 backdrop-blur-2xs z-10 pointer-events-none"
     >
-      <Loader2
+      <Loader
         className={cn(
           "animate-spin text-muted-foreground/60",
           fill || (width && Number(width) > 64) ? "h-6 w-6" : "h-4 w-4"
@@ -245,14 +245,14 @@ Comprehensive unit and integration test suites were executed for both applicatio
   - Width and limit constraint validation (`w_800,c_limit`).
   - URL preservation for already transformed Cloudinary URLs.
   - Non-Cloudinary URL safety.
-  - Lucide `Loader2` rendering during loading state with `role="status"` and accessible telemetry.
-  - `Loader2` unmounting and `opacity-100` transition upon load.
+  - Lucide `Loader` rendering during loading state with `role="status"` and accessible telemetry.
+  - `Loader` unmounting and `opacity-100` transition upon load.
   - Fallback `Package` icon rendering on image failure.
   - ProductImage `aspect-[4/5]` layout stability and container reservation.
 - **Admin Image & Font Tests**: `apps/admin/src/test/image-and-font-optimization.test.tsx` (6 tests)
   - Admin `getOptimizedImageUrl` transformation.
   - Table thumbnail width constraints.
-  - Admin `Loader2` spinner rendering with `role="status"`.
+  - Admin `Loader` spinner rendering with `role="status"`.
   - Unmounting and opacity transition on load.
   - Admin fallback Package icon on error.
   - Admin ProductImage aspect ratio preservation.

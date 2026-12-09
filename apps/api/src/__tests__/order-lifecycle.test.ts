@@ -335,6 +335,7 @@ describe("Phase J — Order Management & Lifecycle State Machine Integration Tes
           price: 180,
           quantity: 1,
           subtotal: 180,
+          stockAllocationSource: "inventory",
         },
       ],
       shippingAddress: {

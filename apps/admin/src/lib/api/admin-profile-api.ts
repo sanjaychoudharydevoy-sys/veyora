@@ -7,6 +7,12 @@ export const adminProfileApi = {
 
   updateProfile: (data: UpdateProfileInput) => apiClient.patch<UserProfileDto>("/profile", data),
 
+  uploadAvatar: (file: File) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    return apiClient.post<UserProfileDto>("/profile/avatar", formData);
+  },
+
   getAvatarUploadSignature: () =>
     apiClient.post<AvatarUploadSignatureResponse>("/profile/avatar/upload-signature"),
 
