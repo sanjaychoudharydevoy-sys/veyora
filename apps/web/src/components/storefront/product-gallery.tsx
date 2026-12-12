@@ -60,10 +60,10 @@ export function ProductGallery({
               aria-label={`View image ${idx + 1} of ${allImages.length}`}
               aria-current={activeIndex === idx ? "true" : undefined}
               className={cn(
-                "relative h-16 w-16 shrink-0 overflow-hidden rounded-md border p-0 transition-all lg:h-[74px] lg:w-[74px]",
+                "relative h-16 w-16 shrink-0 overflow-hidden rounded-md border p-0 transition-colors lg:h-18.5 lg:w-18.5",
                 activeIndex === idx
-                  ? "border-primary ring-2 ring-primary/25"
-                  : "border-border/70 opacity-75 hover:opacity-100"
+                  ? "border-foreground  ring-foreground"
+                  : "border-border opacity-75 hover:border-foreground/40 hover:opacity-100"
               )}
             >
               {img.url ? (
@@ -81,7 +81,7 @@ export function ProductGallery({
       )}
 
       <div
-        className="order-1 relative aspect-[4/5] w-full overflow-hidden rounded-md border border-border/70 bg-muted/30 lg:order-2"
+        className="order-1 relative aspect-4/5 w-full overflow-hidden rounded-md border border-border bg-muted/30 lg:order-2"
         role="region"
         aria-roledescription="carousel"
         aria-label="Product image gallery"

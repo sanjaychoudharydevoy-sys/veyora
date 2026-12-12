@@ -1,8 +1,10 @@
+import * as React from "react";
 import { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { ServerApiClientError } from "@/lib/api/server-api-client";
 import { getCachedProductBySlug } from "@/lib/cache/catalog-cache";
 import { ProductDetailsClient } from "./product-details-client";
+import ProductDetailLoading from "./loading";
 import { ProductJsonLd, BreadcrumbJsonLd } from "@/components/storefront/json-ld";
 import { siteConfig, getCanonicalUrl } from "@/config/site";
 
@@ -78,8 +80,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   }
 }
 
-export default async function ProductDetailPage({ params }: PageProps) {
-  const { slug } = await params;
+async function ProductDetailContent({ slug }: { slug: string }) {
   let product;
   try {
     product = await getCachedProductBySlug(slug);
@@ -113,5 +114,15 @@ export default async function ProductDetailPage({ params }: PageProps) {
       <BreadcrumbJsonLd items={breadcrumbs} />
       <ProductDetailsClient initialProduct={product} />
     </>
+  );
+}
+
+export default async function ProductDetailPage({ params }: PageProps) {
+  const { slug } = await params;
+
+  return (
+    <React.Suspense fallback={<ProductDetailLoading />}>
+      <ProductDetailContent slug={slug} />
+    </React.Suspense>
   );
 }

@@ -582,7 +582,7 @@ export function SearchClient() {
                           onClick={() => setShowSuggestions(false)}
                           className="flex items-center gap-2.5 p-1.5 rounded-xl hover:bg-muted/60 transition-colors group"
                         >
-                          <div className="relative h-10 w-10 flex-shrink-0 overflow-hidden rounded-lg bg-muted/40">
+                          <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-muted/40">
                             {p.image ? (
                               <OptimizedImage
                                 src={p.image}
@@ -636,7 +636,7 @@ export function SearchClient() {
         <div className="pt-6 border-t border-border/60">
           <div className="flex flex-col lg:flex-row gap-8">
             {/* Desktop Filters Sidebar */}
-            <aside className="hidden lg:block w-64 flex-shrink-0 space-y-6 bg-card/40 p-5 rounded-2xl border border-border/60 h-fit sticky top-24">
+            <aside className="hidden lg:block w-64 shrink-0 space-y-6 bg-card/40 p-5 rounded-2xl border border-border h-fit sticky top-24">
               <div className="flex items-center justify-between pb-2 border-b border-border/60">
                 <span className="font-semibold text-sm text-foreground flex items-center gap-1.5">
                   <SlidersHorizontal className="h-4 w-4 text-primary" /> Filters

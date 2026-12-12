@@ -10,7 +10,7 @@ export function ProductCardSkeleton({ className }: { className?: string }) {
         className
       )}
     >
-      <Skeleton className="aspect-[4/5] w-full rounded-xl" />
+      <Skeleton className="aspect-4/5 w-full rounded-xl" />
       <div className="space-y-2">
         <Skeleton className="h-3 w-20" />
         <Skeleton className="h-4 w-full" />

@@ -80,13 +80,13 @@ export function ProductAccordion({ attributes = [], sku, className }: ProductAcc
   ];
 
   return (
-    <div className={cn("divide-y divide-border/60 border-y border-border/60", className)}>
+    <div className={cn("border-t border-border", className)}>
       {items.map((item) => {
         const isOpen = openItems.includes(item.id);
         const Icon = item.icon;
 
         return (
-          <div key={item.id} className="py-4">
+          <div key={item.id} className="border-b border-border py-4">
             <Button
               type="button"
               variant="ghost"

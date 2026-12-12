@@ -11,6 +11,7 @@ import { ProductCarouselSection } from "./product-carousel-section";
 import { PromoBannerSection } from "./promo-banner-section";
 import { FlashSaleSection } from "./flash-sale-section";
 import { RecentlyViewedSection } from "./recently-viewed-section";
+import { FeaturedCollectionsCarousel } from "./featured-collections-carousel";
 import {
   CategorySectionShimmer,
   FeaturedBrandsSectionShimmer,
@@ -149,56 +150,12 @@ export function StorefrontHomepageClient({ initialData }: StorefrontHomepageClie
           if (collections.length === 0) return null;
           return (
             <React.Suspense key={section.id} fallback={<FeaturedCollectionsSectionShimmer />}>
-              <section className="py-10 sm:py-14">
-                <Container size="xl">
-                  <div className="mb-6 flex items-end justify-between gap-4">
-                    <div>
-                      {section.eyebrow ? (
-                        <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
-                          {section.eyebrow}
-                        </p>
-                      ) : null}
-                      <h2 className="mt-1 font-heading text-2xl font-bold tracking-tight sm:text-3xl">
-                        {section.title || "Featured Collections"}
-                      </h2>
-                    </div>
-                    <Link href="/collections" className="text-xs font-semibold hover:text-primary">
-                      View All
-                    </Link>
-                  </div>
-                  <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-                    {collections.slice(0, section.limit || 4).map((col) => (
-                      <Link
-                        key={col.id}
-                        href={`/collections/${col.slug}`}
-                        className="group overflow-hidden rounded-2xl border border-border/70 bg-card transition-all hover:-translate-y-0.5 hover:shadow-md"
-                      >
-                        <div className="relative aspect-4/3 w-full bg-muted">
-                          {col.image ? (
-                            <OptimizedImage
-                              src={col.image}
-                              alt={col.name}
-                              fill
-                              sizes="(max-width: 768px) 50vw, 25vw"
-                              className="object-cover object-top transition-transform duration-500 group-hover:scale-105"
-                            />
-                          ) : null}
-                        </div>
-                        <div className="p-3.5">
-                          <p className="truncate text-sm font-semibold text-foreground">
-                            {col.name}
-                          </p>
-                          {col.tagline ? (
-                            <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                              {col.tagline}
-                            </p>
-                          ) : null}
-                        </div>
-                      </Link>
-                    ))}
-                  </div>
-                </Container>
-              </section>
+              <FeaturedCollectionsCarousel
+                collections={collections.slice(0, section.limit || 8)}
+                eyebrow={section.eyebrow}
+                title={section.title || "Featured Collections"}
+                viewAllHref={section.viewAllHref || "/collections"}
+              />
             </React.Suspense>
           );
         }

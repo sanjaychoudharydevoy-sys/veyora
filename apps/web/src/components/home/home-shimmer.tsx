@@ -74,21 +74,22 @@ export function ProductCarouselSectionShimmer({
             <Skeleton className="h-4 w-16" />
           </div>
         </div>
-        <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-          {Array.from({ length: 6 }).map((_, idx) => (
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+          {Array.from({ length: 4 }).map((_, idx) => (
             <div
               key={idx}
               className={cn(
-                "space-y-2.5 rounded-lg border border-border/70 bg-card p-2 sm:space-y-3",
-                idx >= 4 && "hidden sm:block"
+                "space-y-3 rounded-2xl border border-border/70 bg-card p-3",
+                idx >= 2 && "hidden sm:block",
+                idx >= 3 && "sm:hidden lg:block"
               )}
             >
-              <Skeleton className="aspect-3/4 w-full rounded-md" />
-              <Skeleton className="h-3 w-14" />
+              <Skeleton className="aspect-3/4 w-full rounded-xl" />
+              <Skeleton className="h-3 w-16" />
               <Skeleton className="h-4 w-4/5" />
               <div className="flex items-center justify-between pt-1">
-                <Skeleton className="h-4 w-16" />
-                <Skeleton className="h-7 w-7 rounded-full" />
+                <Skeleton className="h-4 w-20" />
+                <Skeleton className="h-8 w-20 rounded-xl" />
               </div>
             </div>
           ))}

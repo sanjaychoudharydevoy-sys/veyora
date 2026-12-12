@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -315,9 +316,23 @@ export function ProductReviews({ productId, productTitle }: ProductReviewsProps)
 
         {/* Reviews List */}
         {isLoading ? (
-          <div className="flex flex-col items-center justify-center py-16 text-muted-foreground">
-            <RefreshCw className="h-6 w-6 animate-spin mb-3 text-primary" />
-            <p className="text-xs font-medium">Curating verified client feedback...</p>
+          <div role="status" aria-busy="true" aria-label="Loading reviews" className="space-y-4">
+            {[1, 2, 3].map((idx) => (
+              <div key={idx} className="space-y-3 rounded-2xl border border-border/60 bg-card p-5">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <Skeleton className="h-9 w-9 rounded-full" />
+                    <div className="space-y-1.5">
+                      <Skeleton className="h-3.5 w-28" />
+                      <Skeleton className="h-3 w-20" />
+                    </div>
+                  </div>
+                  <Skeleton className="h-4 w-24" />
+                </div>
+                <Skeleton className="h-4 w-3/4" />
+                <Skeleton className="h-3.5 w-full" />
+              </div>
+            ))}
           </div>
         ) : reviews.length === 0 ? (
           <div className="text-center py-16 px-4 rounded-3xl border border-dashed border-border/80 bg-muted/20">

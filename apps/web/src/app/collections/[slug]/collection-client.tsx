@@ -67,7 +67,7 @@ export function CollectionClient({ initialCollection }: CollectionClientProps) {
         </nav>
 
         {/* Collection Hero Stage */}
-        <div className="relative overflow-hidden rounded-[32px] border border-border/80 bg-zinc-950 p-8 sm:p-14 text-white shadow-2xl">
+        <div className="relative overflow-hidden rounded-4xl border border-border/80 bg-zinc-950 p-8 sm:p-14 text-white shadow-2xl">
           {activeCollection.image && (
             <OptimizedImage
               src={activeCollection.image}
@@ -78,7 +78,7 @@ export function CollectionClient({ initialCollection }: CollectionClientProps) {
               sizes="100vw"
             />
           )}
-          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black via-black/50 to-black/30" />
+          <div className="pointer-events-none absolute inset-0 bg-linear-to-t from-black via-black/50 to-black/30" />
 
           <div className="relative z-10 max-w-2xl space-y-4">
             <div className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/10 px-3 py-1 font-mono text-[11px] uppercase tracking-widest text-amber-300 backdrop-blur-md">

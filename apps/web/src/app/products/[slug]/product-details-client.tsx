@@ -14,6 +14,8 @@ import { VariantSelector } from "@/components/storefront/variant-selector";
 import { StockBadge } from "@/components/storefront/stock-badge";
 import { WishlistButton } from "@/components/storefront/wishlist-button";
 import { ProductReviews } from "@/components/storefront/product-reviews";
+import { Skeleton } from "@/components/ui/skeleton";
+import { ProductGridSkeleton } from "@/components/ui/skeletons";
 import { useRelatedProducts, useCategories } from "@/hooks/use-catalog";
 import { useUIStore } from "@/stores/ui-store";
 import { useAuthStore } from "@/stores/auth-store";
@@ -253,7 +255,7 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
             </div>
 
             {/* Pricing & Discount */}
-            <div className="rounded-2xl border border-border/70 bg-card p-4 sm:p-5 space-y-1.5">
+            <div className="rounded-2xl border border-border bg-card p-4 sm:p-5 space-y-1.5">
               <div className="flex flex-wrap items-baseline gap-2.5">
                 <span className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground tabular-nums">
                   {formatInr(sellingPrice)}
@@ -395,33 +397,21 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
         </div>
 
         {/* Product Details, Attributes & Reviews */}
-        <section className="mt-14 border-t border-border/70 pt-8" id="reviews-section">
+        <section className="mt-14 pt-4" id="reviews-section">
           <Tabs defaultValue="description" className="w-full">
-            <TabsList className="h-auto w-full justify-start overflow-x-auto rounded-none border-b border-border/70 bg-transparent p-0 gap-2">
-              <TabsTrigger
-                value="description"
-                className="h-11 shrink-0 rounded-none border-b-2 border-transparent px-4 text-xs font-semibold data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-foreground"
-              >
+            <TabsList variant="underline">
+              <TabsTrigger variant="underline" value="description">
                 Description
               </TabsTrigger>
               {product.attributes?.length ? (
-                <TabsTrigger
-                  value="specifications"
-                  className="h-11 shrink-0 rounded-none border-b-2 border-transparent px-4 text-xs font-semibold data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-foreground"
-                >
+                <TabsTrigger variant="underline" value="specifications">
                   Specifications
                 </TabsTrigger>
               ) : null}
-              <TabsTrigger
-                value="care"
-                className="h-11 shrink-0 rounded-none border-b-2 border-transparent px-4 text-xs font-semibold data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-foreground"
-              >
+              <TabsTrigger variant="underline" value="care">
                 Care &amp; Fit
               </TabsTrigger>
-              <TabsTrigger
-                value="reviews"
-                className="h-11 shrink-0 rounded-none border-b-2 border-transparent px-4 text-xs font-semibold data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-foreground"
-              >
+              <TabsTrigger variant="underline" value="reviews">
                 Reviews ({product.reviewCount ?? 0})
               </TabsTrigger>
             </TabsList>
@@ -465,7 +455,9 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
             </TabsContent>
 
             <TabsContent value="reviews" className="pt-6">
-              <ProductReviews productId={product.id} productTitle={product.title} />
+              <React.Suspense fallback={<Skeleton className="h-40 w-full rounded-xl" />}>
+                <ProductReviews productId={product.id} productTitle={product.title} />
+              </React.Suspense>
             </TabsContent>
           </Tabs>
         </section>
@@ -493,14 +485,7 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
           </div>
 
           {relatedLoading ? (
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-              {Array.from({ length: 4 }).map((_, idx) => (
-                <div
-                  key={idx}
-                  className="aspect-[3/4] animate-pulse rounded-2xl border border-border/40 bg-muted"
-                />
-              ))}
-            </div>
+            <ProductGridSkeleton count={4} columns={4} />
           ) : relatedProducts.length > 0 ? (
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
               {relatedProducts.slice(0, 4).map((related) => (
