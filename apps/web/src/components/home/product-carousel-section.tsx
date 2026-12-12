@@ -9,7 +9,7 @@ import { Container } from "@/components/ui/container";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
+import { ProductCarouselSectionShimmer } from "./home-shimmer";
 import {
   Carousel,
   CarouselContent,
@@ -95,26 +95,7 @@ export function ProductCarouselSection({
   };
 
   if (isLoading) {
-    return (
-      <section aria-label={title} className="py-10 sm:py-12">
-        <Container size="xl">
-          <div className="mb-7 space-y-2">
-            <Skeleton className="h-3 w-24" />
-            <Skeleton className="h-7 w-48" />
-          </div>
-          <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-            {Array.from({ length: 6 }).map((_, idx) => (
-              <div key={idx} className="space-y-3 rounded-lg border border-border p-2">
-                <Skeleton className="aspect-3/4 w-full rounded-md" />
-                <Skeleton className="h-4 w-3/4" />
-                <Skeleton className="h-3 w-1/2" />
-                <Skeleton className="h-8 w-full" />
-              </div>
-            ))}
-          </div>
-        </Container>
-      </section>
-    );
+    return <ProductCarouselSectionShimmer label={title} />;
   }
 
   if (isError) {

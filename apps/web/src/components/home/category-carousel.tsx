@@ -6,7 +6,7 @@ import { AlertCircle, ArrowLeft, ArrowRight, RotateCcw } from "lucide-react";
 import type { StorefrontCategory } from "@veyora/types";
 import { Container } from "@/components/ui/container";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
+import { CategorySectionShimmer } from "./home-shimmer";
 import {
   Carousel,
   CarouselContent,
@@ -66,24 +66,7 @@ export function CategoryCarousel({
   }, [api]);
 
   if (isLoading) {
-    return (
-      <section aria-label={title} className="bg-background py-10 sm:py-14">
-        <Container size="xl">
-          <div className="mb-7 space-y-2">
-            <Skeleton className="h-3 w-28" />
-            <Skeleton className="h-7 w-56" />
-          </div>
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-            {Array.from({ length: 6 }).map((_, idx) => (
-              <div key={idx} className="flex flex-col items-center gap-3">
-                <Skeleton className="aspect-square w-full max-w-41 rounded-full" />
-                <Skeleton className="h-4 w-24" />
-              </div>
-            ))}
-          </div>
-        </Container>
-      </section>
-    );
+    return <CategorySectionShimmer label={title} />;
   }
 
   if (isError) {

@@ -11,6 +11,16 @@ import { ProductCarouselSection } from "./product-carousel-section";
 import { PromoBannerSection } from "./promo-banner-section";
 import { FlashSaleSection } from "./flash-sale-section";
 import { RecentlyViewedSection } from "./recently-viewed-section";
+import {
+  CategorySectionShimmer,
+  FeaturedBrandsSectionShimmer,
+  FeaturedCollectionsSectionShimmer,
+  FlashSaleSectionShimmer,
+  HeroSectionShimmer,
+  HomePageShimmer,
+  ProductCarouselSectionShimmer,
+  PromoBannerSectionShimmer,
+} from "./home-shimmer";
 import { OptimizedImage } from "@/components/ui/optimized-image";
 import { storefrontApi } from "@/lib/api/storefront-api";
 import { Container } from "@/components/ui/container";
@@ -32,13 +42,7 @@ export function StorefrontHomepageClient({ initialData }: StorefrontHomepageClie
   }, [data]);
 
   if (isLoading && !data) {
-    return (
-      <div className="pb-12">
-        <HeroCarousel slides={[]} isLoading />
-        <CategoryCarousel categories={[]} isLoading />
-        <ProductCarouselSection title="Popular Picks" products={[]} isLoading />
-      </div>
-    );
+    return <HomePageShimmer />;
   }
 
   if (isError && !data) {
@@ -78,6 +82,8 @@ export function StorefrontHomepageClient({ initialData }: StorefrontHomepageClie
     data.heroSlides.length > 0 ||
     data.categories.length > 0 ||
     data.promotionalBanners.length > 0 ||
+    (data.featuredCollections?.length ?? 0) > 0 ||
+    (data.featuredBrands?.length ?? 0) > 0 ||
     Object.values(data.productSections).some((list) => list.length > 0);
 
   if (!hasAnyContent) {
@@ -115,18 +121,26 @@ export function StorefrontHomepageClient({ initialData }: StorefrontHomepageClie
 
       {orderedSections.map((section) => {
         if (section.type === "hero") {
-          return <HeroCarousel key={section.id} slides={data.heroSlides} />;
+          return (
+            <React.Suspense key={section.id} fallback={<HeroSectionShimmer />}>
+              <HeroCarousel slides={data.heroSlides} />
+            </React.Suspense>
+          );
         }
 
         if (section.type === "categories") {
           return (
-            <CategoryCarousel
+            <React.Suspense
               key={section.id}
-              categories={data.categories}
-              eyebrow={section.eyebrow}
-              title={section.title}
-              viewAllHref={section.viewAllHref}
-            />
+              fallback={<CategorySectionShimmer label={section.title} />}
+            >
+              <CategoryCarousel
+                categories={data.categories}
+                eyebrow={section.eyebrow}
+                title={section.title}
+                viewAllHref={section.viewAllHref}
+              />
+            </React.Suspense>
           );
         }
 
@@ -134,54 +148,58 @@ export function StorefrontHomepageClient({ initialData }: StorefrontHomepageClie
           const collections = data.featuredCollections || [];
           if (collections.length === 0) return null;
           return (
-            <section key={section.id} className="py-10 sm:py-14">
-              <Container size="xl">
-                <div className="mb-6 flex items-end justify-between gap-4">
-                  <div>
-                    {section.eyebrow ? (
-                      <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
-                        {section.eyebrow}
-                      </p>
-                    ) : null}
-                    <h2 className="mt-1 font-heading text-2xl font-bold tracking-tight sm:text-3xl">
-                      {section.title || "Featured Collections"}
-                    </h2>
-                  </div>
-                  <Link href="/collections" className="text-xs font-semibold hover:text-primary">
-                    View All
-                  </Link>
-                </div>
-                <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-                  {collections.slice(0, section.limit || 4).map((col) => (
-                    <Link
-                      key={col.id}
-                      href={`/collections/${col.slug}`}
-                      className="group overflow-hidden rounded-2xl border border-border/70 bg-card transition-all hover:-translate-y-0.5 hover:shadow-md"
-                    >
-                      <div className="relative aspect-4/3 w-full bg-muted">
-                        {col.image ? (
-                          <OptimizedImage
-                            src={col.image}
-                            alt={col.name}
-                            fill
-                            sizes="(max-width: 768px) 50vw, 25vw"
-                            className="object-cover object-top transition-transform duration-500 group-hover:scale-105"
-                          />
-                        ) : null}
-                      </div>
-                      <div className="p-3.5">
-                        <p className="truncate text-sm font-semibold text-foreground">{col.name}</p>
-                        {col.tagline ? (
-                          <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                            {col.tagline}
-                          </p>
-                        ) : null}
-                      </div>
+            <React.Suspense key={section.id} fallback={<FeaturedCollectionsSectionShimmer />}>
+              <section className="py-10 sm:py-14">
+                <Container size="xl">
+                  <div className="mb-6 flex items-end justify-between gap-4">
+                    <div>
+                      {section.eyebrow ? (
+                        <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
+                          {section.eyebrow}
+                        </p>
+                      ) : null}
+                      <h2 className="mt-1 font-heading text-2xl font-bold tracking-tight sm:text-3xl">
+                        {section.title || "Featured Collections"}
+                      </h2>
+                    </div>
+                    <Link href="/collections" className="text-xs font-semibold hover:text-primary">
+                      View All
                     </Link>
-                  ))}
-                </div>
-              </Container>
-            </section>
+                  </div>
+                  <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+                    {collections.slice(0, section.limit || 4).map((col) => (
+                      <Link
+                        key={col.id}
+                        href={`/collections/${col.slug}`}
+                        className="group overflow-hidden rounded-2xl border border-border/70 bg-card transition-all hover:-translate-y-0.5 hover:shadow-md"
+                      >
+                        <div className="relative aspect-4/3 w-full bg-muted">
+                          {col.image ? (
+                            <OptimizedImage
+                              src={col.image}
+                              alt={col.name}
+                              fill
+                              sizes="(max-width: 768px) 50vw, 25vw"
+                              className="object-cover object-top transition-transform duration-500 group-hover:scale-105"
+                            />
+                          ) : null}
+                        </div>
+                        <div className="p-3.5">
+                          <p className="truncate text-sm font-semibold text-foreground">
+                            {col.name}
+                          </p>
+                          {col.tagline ? (
+                            <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                              {col.tagline}
+                            </p>
+                          ) : null}
+                        </div>
+                      </Link>
+                    ))}
+                  </div>
+                </Container>
+              </section>
+            </React.Suspense>
           );
         }
 
@@ -189,76 +207,80 @@ export function StorefrontHomepageClient({ initialData }: StorefrontHomepageClie
           const brands = data.featuredBrands || [];
           if (brands.length === 0) return null;
           return (
-            <section
-              key={section.id}
-              className="py-10 sm:py-12 border-y border-border/50 bg-muted/20"
-            >
-              <Container size="xl">
-                <div className="mb-6">
-                  {section.eyebrow ? (
-                    <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
-                      {section.eyebrow}
-                    </p>
-                  ) : null}
-                  <h2 className="mt-1 font-heading text-2xl font-bold tracking-tight">
-                    {section.title || "Featured Ateliers"}
-                  </h2>
-                </div>
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-6">
-                  {brands.slice(0, section.limit || 6).map((brand) => (
-                    <Link
-                      key={brand.id}
-                      href={`/shop?brand=${encodeURIComponent(brand.slug)}`}
-                      className="flex flex-col items-center justify-center gap-2 rounded-xl border border-border/70 bg-card p-4 text-center hover:border-primary/40 transition-colors"
-                    >
-                      {brand.logo ? (
-                        <OptimizedImage
-                          src={brand.logo}
-                          alt={brand.name}
-                          width={48}
-                          height={48}
-                          className="h-10 w-10 rounded-full object-cover"
-                        />
-                      ) : null}
-                      <span className="text-xs font-semibold text-foreground">{brand.name}</span>
-                    </Link>
-                  ))}
-                </div>
-              </Container>
-            </section>
+            <React.Suspense key={section.id} fallback={<FeaturedBrandsSectionShimmer />}>
+              <section className="py-10 sm:py-12 border-y border-border/50 bg-muted/20">
+                <Container size="xl">
+                  <div className="mb-6">
+                    {section.eyebrow ? (
+                      <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
+                        {section.eyebrow}
+                      </p>
+                    ) : null}
+                    <h2 className="mt-1 font-heading text-2xl font-bold tracking-tight">
+                      {section.title || "Featured Ateliers"}
+                    </h2>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-6">
+                    {brands.slice(0, section.limit || 6).map((brand) => (
+                      <Link
+                        key={brand.id}
+                        href={`/shop?brand=${encodeURIComponent(brand.slug)}`}
+                        className="flex flex-col items-center justify-center gap-2 rounded-xl border border-border/70 bg-card p-4 text-center hover:border-primary/40 transition-colors"
+                      >
+                        {brand.logo ? (
+                          <OptimizedImage
+                            src={brand.logo}
+                            alt={brand.name}
+                            width={48}
+                            height={48}
+                            className="h-10 w-10 rounded-full object-cover"
+                          />
+                        ) : null}
+                        <span className="text-xs font-semibold text-foreground">{brand.name}</span>
+                      </Link>
+                    ))}
+                  </div>
+                </Container>
+              </section>
+            </React.Suspense>
           );
         }
 
         if (section.type === "flash-sale") {
           return (
-            <FlashSaleSection
-              key={section.id}
-              flashSale={data.activeFlashSale}
-              eyebrow={section.eyebrow}
-              title={section.title}
-              viewAllHref={section.viewAllHref}
-            />
+            <React.Suspense key={section.id} fallback={<FlashSaleSectionShimmer />}>
+              <FlashSaleSection
+                flashSale={data.activeFlashSale}
+                eyebrow={section.eyebrow}
+                title={section.title}
+                viewAllHref={section.viewAllHref}
+              />
+            </React.Suspense>
           );
         }
 
         if (section.type === "promotional-banner") {
           return (
-            <PromoBannerSection
-              key={section.id}
-              banners={data.promotionalBanners}
-              benefits={data.trustBenefits}
-            />
+            <React.Suspense key={section.id} fallback={<PromoBannerSectionShimmer />}>
+              <PromoBannerSection banners={data.promotionalBanners} benefits={data.trustBenefits} />
+            </React.Suspense>
           );
         }
 
         if (section.type === "recently-viewed") {
           return (
-            <RecentlyViewedSection
+            <React.Suspense
               key={section.id}
-              eyebrow={section.eyebrow}
-              title={section.title}
-              limit={section.limit || 8}
-            />
+              fallback={
+                <ProductCarouselSectionShimmer label={section.title || "Recently Viewed"} />
+              }
+            >
+              <RecentlyViewedSection
+                eyebrow={section.eyebrow}
+                title={section.title}
+                limit={section.limit || 8}
+              />
+            </React.Suspense>
           );
         }
 
@@ -272,14 +294,20 @@ export function StorefrontHomepageClient({ initialData }: StorefrontHomepageClie
           const products = data.productSections[section.id] || [];
           if (products.length === 0) return null;
           return (
-            <ProductCarouselSection
+            <React.Suspense
               key={section.id}
-              eyebrow={section.eyebrow}
-              title={section.title || "Featured Collection"}
-              products={products}
-              viewAllHref={section.viewAllHref}
-              showArrows
-            />
+              fallback={
+                <ProductCarouselSectionShimmer label={section.title || "Featured Collection"} />
+              }
+            >
+              <ProductCarouselSection
+                eyebrow={section.eyebrow}
+                title={section.title || "Featured Collection"}
+                products={products}
+                viewAllHref={section.viewAllHref}
+                showArrows
+              />
+            </React.Suspense>
           );
         }
 

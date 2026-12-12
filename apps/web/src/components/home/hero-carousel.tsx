@@ -5,7 +5,7 @@ import Link from "next/link";
 import { AlertCircle, ArrowRight, RotateCcw } from "lucide-react";
 import type { HeroSlide } from "@veyora/types";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
+import { HeroSectionShimmer } from "./home-shimmer";
 import {
   Carousel,
   CarouselContent,
@@ -77,19 +77,7 @@ export function HeroCarousel({
   }, [api, activeSlides.length, isPaused]);
 
   if (isLoading) {
-    return (
-      <section aria-label="Loading featured campaigns" className="border-none bg-background">
-        <div className="mx-auto grid min-h-105 max-w-350 grid-cols-1 items-center gap-8 px-6 py-12 sm:px-10 lg:min-h-120 lg:grid-cols-2 lg:px-16">
-          <div className="space-y-4">
-            <Skeleton className="h-3 w-36" />
-            <Skeleton className="h-12 w-3/4" />
-            <Skeleton className="h-4 w-full max-w-md" />
-            <Skeleton className="h-11 w-36 rounded-md" />
-          </div>
-          <Skeleton className="h-70 w-full rounded-xl lg:h-95" />
-        </div>
-      </section>
-    );
+    return <HeroSectionShimmer />;
   }
 
   if (isError) {
