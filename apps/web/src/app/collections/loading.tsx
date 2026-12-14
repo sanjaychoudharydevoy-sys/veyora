@@ -31,9 +31,9 @@ export default function CollectionsListLoading() {
           {[1, 2, 3, 4, 5, 6].map((idx) => (
             <div
               key={idx}
-              className="group overflow-hidden rounded-3xl border border-border/40 bg-card p-4 space-y-4 shadow-xs"
+              className="group overflow-hidden rounded-3xl border border-border bg-card p-4 space-y-4"
             >
-              <Skeleton className="aspect-[4/3] w-full rounded-2xl" />
+              <Skeleton className="aspect-4/3 w-full rounded-2xl" />
               <div className="space-y-2 p-2">
                 <Skeleton className="h-3.5 w-20 rounded-md" />
                 <Skeleton className="h-6 w-48 rounded-lg" />

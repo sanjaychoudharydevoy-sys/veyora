@@ -230,8 +230,10 @@ export function VariantSelector({
                   aria-label={`Size: ${size}${isSelected ? ", selected" : ""}${isOutOfStock ? " (out of stock)" : ""}`}
                   aria-checked={isSelected}
                   className={cn(
-                    "rounded-xl px-4 py-2 text-xs font-semibold tracking-tight transition-all",
-                    isSelected ? "shadow-xs" : "hover:border-foreground/40 hover:bg-accent/40",
+                    "rounded-xl px-4 py-2 text-xs font-semibold tracking-tight transition-colors",
+                    isSelected
+                      ? "border-primary"
+                      : "border-border hover:border-foreground/40 hover:bg-accent/40",
                     isOutOfStock &&
                       "cursor-not-allowed border-dashed bg-muted/20 text-muted-foreground line-through opacity-50"
                   )}

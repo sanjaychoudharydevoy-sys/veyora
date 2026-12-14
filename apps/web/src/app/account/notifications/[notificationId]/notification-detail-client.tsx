@@ -144,155 +144,157 @@ export function NotificationDetailClient({ notificationId }: NotificationDetailC
               const targetUrl = resolveNotificationTargetUrl(notification);
 
               return (
-                <div className="rounded-3xl border border-border/80 bg-card/60 shadow-xl overflow-hidden divide-y divide-border/60">
-                  {/* Header */}
-                  <div className="p-6 md:p-8 space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-4">
-                      <div className="flex items-center gap-3">
-                        <div
-                          className={cn(
-                            "h-12 w-12 rounded-2xl flex items-center justify-center shrink-0 border border-border/40",
-                            style.iconBgClass,
-                            style.iconColorClass
-                          )}
-                        >
-                          <Icon className="h-6 w-6" />
-                        </div>
-                        <div>
-                          <Badge
-                            variant="outline"
+                <div className="rounded-3xl border border-border bg-card/60 overflow-hidden">
+                  <div className="divide-y divide-border">
+                    {/* Header */}
+                    <div className="p-6 md:p-8 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-4">
+                        <div className="flex items-center gap-3">
+                          <div
                             className={cn(
-                              "text-[10px] px-2 py-0.5 font-bold uppercase tracking-wider",
-                              style.badgeClass
+                              "h-12 w-12 rounded-2xl flex items-center justify-center shrink-0 border border-border/40",
+                              style.iconBgClass,
+                              style.iconColorClass
                             )}
                           >
-                            {style.badgeLabel}
-                          </Badge>
-                          <h1 className="font-serif text-xl md:text-2xl font-bold tracking-tight text-foreground mt-1">
-                            {notification.title}
-                          </h1>
+                            <Icon className="h-6 w-6" />
+                          </div>
+                          <div>
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                "text-[10px] px-2 py-0.5 font-bold uppercase tracking-wider",
+                                style.badgeClass
+                              )}
+                            >
+                              {style.badgeLabel}
+                            </Badge>
+                            <h1 className="font-serif text-xl md:text-2xl font-bold tracking-tight text-foreground mt-1">
+                              {notification.title}
+                            </h1>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          {notification.isRead ? (
+                            <Badge
+                              variant="outline"
+                              className="bg-muted text-muted-foreground border-border/60 text-xs px-2.5 py-1 flex items-center gap-1.5"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                              <span>Read</span>
+                            </Badge>
+                          ) : (
+                            <Badge
+                              variant="outline"
+                              className="bg-primary/10 text-primary border-primary/20 text-xs px-2.5 py-1"
+                            >
+                              Unread
+                            </Badge>
+                          )}
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        {notification.isRead ? (
-                          <Badge
-                            variant="outline"
-                            className="bg-muted text-muted-foreground border-border/60 text-xs px-2.5 py-1 flex items-center gap-1.5"
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                            <span>Read</span>
-                          </Badge>
-                        ) : (
-                          <Badge
-                            variant="outline"
-                            className="bg-primary/10 text-primary border-primary/20 text-xs px-2.5 py-1"
-                          >
-                            Unread
-                          </Badge>
-                        )}
+                      <div className="flex items-center gap-2 text-xs text-muted-foreground font-mono">
+                        <Calendar className="h-3.5 w-3.5" />
+                        <span>{formattedDate}</span>
+                        <span>•</span>
+                        <span>({timeAgo})</span>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 text-xs text-muted-foreground font-mono">
-                      <Calendar className="h-3.5 w-3.5" />
-                      <span>{formattedDate}</span>
-                      <span>•</span>
-                      <span>({timeAgo})</span>
-                    </div>
-                  </div>
+                    {/* Message Body */}
+                    <div className="p-6 md:p-8 space-y-6">
+                      <div className="rounded-2xl bg-muted/30 p-5 md:p-6 border border-border/40">
+                        <p className="text-sm md:text-base text-foreground leading-relaxed whitespace-pre-line">
+                          {notification.message}
+                        </p>
+                      </div>
 
-                  {/* Message Body */}
-                  <div className="p-6 md:p-8 space-y-6">
-                    <div className="rounded-2xl bg-muted/30 p-5 md:p-6 border border-border/40">
-                      <p className="text-sm md:text-base text-foreground leading-relaxed whitespace-pre-line">
-                        {notification.message}
-                      </p>
-                    </div>
-
-                    {/* Related Entity Context (Orders, Shipments, Account) */}
-                    {Boolean(
-                      metaData.orderNumber || metaData.orderId || metaData.trackingNumber
-                    ) && (
-                      <div className="rounded-2xl border border-border/60 bg-card p-5 space-y-3">
-                        <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                          Related Atelier Reference
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-4">
-                          <div className="space-y-1">
-                            {Boolean(metaData.orderNumber || metaData.orderId) && (
-                              <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                                <Package className="h-4 w-4 text-primary" />
-                                <span>
-                                  Order #{String(metaData.orderNumber || metaData.orderId)}
-                                </span>
-                              </div>
-                            )}
-
-                            {Boolean(metaData.trackingNumber) && (
-                              <div className="flex items-center gap-2 text-xs text-muted-foreground font-mono">
-                                <Truck className="h-3.5 w-3.5" />
-                                <span>AWB Dispatch: {String(metaData.trackingNumber)}</span>
-                              </div>
-                            )}
+                      {/* Related Entity Context (Orders, Shipments, Account) */}
+                      {Boolean(
+                        metaData.orderNumber || metaData.orderId || metaData.trackingNumber
+                      ) && (
+                        <div className="rounded-2xl border border-border/60 bg-card p-5 space-y-3">
+                          <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                            Related Atelier Reference
                           </div>
 
-                          <Button
-                            asChild
-                            variant="default"
-                            size="sm"
-                            className="rounded-xl text-xs gap-1.5"
-                          >
-                            <Link href={targetUrl}>
-                              <span>View Associated Record</span>
-                              <ExternalLink className="h-3.5 w-3.5" />
-                            </Link>
-                          </Button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
+                          <div className="flex flex-wrap items-center justify-between gap-4">
+                            <div className="space-y-1">
+                              {Boolean(metaData.orderNumber || metaData.orderId) && (
+                                <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                                  <Package className="h-4 w-4 text-primary" />
+                                  <span>
+                                    Order #{String(metaData.orderNumber || metaData.orderId)}
+                                  </span>
+                                </div>
+                              )}
 
-                  {/* Action Bar */}
-                  <div className="p-6 md:p-8 bg-muted/20 flex flex-wrap items-center justify-between gap-4">
-                    <div className="flex items-center gap-2">
-                      {!notification.isRead ? (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => markAsRead(notification.id)}
-                          className="rounded-xl text-xs h-9 gap-1.5"
-                        >
-                          <Check className="h-3.5 w-3.5 text-emerald-500" />
-                          <span>Mark as Read</span>
-                        </Button>
-                      ) : (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => markAsUnread(notification.id)}
-                          className="rounded-xl text-xs h-9 gap-1.5"
-                        >
-                          <span className="h-2 w-2 rounded-full border border-current" />
-                          <span>Mark as Unread</span>
-                        </Button>
+                              {Boolean(metaData.trackingNumber) && (
+                                <div className="flex items-center gap-2 text-xs text-muted-foreground font-mono">
+                                  <Truck className="h-3.5 w-3.5" />
+                                  <span>AWB Dispatch: {String(metaData.trackingNumber)}</span>
+                                </div>
+                              )}
+                            </div>
+
+                            <Button
+                              asChild
+                              variant="default"
+                              size="sm"
+                              className="rounded-xl text-xs gap-1.5"
+                            >
+                              <Link href={targetUrl}>
+                                <span>View Associated Record</span>
+                                <ExternalLink className="h-3.5 w-3.5" />
+                              </Link>
+                            </Button>
+                          </div>
+                        </div>
                       )}
                     </div>
 
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={handleDelete}
-                      disabled={isDeleting}
-                      className="rounded-xl text-xs h-9 gap-1.5 text-destructive hover:bg-destructive/10"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>Delete Notice</span>
-                    </Button>
+                    {/* Action Bar */}
+                    <div className="p-6 md:p-8 bg-muted/20 flex flex-wrap items-center justify-between gap-4">
+                      <div className="flex items-center gap-2">
+                        {!notification.isRead ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => markAsRead(notification.id)}
+                            className="rounded-xl text-xs h-9 gap-1.5"
+                          >
+                            <Check className="h-3.5 w-3.5 text-emerald-500" />
+                            <span>Mark as Read</span>
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => markAsUnread(notification.id)}
+                            className="rounded-xl text-xs h-9 gap-1.5"
+                          >
+                            <span className="h-2 w-2 rounded-full border border-current" />
+                            <span>Mark as Unread</span>
+                          </Button>
+                        )}
+                      </div>
+
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={handleDelete}
+                        disabled={isDeleting}
+                        className="rounded-xl text-xs h-9 gap-1.5 text-destructive hover:bg-destructive/10"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Delete Notice</span>
+                      </Button>
+                    </div>
                   </div>
                 </div>
               );

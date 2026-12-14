@@ -26,7 +26,7 @@ export default function ShopLoading() {
         <div className="grid grid-cols-2 gap-x-4 gap-y-8 sm:grid-cols-3 lg:grid-cols-4">
           {[1, 2, 3, 4, 5, 6, 7, 8].map((card) => (
             <div key={card} className="space-y-3">
-              <Skeleton className="aspect-[3/4] w-full rounded-2xl" />
+              <Skeleton className="aspect-3/4 w-full rounded-2xl" />
               <div className="space-y-1.5 pt-1">
                 <Skeleton className="h-3.5 w-24 rounded-md" />
                 <Skeleton className="h-4 w-40 rounded-md" />

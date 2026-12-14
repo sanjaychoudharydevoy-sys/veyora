@@ -3,13 +3,12 @@ import { cn } from "@/lib/utils";
 import { cva, type VariantProps } from "class-variance-authority";
 
 const cardVariants = cva(
-  "border border-border bg-card text-card-foreground transition-[border-color,box-shadow,transform] duration-200",
+  "border border-border bg-card text-card-foreground transition-[border-color,transform] duration-200",
   {
     variants: {
       variant: {
-        default: "rounded-lg shadow-sm",
-        product:
-          "rounded-lg overflow-hidden hover:border-foreground/20 hover:shadow-[0_16px_32px_-16px_hsl(var(--foreground)/0.16)]",
+        default: "rounded-lg",
+        product: "rounded-lg overflow-hidden hover:border-foreground/30",
         editorial: "rounded-xl overflow-hidden",
         collection: "rounded-lg overflow-hidden",
       },

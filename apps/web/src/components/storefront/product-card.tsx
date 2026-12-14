@@ -7,8 +7,12 @@ import { OptimizedImage } from "@/components/ui/optimized-image";
 import { StockBadge } from "./stock-badge";
 import { WishlistButton } from "./wishlist-button";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import { ArrowUpRight, Star, Sparkles } from "lucide-react";
+import { ArrowUpRight, ShoppingBag, Star, Sparkles } from "lucide-react";
+import { toast } from "sonner";
+import { useCartStore } from "@/stores/cart-store";
+import { useUIStore } from "@/stores/ui-store";
 
 interface ProductCardProps {
   product: Product;
@@ -26,6 +30,8 @@ export function ProductCard({
   const defaultImage = product.images?.[0]?.url || "";
   const [activeImage, setActiveImage] = React.useState<string>(defaultImage);
   const [activeColor, setActiveColor] = React.useState<string | null>(null);
+  const addItem = useCartStore((s) => s.addItem);
+  const setCartDrawerOpen = useUIStore((s) => s.setCartDrawerOpen);
 
   React.useEffect(() => {
     setActiveImage(product.images?.[0]?.url || "");
@@ -40,6 +46,45 @@ export function ProductCard({
       ? `-${product.discount!.value}%`
       : `-₹${product.discount!.value}`
     : null;
+
+  const isOutOfStock = Boolean(product.trackQuantity && product.stock <= 0);
+
+  const handleAddToCart = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (isOutOfStock) {
+      toast.error(`${product.title} is currently out of stock`);
+      return;
+    }
+
+    const matchedVariant =
+      (activeColor
+        ? product.variants?.find((v) => v.color?.toLowerCase() === activeColor.toLowerCase())
+        : undefined) || product.variants?.[0];
+
+    const variantId = matchedVariant?.id || matchedVariant?.sku || "default";
+    const unitPrice = isDiscounted
+      ? (product.effectivePrice ?? matchedVariant?.price ?? product.price)
+      : (matchedVariant?.price ?? product.price);
+
+    addItem({
+      id: `${product.id}-${variantId}`,
+      productId: product.id,
+      slug: product.slug,
+      title: product.title,
+      price: unitPrice,
+      compareAtPrice: isDiscounted ? product.price : undefined,
+      image: matchedVariant?.image || activeImage || defaultImage,
+      color: matchedVariant?.color || activeColor || undefined,
+      size: matchedVariant?.size,
+      sku: matchedVariant?.sku || product.sku,
+      maxStock: matchedVariant?.stock ?? (product.trackQuantity ? product.stock : 99),
+    });
+
+    toast.success(`${product.title} added to cart`);
+    setCartDrawerOpen?.(true);
+  };
 
   // Extract distinct colors
   const colorVariants = React.useMemo(() => {
@@ -114,7 +159,7 @@ export function ProductCard({
   return (
     <article
       className={cn(
-        "group relative flex flex-col overflow-hidden rounded-lg border border-border/70 bg-card transition-[border-color,box-shadow,transform] duration-300 ease-out hover:-translate-y-0.5 hover:border-foreground/20 hover:shadow-[0_16px_32px_-16px_hsl(var(--foreground)/0.16)]",
+        "group relative flex flex-col overflow-hidden rounded-lg border border-border bg-card transition-[border-color,transform] duration-300 ease-out hover:-translate-y-0.5 hover:border-foreground/30",
         className
       )}
     >
@@ -122,7 +167,7 @@ export function ProductCard({
       <div className="relative p-2 pb-0">
         <Link
           href={`/products/${product.slug}`}
-          className="relative block aspect-[4/5.2] w-full overflow-hidden rounded-md bg-muted/50 ring-1 ring-inset ring-black/[0.04] dark:ring-white/[0.06]"
+          className="relative block aspect-[4/5.2] w-full overflow-hidden rounded-md bg-muted/50 ring-1 ring-inset ring-black/4 dark:ring-white/6"
         >
           {activeImage ? (
             <OptimizedImage
@@ -134,7 +179,7 @@ export function ProductCard({
               sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 25vw"
             />
           ) : (
-            <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-muted to-muted/30 p-6 text-center">
+            <div className="flex h-full w-full items-center justify-center bg-linear-to-br from-muted to-muted/30 p-6 text-center">
               <span className="font-mono text-xs uppercase tracking-widest text-muted-foreground">
                 {product.title}
               </span>
@@ -142,27 +187,34 @@ export function ProductCard({
           )}
 
           {/* Subtle Top Vignette for Badges */}
-          <div className="pointer-events-none absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-black/25 to-transparent opacity-60" />
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-20 bg-linear-to-b from-black/25 to-transparent opacity-60" />
 
           {/* Badges */}
           <div className="absolute left-3 top-3 z-10 flex flex-wrap items-center gap-1.5">
             {product.tags?.includes("festive") || product.tags?.includes("featured") ? (
-              <span className="inline-flex items-center gap-1 rounded-full border border-white/20 bg-zinc-950/75 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-white backdrop-blur-md">
-                <Sparkles className="h-2.5 w-2.5 text-amber-400" />
+              <Badge
+                variant="default"
+                className="gap-1 border-white/15 bg-zinc-950/80 text-[10px] uppercase tracking-wider text-white backdrop-blur-md hover:bg-zinc-950/90 dark:border-white/20"
+              >
+                <Sparkles className="h-2.5 w-2.5 text-amber-400" aria-hidden="true" />
                 Festive Edit
-              </span>
+              </Badge>
             ) : null}
             {discountLabel && (
-              <span className="inline-flex items-center rounded-full border border-white/20 bg-white/95 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-zinc-950 shadow-xs backdrop-blur-md tabular-nums">
+              <Badge
+                variant="outline"
+                className="border-border bg-background/90 text-[10px] font-bold uppercase tracking-wider text-foreground backdrop-blur-md tabular-nums"
+              >
                 {discountLabel}
-              </span>
+              </Badge>
             )}
           </div>
 
           {/* Wishlist Heart Button */}
           <WishlistButton
             productId={product.id}
-            className="absolute right-3 top-3 z-10 h-8 w-8 rounded-full border border-white/20 bg-black/40 text-white backdrop-blur-md transition-all duration-300 hover:scale-110 hover:bg-black/60"
+            surface="overlay"
+            className="absolute right-3 top-3 z-10"
           />
 
           {/* Quick View Floating Pill (Hover on Desktop) */}
@@ -181,7 +233,7 @@ export function ProductCard({
       <div className="flex flex-1 flex-col p-4 sm:p-5">
         {/* Category & Rating */}
         <div className="flex items-center justify-between gap-2">
-          <span className="font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-muted-foreground truncate max-w-[150px]">
+          <span className="font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-muted-foreground truncate max-w-37.5">
             {categoryName || "Handcrafted Couture"}
           </span>
           {typeof product.averageRating === "number" && product.averageRating > 0 ? (
@@ -201,7 +253,7 @@ export function ProductCard({
         </h3>
 
         {/* Sizes Preview or Color Swatches */}
-        <div className="mt-2.5 flex min-h-[22px] items-center justify-between">
+        <div className="mt-2.5 flex min-h-5.5 items-center justify-between">
           {colorVariants.length > 0 ? (
             <div className="flex items-center gap-2">
               <div className="flex items-center gap-1.5">
@@ -237,7 +289,7 @@ export function ProductCard({
                 })}
               </div>
               {activeColor && (
-                <span className="text-[11px] text-muted-foreground truncate max-w-[90px]">
+                <span className="text-[11px] text-muted-foreground truncate max-w-22.5">
                   {activeColor}
                 </span>
               )}
@@ -253,15 +305,22 @@ export function ProductCard({
         </div>
 
         {/* Pricing & Stock Telemetry */}
-        <div className="mt-4 flex items-center justify-between border-t border-border/50 pt-3.5">
-          <div className="flex items-baseline gap-2 tabular-nums">
+        <div className="mt-4 flex items-center justify-between gap-2 border-t border-border/50 pt-3.5">
+          <div className="flex flex-wrap items-baseline gap-1.5 tabular-nums">
             <span className="text-base font-bold tracking-tight text-foreground">
               ₹{sellingPrice.toFixed(2)}
             </span>
             {isDiscounted && (
-              <span className="text-xs font-normal text-muted-foreground line-through">
-                ₹{product.price.toFixed(2)}
-              </span>
+              <>
+                <span className="text-xs font-normal text-muted-foreground line-through">
+                  ₹{product.price.toFixed(2)}
+                </span>
+                {discountLabel ? (
+                  <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                    ({discountLabel.replace("-", "")} OFF)
+                  </span>
+                ) : null}
+              </>
             )}
           </div>
 
@@ -271,6 +330,19 @@ export function ProductCard({
             showTextDetail={false}
           />
         </div>
+
+        {/* Add to Cart CTA */}
+        <Button
+          type="button"
+          size="sm"
+          variant={isOutOfStock ? "secondary" : "default"}
+          disabled={isOutOfStock}
+          onClick={handleAddToCart}
+          className="mt-3 w-full gap-2 rounded-lg text-xs font-semibold transition-transform duration-150 active:scale-[0.99]"
+        >
+          <ShoppingBag className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{isOutOfStock ? "Out of Stock" : "Add to Cart"}</span>
+        </Button>
       </div>
     </article>
   );

@@ -4,7 +4,7 @@ import type { PromotionalBanner, TrustBenefit } from "@veyora/types";
 import { Container } from "@/components/ui/container";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Skeleton } from "@/components/ui/skeleton";
+import { PromoBannerSectionShimmer } from "./home-shimmer";
 import { OptimizedImage } from "@/components/ui/optimized-image";
 import { cn } from "@/lib/utils";
 
@@ -29,13 +29,7 @@ export function PromoBannerSection({
   isLoading = false,
 }: PromoBannerSectionProps) {
   if (isLoading) {
-    return (
-      <section aria-label="Promotional campaign" className="py-6 sm:py-8">
-        <Container size="xl">
-          <Skeleton className="h-65 w-full rounded-xl" />
-        </Container>
-      </section>
-    );
+    return <PromoBannerSectionShimmer />;
   }
 
   const primaryBanner = banners

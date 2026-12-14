@@ -112,7 +112,7 @@ export default async function CollectionsPage() {
                   href={`/collections/${c.slug}`}
                   className="group relative flex flex-col overflow-hidden rounded-3xl border border-border/60 bg-card hover:border-primary/40 transition-all duration-300 hover:shadow-xl hover:-translate-y-1"
                 >
-                  <div className="relative aspect-[4/5] w-full overflow-hidden bg-muted/30">
+                  <div className="relative aspect-4/5 w-full overflow-hidden bg-muted/30">
                     {c.image ? (
                       <OptimizedImage
                         src={c.image}
@@ -122,13 +122,13 @@ export default async function CollectionsPage() {
                         sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
                       />
                     ) : (
-                      <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-muted/60 to-muted">
+                      <div className="flex h-full w-full items-center justify-center bg-linear-to-br from-muted/60 to-muted">
                         <span className="font-mono text-sm tracking-widest text-muted-foreground uppercase">
                           Veyora Atelier
                         </span>
                       </div>
                     )}
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent" />
+                    <div className="absolute inset-0 bg-linear-to-t from-black/70 via-black/20 to-transparent" />
                     <div className="absolute bottom-5 left-5 right-5 text-white space-y-1.5">
                       {c.tagline && (
                         <span className="text-[11px] font-semibold uppercase tracking-wider text-white/80 block">

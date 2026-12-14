@@ -11,6 +11,7 @@ interface WishlistButtonProps {
   className?: string;
   size?: "default" | "sm" | "lg" | "icon";
   variant?: "ghost" | "outline" | "secondary";
+  surface?: "default" | "overlay";
   showLabel?: boolean;
 }
 
@@ -19,6 +20,7 @@ export function WishlistButton({
   className,
   size = "icon",
   variant = "ghost",
+  surface = "default",
   showLabel = false,
 }: WishlistButtonProps) {
   const { isInWishlist, toggleWishlist, isAddingToWishlist, isRemovingFromWishlist } =
@@ -32,6 +34,8 @@ export function WishlistButton({
     toggleWishlist(productId);
   };
 
+  const isOverlay = surface === "overlay";
+
   return (
     <Button
       type="button"
@@ -42,15 +46,26 @@ export function WishlistButton({
       aria-label={active ? "Remove from personal collection" : "Save to personal collection"}
       aria-pressed={active}
       className={cn(
-        "transition-all duration-200",
-        active && "text-rose-500 hover:text-rose-600",
+        "group/wishlist rounded-full transition-all duration-200 ease-out active:scale-95",
+        isOverlay
+          ? cn(
+              "h-8 w-8 border border-border bg-background/90 backdrop-blur-md hover:scale-105 hover:border-foreground/30 hover:bg-accent",
+              active ? "text-red-600 hover:text-red-600" : "text-foreground hover:text-red-600"
+            )
+          : cn(
+              active
+                ? "border-border bg-background text-red-600 hover:border-foreground/30 hover:bg-accent hover:text-red-600"
+                : "text-foreground hover:bg-accent hover:text-red-600"
+            ),
         className
       )}
     >
       <Heart
         className={cn(
-          "h-4 w-4 transition-transform duration-200",
-          active ? "fill-rose-500 text-rose-500 scale-110" : "text-muted-foreground",
+          "h-4 w-4 transition-all duration-200",
+          active
+            ? "scale-110 fill-red-600 text-red-600"
+            : "text-current group-hover/wishlist:scale-110",
           isPending && "animate-pulse"
         )}
       />

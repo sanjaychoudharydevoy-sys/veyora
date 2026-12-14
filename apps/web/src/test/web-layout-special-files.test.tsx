@@ -78,20 +78,20 @@ describe("Web Storefront Layout Architecture & Special Files", () => {
   describe("Special Files: Route-Specific Skeletons", () => {
     it("renders ShopLoading skeleton placeholders", () => {
       const { container } = render(<ShopLoading />);
-      const pulseElements = container.querySelectorAll(".animate-pulse");
-      expect(pulseElements.length).toBeGreaterThan(0);
+      const shimmerElements = container.querySelectorAll(".shimmer, .animate-pulse");
+      expect(shimmerElements.length).toBeGreaterThan(0);
     });
 
     it("renders ProductDetailLoading skeleton with 2-column layout", () => {
       const { container } = render(<ProductDetailLoading />);
-      const pulseElements = container.querySelectorAll(".animate-pulse");
-      expect(pulseElements.length).toBeGreaterThan(0);
+      const shimmerElements = container.querySelectorAll(".shimmer, .animate-pulse");
+      expect(shimmerElements.length).toBeGreaterThan(0);
     });
 
     it("renders OrdersLoading skeleton placeholders", () => {
       const { container } = render(<OrdersLoading />);
-      const pulseElements = container.querySelectorAll(".animate-pulse");
-      expect(pulseElements.length).toBeGreaterThan(0);
+      const shimmerElements = container.querySelectorAll(".shimmer, .animate-pulse");
+      expect(shimmerElements.length).toBeGreaterThan(0);
     });
   });
 
