@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ProductCard } from "../components/storefront/product-card";
@@ -181,6 +181,40 @@ describe("Customer Storefront - Fashion E-Commerce", () => {
       const clearBtn = screen.getByRole("button", { name: /clear filters/i });
       fireEvent.click(clearBtn);
       expect(onReset).toHaveBeenCalled();
+    });
+
+    it("adds the selected product/variant to cart via cartApi and opens cart drawer", async () => {
+      const { cartApi } = await import("../lib/api/cart-api");
+      const { useUIStore } = await import("../stores/ui-store");
+      const addSpy = vi.spyOn(cartApi, "addToCart").mockResolvedValue({
+        id: "cart-1",
+        items: [],
+        totals: {
+          subtotal: 185,
+          discount: 0,
+          shipping: 0,
+          estimatedTax: 0,
+          total: 185,
+          itemCount: 1,
+          freeShippingThreshold: 150,
+          amountToFreeShipping: 0,
+        },
+        updatedAt: new Date().toISOString(),
+      } as never);
+      useUIStore.setState({ cartDrawerOpen: false });
+
+      renderWithQuery(<ProductCard product={mockProduct} categoryName="Kurtis & Kurti Sets" />);
+      fireEvent.click(screen.getByRole("button", { name: /add to cart/i }));
+
+      await waitFor(() => {
+        expect(addSpy).toHaveBeenCalledWith({
+          productId: mockProduct.id,
+          variantId: mockProduct.variants?.[0]?.id,
+          quantity: 1,
+        });
+        expect(useUIStore.getState().cartDrawerOpen).toBe(true);
+      });
+      addSpy.mockRestore();
     });
   });
 

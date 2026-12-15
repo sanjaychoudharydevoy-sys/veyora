@@ -19,8 +19,11 @@ vi.mock("@/stores/auth-store", () => ({
   useAuthStore: () => ({ isAuthenticated: true }),
 }));
 
-vi.mock("@/stores/cart-store", () => ({
-  useCartStore: () => vi.fn(),
+vi.mock("@/lib/hooks/use-cart", () => ({
+  useCart: () => ({
+    addToCartAsync: vi.fn(),
+    isAddingToCart: false,
+  }),
 }));
 
 vi.mock("@/stores/ui-store", () => ({
