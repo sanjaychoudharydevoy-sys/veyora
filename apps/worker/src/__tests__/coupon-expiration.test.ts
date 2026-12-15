@@ -207,14 +207,17 @@ describe("Worker Coupon Reservation Expiration Sweep", () => {
       readyStateReads += 1;
       return readyStateReads === 1 ? 1 : 0;
     });
-    const prevDb = (mongoose.connection as any).db;
-    (mongoose.connection as any).db = fakeConnDb;
+    const connWithMutableDb = mongoose.connection as unknown as {
+      db: mongoose.mongo.Db | undefined;
+    };
+    const prevDb = connWithMutableDb.db;
+    connWithMutableDb.db = fakeConnDb;
     try {
       const res = await releaseExpiredCouponReservations(new Date(), 50);
       expect(res).toEqual({ scanned: 1, released: 0, finalized: 0, deferred: 0, failed: 1 });
     } finally {
       readySpy.mockRestore();
-      (mongoose.connection as any).db = prevDb;
+      connWithMutableDb.db = prevDb;
     }
   });
 

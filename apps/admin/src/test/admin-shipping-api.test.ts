@@ -61,7 +61,7 @@ describe("adminShippingApi", () => {
           hasPrevPage: true,
         },
       },
-    } as any);
+    } as unknown as Awaited<ReturnType<typeof apiClient.getWithMeta>>);
 
     const res = await adminShippingApi.listShipments({ page: 2, limit: 15 });
 
