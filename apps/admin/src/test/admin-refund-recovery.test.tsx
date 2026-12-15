@@ -115,7 +115,7 @@ describe("Task 04.3.3 — Admin Refund Intent Recovery UI", () => {
       page: 1,
       limit: 20,
       totalPages: 1,
-    } as any);
+    } as unknown as Awaited<ReturnType<typeof adminOrdersApi.listOrders>>);
   });
 
   it("recovers an existing ambiguous refund intent after modal reopen/refresh, locks amount & reason, and reconciles with original idempotencyKey", async () => {
@@ -250,7 +250,7 @@ describe("Task 04.3.3 — Admin Refund Intent Recovery UI", () => {
       ],
     });
 
-    let resolveRefund!: (val: any) => void;
+    let resolveRefund!: (val: Awaited<ReturnType<typeof adminPaymentApi.refundPayment>>) => void;
     vi.mocked(adminPaymentApi.refundPayment).mockImplementation(
       () =>
         new Promise((resolve) => {

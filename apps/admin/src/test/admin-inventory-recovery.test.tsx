@@ -62,7 +62,9 @@ function renderInventoryPage() {
 describe("Task 05 — Admin Inventory UI & Idempotent Adjustments", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(adminInventoryApi.getInventory).mockResolvedValue([sampleItem] as any);
+    vi.mocked(adminInventoryApi.getInventory).mockResolvedValue([sampleItem] as unknown as Awaited<
+      ReturnType<typeof adminInventoryApi.getInventory>
+    >);
     vi.mocked(adminInventoryApi.getStats).mockResolvedValue({
       totalTrackedItems: 1,
       inStockCount: 1,

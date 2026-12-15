@@ -9,9 +9,9 @@ import { WishlistButton } from "./wishlist-button";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import { ArrowUpRight, ShoppingBag, Star, Sparkles } from "lucide-react";
-import { toast } from "sonner";
-import { useCartStore } from "@/stores/cart-store";
+import { ArrowUpRight, Check, Loader, ShoppingBag, Sparkles, Star } from "lucide-react";
+import { useCart } from "@/lib/hooks/use-cart";
+import { notifyWarning } from "@/lib/notifications";
 import { useUIStore } from "@/stores/ui-store";
 
 interface ProductCardProps {
@@ -30,7 +30,9 @@ export function ProductCard({
   const defaultImage = product.images?.[0]?.url || "";
   const [activeImage, setActiveImage] = React.useState<string>(defaultImage);
   const [activeColor, setActiveColor] = React.useState<string | null>(null);
-  const addItem = useCartStore((s) => s.addItem);
+  const [isAdding, setIsAdding] = React.useState(false);
+  const [addedSuccess, setAddedSuccess] = React.useState(false);
+  const { addToCartAsync } = useCart();
   const setCartDrawerOpen = useUIStore((s) => s.setCartDrawerOpen);
 
   React.useEffect(() => {
@@ -47,43 +49,47 @@ export function ProductCard({
       : `-₹${product.discount!.value}`
     : null;
 
-  const isOutOfStock = Boolean(product.trackQuantity && product.stock <= 0);
+  const matchedVariant = React.useMemo(() => {
+    if (activeColor) {
+      return product.variants?.find((v) => v.color?.toLowerCase() === activeColor.toLowerCase());
+    }
+    return (
+      product.variants?.find(
+        (v) => !product.trackQuantity || typeof v.stock !== "number" || v.stock > 0
+      ) || product.variants?.[0]
+    );
+  }, [activeColor, product.trackQuantity, product.variants]);
 
-  const handleAddToCart = (e: React.MouseEvent) => {
+  const effectiveStock =
+    activeColor && typeof matchedVariant?.stock === "number" ? matchedVariant.stock : product.stock;
+  const isOutOfStock = Boolean(product.trackQuantity && effectiveStock <= 0);
+
+  const handleAddToCart = async (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
 
     if (isOutOfStock) {
-      toast.error(`${product.title} is currently out of stock`);
+      notifyWarning(`${product.title} is currently out of stock`);
       return;
     }
 
-    const matchedVariant =
-      (activeColor
-        ? product.variants?.find((v) => v.color?.toLowerCase() === activeColor.toLowerCase())
-        : undefined) || product.variants?.[0];
+    if (isAdding) return;
 
-    const variantId = matchedVariant?.id || matchedVariant?.sku || "default";
-    const unitPrice = isDiscounted
-      ? (product.effectivePrice ?? matchedVariant?.price ?? product.price)
-      : (matchedVariant?.price ?? product.price);
-
-    addItem({
-      id: `${product.id}-${variantId}`,
-      productId: product.id,
-      slug: product.slug,
-      title: product.title,
-      price: unitPrice,
-      compareAtPrice: isDiscounted ? product.price : undefined,
-      image: matchedVariant?.image || activeImage || defaultImage,
-      color: matchedVariant?.color || activeColor || undefined,
-      size: matchedVariant?.size,
-      sku: matchedVariant?.sku || product.sku,
-      maxStock: matchedVariant?.stock ?? (product.trackQuantity ? product.stock : 99),
-    });
-
-    toast.success(`${product.title} added to cart`);
-    setCartDrawerOpen?.(true);
+    setIsAdding(true);
+    try {
+      await addToCartAsync({
+        productId: product.id,
+        variantId: matchedVariant?.id,
+        quantity: 1,
+      });
+      setAddedSuccess(true);
+      setCartDrawerOpen?.(true);
+      window.setTimeout(() => setAddedSuccess(false), 2000);
+    } catch {
+      // useCart mutation handles API error notifications
+    } finally {
+      setIsAdding(false);
+    }
   };
 
   // Extract distinct colors
@@ -159,7 +165,7 @@ export function ProductCard({
   return (
     <article
       className={cn(
-        "group relative flex flex-col overflow-hidden rounded-lg border border-border bg-card transition-[border-color,transform] duration-300 ease-out hover:-translate-y-0.5 hover:border-foreground/30",
+        "group relative flex h-full flex-col overflow-hidden rounded-lg border border-border bg-card transition-[border-color,transform] duration-300 ease-out hover:-translate-y-0.5 hover:border-foreground/30",
         className
       )}
     >
@@ -230,7 +236,7 @@ export function ProductCard({
       </div>
 
       {/* Product Details */}
-      <div className="flex flex-1 flex-col p-4 sm:p-5">
+      <div className="flex flex-1 flex-col p-3 sm:p-4">
         {/* Category & Rating */}
         <div className="flex items-center justify-between gap-2">
           <span className="font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-muted-foreground truncate max-w-37.5">
@@ -304,45 +310,61 @@ export function ProductCard({
           )}
         </div>
 
-        {/* Pricing & Stock Telemetry */}
-        <div className="mt-4 flex items-center justify-between gap-2 border-t border-border/50 pt-3.5">
-          <div className="flex flex-wrap items-baseline gap-1.5 tabular-nums">
-            <span className="text-base font-bold tracking-tight text-foreground">
-              ₹{sellingPrice.toFixed(2)}
-            </span>
-            {isDiscounted && (
-              <>
-                <span className="text-xs font-normal text-muted-foreground line-through">
-                  ₹{product.price.toFixed(2)}
-                </span>
-                {discountLabel ? (
-                  <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                    ({discountLabel.replace("-", "")} OFF)
+        {/* Bottom Pricing, Stock Telemetry & Add to Cart CTA */}
+        <div className="mt-auto pt-3 sm:pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t border-border/50 pt-3">
+            <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 tabular-nums">
+              <span className="text-sm sm:text-base font-bold tracking-tight text-foreground">
+                ₹{sellingPrice.toFixed(2)}
+              </span>
+              {isDiscounted && (
+                <>
+                  <span className="text-[11px] sm:text-xs font-normal text-muted-foreground line-through">
+                    ₹{product.price.toFixed(2)}
                   </span>
-                ) : null}
-              </>
-            )}
+                  {discountLabel ? (
+                    <span className="text-[11px] sm:text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                      ({discountLabel.replace("-", "")} OFF)
+                    </span>
+                  ) : null}
+                </>
+              )}
+            </div>
+
+            <StockBadge
+              stock={effectiveStock}
+              trackQuantity={product.trackQuantity}
+              showTextDetail={false}
+              className="shrink-0"
+            />
           </div>
 
-          <StockBadge
-            stock={product.stock}
-            trackQuantity={product.trackQuantity}
-            showTextDetail={false}
-          />
+          <Button
+            type="button"
+            size="sm"
+            variant={isOutOfStock ? "secondary" : "default"}
+            disabled={isOutOfStock || isAdding}
+            onClick={handleAddToCart}
+            className="mt-2.5 sm:mt-3 w-full gap-1.5 sm:gap-2 rounded-lg text-xs font-semibold transition-transform duration-150 active:scale-[0.99]"
+          >
+            {isAdding ? (
+              <Loader className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : addedSuccess ? (
+              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <ShoppingBag className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>
+              {isOutOfStock
+                ? "Out of Stock"
+                : isAdding
+                  ? "Adding..."
+                  : addedSuccess
+                    ? "Added"
+                    : "Add to Cart"}
+            </span>
+          </Button>
         </div>
-
-        {/* Add to Cart CTA */}
-        <Button
-          type="button"
-          size="sm"
-          variant={isOutOfStock ? "secondary" : "default"}
-          disabled={isOutOfStock}
-          onClick={handleAddToCart}
-          className="mt-3 w-full gap-2 rounded-lg text-xs font-semibold transition-transform duration-150 active:scale-[0.99]"
-        >
-          <ShoppingBag className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{isOutOfStock ? "Out of Stock" : "Add to Cart"}</span>
-        </Button>
       </div>
     </article>
   );
