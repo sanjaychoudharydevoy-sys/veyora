@@ -9,7 +9,10 @@ import { Request, Response } from "express";
  */
 export const apiRateLimiter = rateLimit({
   windowMs: env.RATE_LIMIT_WINDOW_MS,
-  max: env.NODE_ENV === "development" ? Math.max(env.RATE_LIMIT_MAX, 2000) : env.RATE_LIMIT_MAX,
+  max:
+    env.NODE_ENV === "development"
+      ? Math.max(env.RATE_LIMIT_MAX, 2000)
+      : Math.max(env.RATE_LIMIT_MAX, 600),
   standardHeaders: true,
   legacyHeaders: false,
   skip: () => env.NODE_ENV === "test",
