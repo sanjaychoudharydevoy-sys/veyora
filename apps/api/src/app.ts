@@ -39,8 +39,8 @@ import { openApiSpec } from "./docs/openapi";
 export function createApp(): Application {
   const app = express();
 
-  // 1. Trust proxy in production if behind reverse proxy
-  if (env.NODE_ENV === "production") {
+  // 1. Trust proxy in deployed environments (production & staging) behind reverse proxy
+  if (env.NODE_ENV === "production" || env.NODE_ENV === "staging") {
     app.set("trust proxy", 1);
   }
 
