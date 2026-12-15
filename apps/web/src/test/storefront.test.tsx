@@ -216,6 +216,23 @@ describe("Customer Storefront - Fashion E-Commerce", () => {
       });
       addSpy.mockRestore();
     });
+
+    it("keeps Add to Cart enabled when product has stock even if variant stock is omitted", () => {
+      const productWithOmittedVariantStock: Product = {
+        ...mockProduct,
+        stock: 12,
+        trackQuantity: true,
+        variants: mockProduct.variants?.map((v) => ({
+          ...v,
+          stock: undefined as unknown as number,
+        })),
+      };
+      renderWithQuery(
+        <ProductCard product={productWithOmittedVariantStock} categoryName="Kurtis & Kurti Sets" />
+      );
+      const btn = screen.getByRole("button", { name: /add to cart/i });
+      expect(btn).toBeEnabled();
+    });
   });
 
   // 2. Stock Status Badge Tests

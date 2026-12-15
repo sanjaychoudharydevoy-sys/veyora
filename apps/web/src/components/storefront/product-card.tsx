@@ -9,7 +9,7 @@ import { WishlistButton } from "./wishlist-button";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import { ArrowUpRight, Check, Loader2, ShoppingBag, Sparkles, Star } from "lucide-react";
+import { ArrowUpRight, Check, Loader, ShoppingBag, Sparkles, Star } from "lucide-react";
 import { useCart } from "@/lib/hooks/use-cart";
 import { notifyWarning } from "@/lib/notifications";
 import { useUIStore } from "@/stores/ui-store";
@@ -49,16 +49,20 @@ export function ProductCard({
       : `-₹${product.discount!.value}`
     : null;
 
-  const matchedVariant = React.useMemo(
-    () =>
-      (activeColor
-        ? product.variants?.find((v) => v.color?.toLowerCase() === activeColor.toLowerCase())
-        : undefined) || product.variants?.[0],
-    [activeColor, product.variants]
-  );
+  const matchedVariant = React.useMemo(() => {
+    if (activeColor) {
+      return product.variants?.find((v) => v.color?.toLowerCase() === activeColor.toLowerCase());
+    }
+    return (
+      product.variants?.find(
+        (v) => !product.trackQuantity || typeof v.stock !== "number" || v.stock > 0
+      ) || product.variants?.[0]
+    );
+  }, [activeColor, product.trackQuantity, product.variants]);
 
-  const effectiveStock = matchedVariant ? matchedVariant.stock : product.stock;
-  const isOutOfStock = Boolean(product.trackQuantity && (effectiveStock ?? 0) <= 0);
+  const effectiveStock =
+    activeColor && typeof matchedVariant?.stock === "number" ? matchedVariant.stock : product.stock;
+  const isOutOfStock = Boolean(product.trackQuantity && effectiveStock <= 0);
 
   const handleAddToCart = async (e: React.MouseEvent) => {
     e.preventDefault();
@@ -328,7 +332,7 @@ export function ProductCard({
             </div>
 
             <StockBadge
-              stock={effectiveStock ?? product.stock}
+              stock={effectiveStock}
               trackQuantity={product.trackQuantity}
               showTextDetail={false}
               className="shrink-0"
@@ -344,7 +348,7 @@ export function ProductCard({
             className="mt-2.5 sm:mt-3 w-full gap-1.5 sm:gap-2 rounded-lg text-xs font-semibold transition-transform duration-150 active:scale-[0.99]"
           >
             {isAdding ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              <Loader className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
             ) : addedSuccess ? (
               <Check className="h-3.5 w-3.5" aria-hidden="true" />
             ) : (
