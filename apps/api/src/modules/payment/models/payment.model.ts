@@ -192,5 +192,7 @@ const paymentSchema = new Schema<IPayment>(
 
 paymentSchema.index({ createdAt: -1 });
 paymentSchema.index({ orderId: 1, status: 1 });
+paymentSchema.index({ "refunds.idempotencyKey": 1 }, { sparse: true });
+paymentSchema.index({ "refunds.gatewayRefundId": 1 }, { sparse: true });
 
 export const Payment = mongoose.model<IPayment>("Payment", paymentSchema);

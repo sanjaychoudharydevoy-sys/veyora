@@ -1896,8 +1896,18 @@ export class PaymentService {
         if (lookup.ok && lookup.match) {
           refundResult = lookup.match;
         } else {
-          const errMessage =
-            gatewayErr?.message || "Ambiguous gateway error during refund initiation.";
+          const classified = classifyProviderError(gatewayErr);
+          const errMessage = gatewayErr?.message || "Gateway error during refund initiation.";
+
+          if (!classified.isAmbiguous) {
+            await markIntentStatus("failed", errMessage);
+            throw new BadRequestError(
+              "Refund request was rejected by the payment gateway.",
+              undefined,
+              ApiPaymentCode.REFUND_CREATION_FAILED
+            );
+          }
+
           await markIntentStatus("ambiguous", errMessage);
           throw new AppError({
             message:
@@ -1908,6 +1918,28 @@ export class PaymentService {
           });
         }
       }
+    }
+
+    if (refundResult.status === "failed") {
+      await this.runInPaymentTransaction(async (session) => {
+        const payment = await Payment.findById(intentState.paymentId).session(session || null);
+        if (payment) {
+          const rec = payment.refunds.find((r) => r.refundId === intentState.refundId);
+          if (rec) {
+            assertValidRefundTransition(rec.status, "failed");
+            rec.gatewayRefundId = refundResult!.gatewayRefundId;
+            rec.status = "failed";
+            rec.error = "Refund failed at payment gateway.";
+            await payment.save({ session });
+          }
+        }
+      });
+
+      throw new BadRequestError(
+        "Refund failed at the payment gateway.",
+        undefined,
+        ApiPaymentCode.REFUND_CREATION_FAILED
+      );
     }
 
     const finalRefundStatus: "processed" | "pending" =

@@ -440,9 +440,9 @@ export class RazorpayPaymentProvider implements IPaymentProvider {
         )) as unknown as RazorpayRawRefund;
       }
 
-      if (!refund?.id || refund.status === "failed") {
+      if (!refund?.id) {
         throw new Error(
-          `Razorpay refund returned invalid or failed status: ${refund?.status || "unknown"}`
+          `Razorpay refund returned invalid payload without id (status: ${refund?.status || "unknown"})`
         );
       }
 
