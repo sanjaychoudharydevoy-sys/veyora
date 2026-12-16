@@ -897,6 +897,14 @@ export class PaymentService {
     } | null = null;
 
     let cartClearTarget: { userId?: string; guestId?: string } | null = null;
+    let socketPaymentPayload: {
+      id: string;
+      orderId: string;
+      status: string;
+      amount: number;
+      userId?: string | null;
+      eventType: string;
+    } | null = null;
 
     try {
       await this.runInPaymentTransaction(async (session) => {
@@ -1041,6 +1049,14 @@ export class PaymentService {
                   amount: payment.amount,
                   customerName: order.customerName,
                 };
+                socketPaymentPayload = {
+                  id: payment._id.toString(),
+                  orderId: order._id.toString(),
+                  status: payment.status,
+                  amount: payment.amount,
+                  userId: order.userId?.toString() || payment.userId?.toString() || null,
+                  eventType,
+                };
               }
             }
           }
@@ -1068,6 +1084,14 @@ export class PaymentService {
                 },
                 { session: session || undefined }
               );
+              socketPaymentPayload = {
+                id: payment._id.toString(),
+                orderId: payment.orderId.toString(),
+                status: payment.status,
+                amount: payment.amount,
+                userId: payment.userId?.toString() || null,
+                eventType,
+              };
             }
           }
         } else if (eventType === "payment.failed") {
@@ -1105,6 +1129,14 @@ export class PaymentService {
               );
 
               const order = await Order.findById(payment.orderId).session(session || null);
+              socketPaymentPayload = {
+                id: payment._id.toString(),
+                orderId: payment.orderId.toString(),
+                status: payment.status,
+                amount: payment.amount,
+                userId: order?.userId?.toString() || payment.userId?.toString() || null,
+                eventType,
+              };
               if (order && order.status === "pending" && order.couponCode) {
                 await couponService.releaseCouponReservation(
                   order.couponCode,
@@ -1284,6 +1316,14 @@ export class PaymentService {
               await payment.save({ session });
 
               const order = await Order.findById(payment.orderId).session(session || null);
+              socketPaymentPayload = {
+                id: payment._id.toString(),
+                orderId: payment.orderId.toString(),
+                status: payment.status,
+                amount: payment.amount,
+                userId: order?.userId?.toString() || payment.userId?.toString() || null,
+                eventType,
+              };
               if (order) {
                 const previousOrderStatus = order.status;
                 const canTransitionRefund =
@@ -1394,6 +1434,31 @@ export class PaymentService {
           emailPayload.customerName
         )
         .catch(() => {});
+    }
+
+    if (socketPaymentPayload) {
+      const payload = socketPaymentPayload as {
+        id: string;
+        orderId: string;
+        status: string;
+        amount: number;
+        userId?: string | null;
+        eventType: string;
+      };
+      try {
+        eventPublisher.publishPaymentUpdate(
+          {
+            id: payload.id,
+            orderId: payload.orderId,
+            status: payload.status,
+            amount: payload.amount,
+            userId: payload.userId,
+          },
+          payload.eventType
+        );
+      } catch {
+        // Non-critical socket emission
+      }
     }
 
     return { success: true, message: "Webhook processed successfully." };

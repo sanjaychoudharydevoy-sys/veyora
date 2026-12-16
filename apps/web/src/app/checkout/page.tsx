@@ -22,6 +22,8 @@ import { checkoutApi } from "@/lib/api/checkout-api";
 import { cartKeys, orderKeys, paymentKeys } from "@/lib/api/query-keys";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuthStore } from "@/stores/auth-store";
+import { useSocket } from "@/providers/socket-provider";
+import { SOCKET_EVENTS } from "@veyora/config";
 import type { VerifyPaymentPayload } from "@veyora/types";
 import {
   ShieldCheck,
@@ -74,6 +76,7 @@ type CheckoutPaymentPhase =
 export default function CheckoutPage() {
   const queryClient = useQueryClient();
   const { user, isAuthenticated } = useAuthStore();
+  const { socket, isConnected } = useSocket();
   const { items: cartItems, totals: cartTotals } = useCart();
   const [shippingMethod, setShippingMethod] = React.useState<"standard" | "express">("standard");
 
@@ -341,8 +344,9 @@ export default function CheckoutPage() {
     };
   }, [mounted, pendingPaymentOrder, completedOrder, finalizeConfirmedPayment]);
 
-  // Poll server payment status automatically while payment is authorized/unknown
-  const { data: polledPayment } = usePaymentStatus(
+  // Poll server payment status automatically while payment is authorized/unknown,
+  // and refetch immediately on Socket.IO PAYMENT_UPDATED or reconnect.
+  const { data: polledPayment, refetch: refetchPaymentStatus } = usePaymentStatus(
     pendingPaymentOrder?.id || "",
     Boolean(
       pendingPaymentOrder &&
@@ -350,6 +354,27 @@ export default function CheckoutPage() {
     ),
     4000
   );
+
+  React.useEffect(() => {
+    const orderId = pendingPaymentOrder?.id;
+    if (!socket || !isConnected || !orderId) return;
+
+    socket.emit(SOCKET_EVENTS.CLIENT_TO_SERVER.JOIN_ORDER, { orderId });
+    // Refetch authoritative status on socket connect/reconnect to recover missed events
+    void refetchPaymentStatus();
+
+    const handlePaymentUpdated = (payload: { orderId?: string }) => {
+      if (payload?.orderId === orderId) {
+        void refetchPaymentStatus();
+      }
+    };
+
+    socket.on(SOCKET_EVENTS.SERVER_TO_CLIENT.PAYMENT_UPDATED, handlePaymentUpdated);
+    return () => {
+      socket.off(SOCKET_EVENTS.SERVER_TO_CLIENT.PAYMENT_UPDATED, handlePaymentUpdated);
+      socket.emit(SOCKET_EVENTS.CLIENT_TO_SERVER.LEAVE_ORDER, { orderId });
+    };
+  }, [socket, isConnected, pendingPaymentOrder?.id, refetchPaymentStatus]);
 
   React.useEffect(() => {
     if (polledPayment?.status === "successful" && pendingPaymentOrder) {

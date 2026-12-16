@@ -63,6 +63,7 @@ export const DEFAULT_QUEUE_OPTIONS = {
  */
 export const SOCKET_ROOMS = {
   user: (userId: string) => `user:${userId}`,
+  order: (orderId: string) => `order:${orderId}`,
   adminOrders: "admin:orders",
   adminPayments: "admin:payments",
   adminInventory: "admin:inventory",
@@ -84,5 +85,7 @@ export const SOCKET_EVENTS = {
   },
   CLIENT_TO_SERVER: {
     MARK_NOTIFICATION_READ: "notification:mark-read",
+    JOIN_ORDER: "order:join",
+    LEAVE_ORDER: "order:leave",
   },
 } as const;
