@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { Types } from "mongoose";
 import { apiEnvSchema } from "@veyora/validators";
 import { HealthService } from "../modules/health/health.service";
 import { MongoDatabase } from "../database/mongodb";
 import { RedisService } from "../database/redis";
+import { Payment } from "../modules/payment/models/payment.model";
 
 describe("RZP-016 — Production Readiness & Credential Separation", () => {
   beforeEach(() => {
@@ -111,5 +113,20 @@ describe("RZP-016 — Production Readiness & Credential Separation", () => {
     const readiness = await HealthService.getReadiness();
     expect(readiness.isReady).toBe(false);
     expect(readiness.details.status).toBe("not_ready");
+  });
+
+  it("allows initial Payment document with attemptCount: 0 before first gateway attempt", () => {
+    const doc = new Payment({
+      orderId: new Types.ObjectId(),
+      orderNumber: "VY-ORD-636743",
+      provider: "razorpay",
+      gatewayOrderId: "pending_6b229662f9e5eb0886e9469b",
+      amount: 5597,
+      currency: "INR",
+      status: "pending",
+      attemptCount: 0,
+    });
+
+    expect(doc.validateSync()).toBeUndefined();
   });
 });
