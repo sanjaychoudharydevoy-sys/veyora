@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
 import { Request, Response, NextFunction } from "express";
 import { paymentService } from "../services/payment.service";
 import { ApiPaymentCode } from "@veyora/types";
@@ -96,7 +95,15 @@ export class PaymentController {
       const signature = (req.headers["x-razorpay-signature"] as string) || "";
       const providerEventId =
         (req.headers["x-razorpay-event-id"] as string | undefined)?.trim() || undefined;
-      const rawBody = (req as any).rawBody || JSON.stringify(req.body);
+      const rawBody = (req as Request & { rawBody?: string }).rawBody;
+
+      if (typeof rawBody !== "string" || rawBody.length === 0) {
+        throw new BadRequestError(
+          "Missing raw webhook body for signature verification.",
+          undefined,
+          ApiPaymentCode.PAYMENT_WEBHOOK_SIGNATURE_INVALID
+        );
+      }
 
       const result = await paymentService.handleWebhook(
         "razorpay",

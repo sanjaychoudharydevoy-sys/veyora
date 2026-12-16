@@ -857,17 +857,50 @@ export class PaymentService {
       customerName: string;
     } | null = null;
 
+    let cartClearTarget: { userId?: string; guestId?: string } | null = null;
+
     try {
       await this.runInPaymentTransaction(async (session) => {
         if (eventType === "order.paid" || eventType === "payment.captured") {
-          const paymentEntity =
-            eventPayload.payload?.payment?.entity || eventPayload.payload?.order?.entity;
-          const gatewayOrderId = paymentEntity?.order_id || paymentEntity?.id;
+          const paymentEntity = eventPayload.payload?.payment?.entity;
+          const orderEntity = eventPayload.payload?.order?.entity;
+          const gatewayOrderId = paymentEntity?.order_id || orderEntity?.id;
           const gatewayPaymentId = paymentEntity?.id;
+          const entityAmountSubunits =
+            paymentEntity?.amount !== undefined
+              ? Number(paymentEntity.amount)
+              : orderEntity?.amount !== undefined
+                ? Number(orderEntity.amount)
+                : undefined;
+          const entityCurrency = (
+            paymentEntity?.currency ||
+            orderEntity?.currency ||
+            ""
+          ).toUpperCase();
 
           if (gatewayOrderId) {
             const payment = await Payment.findOne({ gatewayOrderId }).session(session || null);
             if (payment) {
+              const expectedSubunits = Math.round(payment.amount * 100);
+              if (
+                typeof entityAmountSubunits === "number" &&
+                Number.isFinite(entityAmountSubunits) &&
+                entityAmountSubunits !== expectedSubunits
+              ) {
+                throw new ConflictError(
+                  `Webhook amount mismatch: expected ${expectedSubunits}, got ${entityAmountSubunits}.`,
+                  undefined,
+                  ApiPaymentCode.PAYMENT_AMOUNT_MISMATCH
+                );
+              }
+              if (entityCurrency && entityCurrency !== payment.currency.toUpperCase()) {
+                throw new ConflictError(
+                  `Webhook currency mismatch: expected ${payment.currency}, got ${entityCurrency}.`,
+                  undefined,
+                  ApiPaymentCode.PAYMENT_CURRENCY_MISMATCH
+                );
+              }
+
               if (!isTerminalOrRefundedPaymentStatus(payment.status)) {
                 assertValidPaymentTransition(payment.status, "successful", {
                   viaAuthoritativeReconciliation: true,
@@ -878,6 +911,20 @@ export class PaymentService {
                 if (gatewayPaymentId) payment.gatewayPaymentId = gatewayPaymentId;
                 await payment.save({ session });
               }
+
+              await PaymentAttempt.updateOne(
+                { orderId: payment.orderId, gatewayOrderId },
+                {
+                  $set: {
+                    status: "captured",
+                    verificationStatus: "verified",
+                    ...(gatewayPaymentId ? { gatewayPaymentId } : {}),
+                    failureCode: null,
+                    failureDescription: null,
+                  },
+                },
+                { session: session || undefined }
+              );
 
               const order = await Order.findById(payment.orderId).session(session || null);
               if (order && order.status === "pending") {
@@ -902,6 +949,10 @@ export class PaymentService {
               }
 
               if (order) {
+                cartClearTarget = {
+                  userId: order.userId?.toString(),
+                  guestId: order.guestId || undefined,
+                };
                 confirmationEmailPayload = {
                   paymentId: payment._id.toString(),
                   orderNumber: order.orderNumber,
@@ -912,15 +963,43 @@ export class PaymentService {
               }
             }
           }
+        } else if (eventType === "payment.authorized") {
+          const paymentEntity = eventPayload.payload?.payment?.entity;
+          const gatewayOrderId = paymentEntity?.order_id;
+          const gatewayPaymentId = paymentEntity?.id;
+          if (gatewayOrderId) {
+            const payment = await Payment.findOne({ gatewayOrderId }).session(session || null);
+            if (payment && (payment.status === "pending" || payment.status === "processing")) {
+              assertValidPaymentTransition(payment.status, "processing");
+              payment.status = "processing";
+              payment.verificationStatus = "pending_verification";
+              if (gatewayPaymentId) payment.gatewayPaymentId = gatewayPaymentId;
+              await payment.save({ session });
+
+              await PaymentAttempt.updateOne(
+                { orderId: payment.orderId, gatewayOrderId },
+                {
+                  $set: {
+                    status: "authorized",
+                    verificationStatus: "pending_verification",
+                    ...(gatewayPaymentId ? { gatewayPaymentId } : {}),
+                  },
+                },
+                { session: session || undefined }
+              );
+            }
+          }
         } else if (eventType === "payment.failed") {
           const paymentEntity = eventPayload.payload?.payment?.entity;
           const gatewayOrderId = paymentEntity?.order_id;
+          const gatewayPaymentId = paymentEntity?.id;
           if (gatewayOrderId) {
             const payment = await Payment.findOne({ gatewayOrderId }).session(session || null);
-            if (payment && payment.status === "pending") {
+            if (payment && (payment.status === "pending" || payment.status === "processing")) {
               assertValidPaymentTransition(payment.status, "failed");
               payment.status = "failed";
               payment.verificationStatus = "failed";
+              if (gatewayPaymentId) payment.gatewayPaymentId = gatewayPaymentId;
               payment.error = {
                 code: paymentEntity?.error_code || "PAYMENT_FAILED",
                 description:
@@ -928,6 +1007,21 @@ export class PaymentService {
                 timestamp: new Date(),
               };
               await payment.save({ session });
+
+              await PaymentAttempt.updateOne(
+                { orderId: payment.orderId, gatewayOrderId },
+                {
+                  $set: {
+                    status: "failed",
+                    verificationStatus: "failed",
+                    ...(gatewayPaymentId ? { gatewayPaymentId } : {}),
+                    failureCode: paymentEntity?.error_code || "PAYMENT_FAILED",
+                    failureDescription:
+                      paymentEntity?.error_description || "Payment failed via gateway webhook.",
+                  },
+                },
+                { session: session || undefined }
+              );
 
               const order = await Order.findById(payment.orderId).session(session || null);
               if (order && order.status === "pending" && order.couponCode) {
@@ -940,6 +1034,87 @@ export class PaymentService {
                   },
                   session
                 );
+              }
+            }
+          }
+        } else if (eventType === "refund.created") {
+          const refundEntity = eventPayload.payload?.refund?.entity;
+          const gatewayPaymentId = refundEntity?.payment_id;
+          if (gatewayPaymentId) {
+            const payment = await Payment.findOne({ gatewayPaymentId }).session(session || null);
+            if (payment) {
+              const noteRefundId =
+                typeof refundEntity.notes?.refundId === "string"
+                  ? refundEntity.notes.refundId
+                  : undefined;
+              const receiptRefundId =
+                typeof refundEntity.receipt === "string" ? refundEntity.receipt : undefined;
+              const existingRefund =
+                payment.refunds.find((r) => r.gatewayRefundId === refundEntity.id) ||
+                (noteRefundId
+                  ? payment.refunds.find((r) => r.refundId === noteRefundId)
+                  : undefined) ||
+                (receiptRefundId
+                  ? payment.refunds.find((r) => r.refundId === receiptRefundId)
+                  : undefined);
+              if (existingRefund && existingRefund.status !== "processed") {
+                assertValidRefundTransition(existingRefund.status, "pending");
+                existingRefund.gatewayRefundId = refundEntity.id;
+                existingRefund.status = "pending";
+                await payment.save({ session });
+              }
+            }
+          }
+        } else if (eventType === "refund.failed") {
+          const refundEntity = eventPayload.payload?.refund?.entity;
+          const gatewayPaymentId = refundEntity?.payment_id;
+          if (gatewayPaymentId) {
+            const payment = await Payment.findOne({ gatewayPaymentId }).session(session || null);
+            if (payment) {
+              const noteRefundId =
+                typeof refundEntity.notes?.refundId === "string"
+                  ? refundEntity.notes.refundId
+                  : undefined;
+              const receiptRefundId =
+                typeof refundEntity.receipt === "string" ? refundEntity.receipt : undefined;
+              const existingRefund =
+                payment.refunds.find((r) => r.gatewayRefundId === refundEntity.id) ||
+                (noteRefundId
+                  ? payment.refunds.find((r) => r.refundId === noteRefundId)
+                  : undefined) ||
+                (receiptRefundId
+                  ? payment.refunds.find((r) => r.refundId === receiptRefundId)
+                  : undefined);
+              if (existingRefund && existingRefund.status !== "failed") {
+                assertValidRefundTransition(existingRefund.status, "failed");
+                existingRefund.gatewayRefundId = refundEntity.id;
+                existingRefund.status = "failed";
+                existingRefund.error =
+                  refundEntity.error_description || "Refund failed via gateway webhook.";
+
+                const processedTotal = payment.refunds
+                  .filter((r) => r.status === "processed")
+                  .reduce((sum, r) => sum + r.amount, 0);
+                const committedTotal = payment.refunds
+                  .filter((r) => r.status === "processed" || r.status === "pending")
+                  .reduce((sum, r) => sum + r.amount, 0);
+
+                payment.refundedAmount = processedTotal;
+                await payment.save({ session });
+
+                const order = await Order.findById(payment.orderId).session(session || null);
+                if (order && order.status === "refund_pending" && committedTotal < order.total) {
+                  order.status = "confirmed";
+                  order.statusHistory.push({
+                    fromStatus: "refund_pending",
+                    toStatus: "confirmed",
+                    changedBy: "webhook",
+                    role: "system",
+                    reason: `Refund (${refundEntity.id}) failed at gateway; reverted refund_pending.`,
+                    timestamp: new Date(),
+                  });
+                  await order.save({ session });
+                }
               }
             }
           }
@@ -1082,6 +1257,15 @@ export class PaymentService {
         },
         { new: true }
       );
+
+      if (cartClearTarget) {
+        const target = cartClearTarget as { userId?: string; guestId?: string };
+        try {
+          await cartService.clearCart(target.userId, target.guestId);
+        } catch {
+          // Non-critical if cart already cleared
+        }
+      }
     } catch (err: any) {
       const failedAt = new Date();
       const errMessage = err?.message || "Failed processing webhook event.";

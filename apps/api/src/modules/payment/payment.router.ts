@@ -8,6 +8,7 @@ import {
   verifyPaymentSchema,
   retryPaymentSchema,
   refundPaymentSchema,
+  razorpayWebhookHeaderSchema,
 } from "@veyora/validators";
 
 const router = Router();
@@ -52,6 +53,7 @@ router.get(
 
 router.post(
   "/payments/webhook/razorpay",
+  validate({ headers: razorpayWebhookHeaderSchema }),
   paymentController.handleRazorpayWebhook.bind(paymentController)
 );
 
