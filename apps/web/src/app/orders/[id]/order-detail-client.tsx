@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import { OptimizedImage } from "@/components/ui/optimized-image";
 import { useOrderDetail } from "@/lib/hooks/use-orders";
+import { usePaymentStatus } from "@/lib/hooks/use-payment";
 import { shippingApi } from "@/lib/api/shipping-api";
 import { OrderStatus, ShipmentDto } from "@veyora/types";
 import { ProtectedRoute } from "@/components/common/protected-route";
@@ -93,6 +94,12 @@ const ORDER_STEPS: { status: OrderStatus; label: string }[] = [
 export function CustomerOrderDetailClient({ orderId }: { orderId: string }) {
   const { order, isLoading, isError, error, refetch, cancelOrderAsync, isCancelling } =
     useOrderDetail(orderId);
+
+  const {
+    data: paymentDetails,
+    isFetching: isFetchingPayment,
+    refetch: refetchPaymentStatus,
+  } = usePaymentStatus(orderId, Boolean(order?.id));
 
   const { data: orderShipments = [] } = useQuery<ShipmentDto[]>({
     queryKey: ["order-shipments", orderId],
@@ -355,6 +362,49 @@ export function CustomerOrderDetailClient({ orderId }: { orderId: string }) {
                     </div>
                   );
                 })}
+              </div>
+            </div>
+          )}
+
+          {/* Pending Payment Resume / Status Banner */}
+          {order.status === "pending" && paymentDetails?.status !== "successful" && (
+            <div className="rounded-3xl border border-amber-500/30 bg-amber-500/10 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 font-bold text-amber-700 dark:text-amber-300">
+                  <Clock className="h-4 w-4" />
+                  <span>
+                    {paymentDetails?.status === "processing"
+                      ? "We're still checking your payment status. Please don't make another payment yet."
+                      : paymentDetails?.status === "failed"
+                        ? "Payment could not be completed. You can safely retry payment."
+                        : "Payment is required to confirm this order."}
+                  </span>
+                </div>
+                {paymentDetails?.gatewayPaymentId && (
+                  <p className="text-[11px] font-mono text-muted-foreground">
+                    Gateway Reference: {paymentDetails.gatewayPaymentId}
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => refetchPaymentStatus()}
+                  disabled={isFetchingPayment}
+                  className="rounded-xl text-xs gap-1.5"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${isFetchingPayment ? "animate-spin" : ""}`} />
+                  <span>Check Payment Status</span>
+                </Button>
+                {paymentDetails?.status !== "processing" && (
+                  <Button asChild size="sm" className="rounded-xl text-xs font-semibold">
+                    <Link href={`/checkout?orderId=${encodeURIComponent(order.id)}`}>
+                      {paymentDetails?.status === "failed" ? "Retry Payment" : "Complete Payment"}
+                    </Link>
+                  </Button>
+                )}
               </div>
             </div>
           )}

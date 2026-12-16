@@ -16,9 +16,13 @@ import { OptimizedImage } from "@/components/ui/optimized-image";
 import { useCart } from "@/lib/hooks/use-cart";
 import { useAddresses } from "@/lib/hooks/use-addresses";
 import { useCheckout } from "@/lib/hooks/use-checkout";
-import { usePayment } from "@/lib/hooks/use-payment";
+import { usePayment, usePaymentStatus } from "@/lib/hooks/use-payment";
 import { paymentApi } from "@/lib/api/payment-api";
+import { checkoutApi } from "@/lib/api/checkout-api";
+import { cartKeys, orderKeys, paymentKeys } from "@/lib/api/query-keys";
+import { useQueryClient } from "@tanstack/react-query";
 import { useAuthStore } from "@/stores/auth-store";
+import type { VerifyPaymentPayload } from "@veyora/types";
 import {
   ShieldCheck,
   Lock,
@@ -50,14 +54,27 @@ function loadRazorpayScript(): Promise<boolean> {
     script.src = "https://checkout.razorpay.com/v1/checkout.js";
     script.async = true;
     script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
+    script.onerror = () => {
+      script.remove();
+      resolve(false);
+    };
     document.body.appendChild(script);
   });
 }
 
+type CheckoutPaymentPhase =
+  | "initiating"
+  | "awaiting_gateway"
+  | "verifying"
+  | "authorized"
+  | "unknown"
+  | "failed"
+  | "captured";
+
 export default function CheckoutPage() {
+  const queryClient = useQueryClient();
   const { user, isAuthenticated } = useAuthStore();
-  const { items: cartItems, totals: cartTotals, clearCart } = useCart();
+  const { items: cartItems, totals: cartTotals } = useCart();
   const [shippingMethod, setShippingMethod] = React.useState<"standard" | "express">("standard");
 
   const {
@@ -70,7 +87,7 @@ export default function CheckoutPage() {
     isPlacingOrder,
   } = useCheckout(shippingMethod);
 
-  const { initiatePaymentAsync, verifyPaymentAsync } = usePayment();
+  const { initiatePaymentAsync, retryPaymentAsync, verifyPaymentAsync } = usePayment();
 
   const { addresses, createAddressAsync } = useAddresses();
 
@@ -78,10 +95,13 @@ export default function CheckoutPage() {
   const [completedOrder, setCompletedOrder] = React.useState<OrderDto | null>(null);
   const [pendingPaymentOrder, setPendingPaymentOrder] = React.useState<OrderDto | null>(null);
   const [isProcessingPayment, setIsProcessingPayment] = React.useState(false);
+  const [isModalOpen, setIsModalOpen] = React.useState(false);
   const [paymentGatewayUnavailable, setPaymentGatewayUnavailable] = React.useState(false);
-  const [backendPaymentStatus, setBackendPaymentStatus] = React.useState<
-    "pending" | "failed" | "successful" | null
-  >(null);
+  const [backendPaymentStatus, setBackendPaymentStatus] =
+    React.useState<CheckoutPaymentPhase | null>(null);
+  const [paymentFailureReason, setPaymentFailureReason] = React.useState<string | null>(null);
+  const [pendingVerifyPayload, setPendingVerifyPayload] =
+    React.useState<VerifyPaymentPayload | null>(null);
   const [isRefreshingStatus, setIsRefreshingStatus] = React.useState(false);
   const [verifiedPayment, setVerifiedPayment] = React.useState<PaymentVerificationResultDto | null>(
     null
@@ -255,23 +275,131 @@ export default function CheckoutPage() {
       });
 
       setPendingPaymentOrder(order);
-      await launchPayment(order);
+      if (typeof window !== "undefined") {
+        window.history.replaceState(null, "", `/checkout?orderId=${encodeURIComponent(order.id)}`);
+      }
+      await launchPayment(order, false);
     } catch (err: unknown) {
       notifyApiError(err);
     }
   };
 
-  const launchPayment = async (order: OrderDto) => {
+  const finalizeConfirmedPayment = React.useCallback(
+    (order: OrderDto, verification?: PaymentVerificationResultDto) => {
+      if (verification) setVerifiedPayment(verification);
+      setBackendPaymentStatus("captured");
+      setPendingVerifyPayload(null);
+      setPaymentFailureReason(null);
+      setCompletedOrder({ ...order, status: "confirmed" });
+      setPendingPaymentOrder(null);
+      queryClient.invalidateQueries({ queryKey: cartKeys.current() });
+      queryClient.invalidateQueries({ queryKey: orderKeys.all });
+      queryClient.invalidateQueries({ queryKey: paymentKeys.status(order.id) });
+    },
+    [queryClient]
+  );
+
+  // Recover order & payment state on browser refresh when ?orderId=... is in the URL
+  React.useEffect(() => {
+    if (!mounted || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const urlOrderId = params.get("orderId")?.trim();
+    if (!urlOrderId || pendingPaymentOrder || completedOrder) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const [order, details] = await Promise.all([
+          checkoutApi.getOrder(urlOrderId),
+          paymentApi.getPaymentStatus(urlOrderId).catch(() => null),
+        ]);
+        if (cancelled) return;
+
+        if (details?.status === "successful" || order.status === "confirmed") {
+          finalizeConfirmedPayment(order);
+          return;
+        }
+
+        setPendingPaymentOrder(order);
+        if (details?.status === "failed") {
+          setBackendPaymentStatus("failed");
+        } else if (details?.status === "processing") {
+          setBackendPaymentStatus("authorized");
+        } else {
+          setBackendPaymentStatus("awaiting_gateway");
+        }
+      } catch {
+        // Order not accessible or does not exist
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mounted, pendingPaymentOrder, completedOrder, finalizeConfirmedPayment]);
+
+  // Poll server payment status automatically while payment is authorized/unknown
+  const { data: polledPayment } = usePaymentStatus(
+    pendingPaymentOrder?.id || "",
+    Boolean(
+      pendingPaymentOrder &&
+      (backendPaymentStatus === "authorized" || backendPaymentStatus === "unknown")
+    ),
+    4000
+  );
+
+  React.useEffect(() => {
+    if (polledPayment?.status === "successful" && pendingPaymentOrder) {
+      finalizeConfirmedPayment(pendingPaymentOrder);
+    } else if (polledPayment?.status === "failed" && pendingPaymentOrder) {
+      setBackendPaymentStatus("failed");
+    }
+  }, [polledPayment, pendingPaymentOrder, finalizeConfirmedPayment]);
+
+  const handleVerifyPayload = async (order: OrderDto, verifyPayload: VerifyPaymentPayload) => {
+    try {
+      setIsProcessingPayment(true);
+      setBackendPaymentStatus("verifying");
+      const verification = await verifyPaymentAsync(verifyPayload);
+      notifyApiSuccess(verification);
+      finalizeConfirmedPayment(order, verification);
+    } catch (err: unknown) {
+      const apiErr = err as { code?: string; statusCode?: number; message?: string };
+      if (apiErr?.code === "PAYMENT_NOT_CAPTURED") {
+        setBackendPaymentStatus("authorized");
+        setPendingVerifyPayload(null);
+      } else if (
+        apiErr?.code === "PAYMENT_STATUS_UNKNOWN" ||
+        (typeof apiErr?.statusCode === "number" && apiErr.statusCode >= 500)
+      ) {
+        setBackendPaymentStatus("unknown");
+        setPendingVerifyPayload(verifyPayload);
+      } else {
+        setBackendPaymentStatus("failed");
+        setPaymentFailureReason(apiErr?.message || "Payment could not be completed.");
+        setPendingVerifyPayload(null);
+      }
+      notifyApiError(err);
+    } finally {
+      setIsProcessingPayment(false);
+    }
+  };
+
+  const launchPayment = async (order: OrderDto, isRetry = false) => {
     try {
       setIsProcessingPayment(true);
       setPaymentGatewayUnavailable(false);
-      const initDto = await initiatePaymentAsync({
-        orderId: order.id,
-        provider: "razorpay",
-        currency: "INR",
-      });
+      setPaymentFailureReason(null);
+      setBackendPaymentStatus("initiating");
+      const initDto = isRetry
+        ? await retryPaymentAsync({ orderId: order.id })
+        : await initiatePaymentAsync({
+            orderId: order.id,
+            provider: "razorpay",
+            currency: "INR",
+          });
       setPendingPaymentOrder(order);
-      setBackendPaymentStatus("pending");
+      setBackendPaymentStatus("awaiting_gateway");
 
       const rzpLoaded = await loadRazorpayScript();
       if (rzpLoaded && (window as any).Razorpay) {
@@ -295,59 +423,58 @@ export default function CheckoutPage() {
             razorpay_payment_id: string;
             razorpay_signature: string;
           }) {
-            try {
-              setIsProcessingPayment(true);
-              const verification = await verifyPaymentAsync({
-                orderId: initDto.orderId,
-                gatewayOrderId: response.razorpay_order_id,
-                gatewayPaymentId: response.razorpay_payment_id,
-                gatewaySignature: response.razorpay_signature,
-              });
-
-              notifyApiSuccess(verification);
-              setVerifiedPayment(verification);
-              setBackendPaymentStatus("successful");
-              setCompletedOrder({ ...order, status: "confirmed" });
-              setPendingPaymentOrder(null);
-              clearCart();
-            } catch (err: unknown) {
-              setBackendPaymentStatus("failed");
-              notifyApiError(err);
-            } finally {
-              setIsProcessingPayment(false);
-            }
+            setIsModalOpen(false);
+            await handleVerifyPayload(order, {
+              orderId: initDto.orderId,
+              gatewayOrderId: response.razorpay_order_id,
+              gatewayPaymentId: response.razorpay_payment_id,
+              gatewaySignature: response.razorpay_signature,
+            });
           },
           modal: {
             ondismiss: function () {
-              setBackendPaymentStatus("pending");
+              setIsModalOpen(false);
+              setBackendPaymentStatus("awaiting_gateway");
               notifyWarning("Payment has not been completed. You can retry safely below.");
               setIsProcessingPayment(false);
             },
           },
         });
 
-        rzp.on("payment.failed", function (_response: any) {
+        rzp.on("payment.failed", function (response: { error?: { description?: string } }) {
+          setIsModalOpen(false);
           setBackendPaymentStatus("failed");
-          notifyApiError(
-            {
-              code: "PAYMENT_FAILED",
-              statusCode: 400,
-            },
-            "Unable to complete payment. Please try again."
-          );
+          const safeDesc =
+            response?.error?.description || "Unable to complete payment. Please try again.";
+          setPaymentFailureReason(safeDesc);
+          notifyApiError({ code: "PAYMENT_FAILED", statusCode: 400 }, safeDesc);
           setIsProcessingPayment(false);
         });
 
+        setIsModalOpen(true);
         rzp.open();
       } else {
         setPaymentGatewayUnavailable(true);
+        setBackendPaymentStatus("failed");
         notifyApiError(
           { code: "PAYMENT_GATEWAY_UNAVAILABLE", statusCode: 503 },
           "Razorpay checkout script could not be loaded. Please check your connection or ad blocker and retry."
         );
       }
     } catch (err: unknown) {
-      setBackendPaymentStatus("failed");
+      const apiErr = err as { code?: string; statusCode?: number; message?: string };
+      if (apiErr?.code === "PAYMENT_ALREADY_SETTLED") {
+        finalizeConfirmedPayment(order);
+        return;
+      }
+      if (apiErr?.code === "PAYMENT_NOT_CAPTURED") {
+        setBackendPaymentStatus("authorized");
+      } else if (apiErr?.code === "PAYMENT_STATUS_UNKNOWN" || (apiErr?.statusCode ?? 0) >= 500) {
+        setBackendPaymentStatus("unknown");
+      } else {
+        setBackendPaymentStatus("failed");
+        setPaymentFailureReason(apiErr?.message || null);
+      }
       notifyApiError(err);
     } finally {
       setIsProcessingPayment(false);
@@ -360,16 +487,18 @@ export default function CheckoutPage() {
       setIsRefreshingStatus(true);
       const details = await paymentApi.getPaymentStatus(pendingPaymentOrder.id);
       if (details.status === "successful") {
-        setBackendPaymentStatus("successful");
-        setCompletedOrder({ ...pendingPaymentOrder, status: "confirmed" });
-        setPendingPaymentOrder(null);
-        clearCart();
+        finalizeConfirmedPayment(pendingPaymentOrder);
       } else if (details.status === "failed") {
         setBackendPaymentStatus("failed");
-        notifyWarning("Payment is marked as failed. Please retry payment.");
+        notifyWarning("Payment could not be completed. You can safely retry payment.");
+      } else if (details.status === "processing") {
+        setBackendPaymentStatus("authorized");
+        notifyWarning(
+          "We're still checking your payment status. Please don't make another payment yet."
+        );
       } else {
-        setBackendPaymentStatus("pending");
-        notifyWarning("Payment is still pending gateway confirmation.");
+        setBackendPaymentStatus("awaiting_gateway");
+        notifyWarning("Payment is still awaiting confirmation.");
       }
     } catch (err: unknown) {
       notifyApiError(err);
@@ -498,16 +627,34 @@ export default function CheckoutPage() {
                 <h1 className="text-xl font-bold tracking-tight">
                   {paymentGatewayUnavailable
                     ? "Payment Gateway Unavailable"
-                    : backendPaymentStatus === "failed"
-                      ? "Payment Failed — Retry Required"
-                      : "Complete Your Payment"}
+                    : backendPaymentStatus === "initiating"
+                      ? "Redirecting to secure payment..."
+                      : backendPaymentStatus === "verifying"
+                        ? "Confirming payment with Razorpay..."
+                        : backendPaymentStatus === "authorized" ||
+                            backendPaymentStatus === "unknown"
+                          ? "Checking Payment Status"
+                          : backendPaymentStatus === "failed"
+                            ? "Payment could not be completed."
+                            : "Complete Your Payment"}
                 </h1>
                 <p className="text-xs text-muted-foreground">
-                  Order{" "}
-                  <span className="font-mono font-semibold">
-                    #{pendingPaymentOrder.orderNumber}
-                  </span>{" "}
-                  has been created and is awaiting verified Razorpay settlement.
+                  {backendPaymentStatus === "verifying" ? (
+                    "Payment received. Verifying your transaction..."
+                  ) : backendPaymentStatus === "authorized" ||
+                    backendPaymentStatus === "unknown" ? (
+                    "We're still checking your payment status. Please don't make another payment yet."
+                  ) : backendPaymentStatus === "failed" && paymentFailureReason ? (
+                    paymentFailureReason
+                  ) : (
+                    <>
+                      Order{" "}
+                      <span className="font-mono font-semibold">
+                        #{pendingPaymentOrder.orderNumber}
+                      </span>{" "}
+                      has been created and is awaiting verified Razorpay settlement.
+                    </>
+                  )}
                 </p>
               </div>
             </div>
@@ -545,21 +692,49 @@ export default function CheckoutPage() {
             </div>
 
             <div className="flex flex-col sm:flex-row gap-3">
-              <Button
-                type="button"
-                onClick={() => launchPayment(pendingPaymentOrder)}
-                disabled={isProcessingPayment}
-                className="flex-1 rounded-xl text-xs font-semibold"
-              >
-                {isProcessingPayment ? (
-                  <span className="flex items-center gap-2">
-                    <Loader className="h-3.5 w-3.5 animate-spin" />
-                    <span>Opening Razorpay...</span>
-                  </span>
-                ) : (
-                  "Retry Razorpay Payment"
-                )}
-              </Button>
+              {pendingVerifyPayload ? (
+                <Button
+                  type="button"
+                  onClick={() => handleVerifyPayload(pendingPaymentOrder, pendingVerifyPayload)}
+                  disabled={isProcessingPayment}
+                  className="flex-1 rounded-xl text-xs font-semibold"
+                >
+                  {isProcessingPayment ? (
+                    <span className="flex items-center gap-2">
+                      <Loader className="h-3.5 w-3.5 animate-spin" />
+                      <span>Confirming payment with Razorpay...</span>
+                    </span>
+                  ) : (
+                    "Retry Verification"
+                  )}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  onClick={() => launchPayment(pendingPaymentOrder, true)}
+                  disabled={
+                    isProcessingPayment ||
+                    isModalOpen ||
+                    backendPaymentStatus === "authorized" ||
+                    backendPaymentStatus === "unknown" ||
+                    backendPaymentStatus === "verifying"
+                  }
+                  className="flex-1 rounded-xl text-xs font-semibold"
+                >
+                  {isProcessingPayment || isModalOpen ? (
+                    <span className="flex items-center gap-2">
+                      <Loader className="h-3.5 w-3.5 animate-spin" />
+                      <span>
+                        {backendPaymentStatus === "verifying"
+                          ? "Confirming payment with Razorpay..."
+                          : "Redirecting to secure payment..."}
+                      </span>
+                    </span>
+                  ) : (
+                    "Retry Razorpay Payment"
+                  )}
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="outline"
@@ -568,7 +743,7 @@ export default function CheckoutPage() {
                 className="rounded-xl text-xs font-semibold gap-2"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${isRefreshingStatus ? "animate-spin" : ""}`} />
-                <span>Refresh Status</span>
+                <span>Check Payment Status</span>
               </Button>
             </div>
           </div>

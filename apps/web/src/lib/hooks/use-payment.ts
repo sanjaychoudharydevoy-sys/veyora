@@ -54,11 +54,16 @@ export function usePayment() {
   };
 }
 
-export function usePaymentStatus(orderId: string, enabled = true) {
+export function usePaymentStatus(
+  orderId: string,
+  enabled = true,
+  refetchInterval: number | false = false
+) {
   return useQuery<PaymentDetailsDto, Error>({
     queryKey: paymentKeys.status(orderId),
     queryFn: () => paymentApi.getPaymentStatus(orderId),
     enabled: Boolean(orderId) && enabled,
     staleTime: 1000 * 15,
+    refetchInterval,
   });
 }
