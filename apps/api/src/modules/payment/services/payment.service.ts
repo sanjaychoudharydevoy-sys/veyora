@@ -5,6 +5,11 @@ import { WebhookEvent } from "../models/webhook-event.model";
 import { Order } from "../../checkout/models/order.model";
 import { PaymentProviderFactory } from "../providers/payment-provider.factory";
 import {
+  assertValidPaymentTransition,
+  assertValidRefundTransition,
+  isTerminalOrRefundedPaymentStatus,
+} from "./payment-state-machine";
+import {
   PaymentProvider,
   PaymentOrderInitDto,
   VerifyPaymentPayload,
@@ -180,12 +185,14 @@ export class PaymentService {
     });
 
     if (payment) {
+      assertValidPaymentTransition(payment.status, "pending", { viaRetry: true });
       payment.attemptCount += 1;
       payment.provider = provider;
       payment.gatewayOrderId = gatewayResult.gatewayOrderId;
       payment.amount = order.total;
       payment.currency = currency.toUpperCase();
       payment.status = "pending";
+      payment.verificationStatus = "unverified";
       payment.error = null;
     } else {
       payment = new Payment({
@@ -198,6 +205,9 @@ export class PaymentService {
         amount: order.total,
         currency: currency.toUpperCase(),
         status: "pending",
+        verificationStatus: "unverified",
+        capturedAmount: 0,
+        refundedAmount: 0,
         attemptCount: 1,
         refunds: [],
         metadata: {
@@ -290,7 +300,9 @@ export class PaymentService {
     });
 
     if (!isValidSignature) {
+      assertValidPaymentTransition(payment.status, "failed");
       payment.status = "failed";
+      payment.verificationStatus = "failed";
       payment.error = {
         code: "INVALID_SIGNATURE",
         description: "Payment verification failed: cryptographic signature mismatch.",
@@ -313,7 +325,12 @@ export class PaymentService {
 
     await this.runInPaymentTransaction(async (session) => {
       // Transition payment to successful
+      assertValidPaymentTransition(payment.status, "successful", {
+        viaAuthoritativeReconciliation: payment.status === "failed",
+      });
       payment.status = "successful";
+      payment.verificationStatus = "verified";
+      payment.capturedAmount = payment.amount;
       payment.gatewayPaymentId = payload.gatewayPaymentId;
       payment.gatewaySignature = payload.gatewaySignature;
       payment.error = null;
@@ -523,9 +540,16 @@ export class PaymentService {
           if (gatewayOrderId) {
             const payment = await Payment.findOne({ gatewayOrderId }).session(session || null);
             if (payment) {
-              payment.status = "successful";
-              if (gatewayPaymentId) payment.gatewayPaymentId = gatewayPaymentId;
-              await payment.save({ session });
+              if (!isTerminalOrRefundedPaymentStatus(payment.status)) {
+                assertValidPaymentTransition(payment.status, "successful", {
+                  viaAuthoritativeReconciliation: true,
+                });
+                payment.status = "successful";
+                payment.verificationStatus = "verified";
+                payment.capturedAmount = payment.amount;
+                if (gatewayPaymentId) payment.gatewayPaymentId = gatewayPaymentId;
+                await payment.save({ session });
+              }
 
               const order = await Order.findById(payment.orderId).session(session || null);
               if (order && order.status === "pending") {
@@ -566,7 +590,9 @@ export class PaymentService {
           if (gatewayOrderId) {
             const payment = await Payment.findOne({ gatewayOrderId }).session(session || null);
             if (payment && payment.status === "pending") {
+              assertValidPaymentTransition(payment.status, "failed");
               payment.status = "failed";
+              payment.verificationStatus = "failed";
               payment.error = {
                 code: paymentEntity?.error_code || "PAYMENT_FAILED",
                 description:
@@ -637,6 +663,7 @@ export class PaymentService {
               }
 
               if (existingRefund) {
+                assertValidRefundTransition(existingRefund.status, "processed");
                 existingRefund.gatewayRefundId = refundEntity.id;
                 existingRefund.status = "processed";
                 existingRefund.error = null;
@@ -665,7 +692,11 @@ export class PaymentService {
                 .filter((r) => r.status === "processed" || r.status === "pending")
                 .reduce((sum, r) => sum + r.amount, 0);
 
-              payment.status = processedTotal >= payment.amount ? "refunded" : "partially_refunded";
+              const nextPaymentStatus =
+                processedTotal >= payment.amount ? "refunded" : "partially_refunded";
+              assertValidPaymentTransition(payment.status, nextPaymentStatus);
+              payment.refundedAmount = processedTotal;
+              payment.status = nextPaymentStatus;
               await payment.save({ session });
 
               const order = await Order.findById(payment.orderId).session(session || null);
@@ -1140,11 +1171,15 @@ export class PaymentService {
         .filter((r) => r.status === "processed" || r.status === "pending")
         .reduce((acc, r) => acc + r.amount, 0);
 
-      if (processedTotal >= payment.amount) {
-        payment.status = "refunded";
-      } else if (committedTotal > 0) {
-        payment.status = "partially_refunded";
-      }
+      const nextPaymentStatus =
+        processedTotal >= payment.amount
+          ? "refunded"
+          : committedTotal > 0
+            ? "partially_refunded"
+            : payment.status;
+      assertValidPaymentTransition(payment.status, nextPaymentStatus);
+      payment.refundedAmount = processedTotal;
+      payment.status = nextPaymentStatus;
 
       const previousOrderStatus = order.status;
       const canTransitionRefund =
