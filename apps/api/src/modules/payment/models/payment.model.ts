@@ -162,8 +162,8 @@ const paymentSchema = new Schema<IPayment>(
     },
     attemptCount: {
       type: Number,
-      default: 1,
-      min: 1,
+      default: 0,
+      min: 0,
     },
     refunds: {
       type: [paymentRefundSchema],
