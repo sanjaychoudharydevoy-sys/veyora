@@ -70,6 +70,14 @@ router.get(
 );
 
 router.post(
+  "/admin/payments/:orderId/reconcile",
+  requireAuth,
+  requireRole("admin", "superadmin"),
+  requirePermission("payments:refund"),
+  paymentController.reconcileOrderPayment.bind(paymentController)
+);
+
+router.post(
   "/admin/payments/:orderId/refund",
   requireAuth,
   requireRole("admin", "superadmin"),

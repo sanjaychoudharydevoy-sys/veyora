@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import { paymentService } from "../services/payment.service";
+import { paymentReconciliationService } from "../services/payment-reconciliation.service";
 import { ApiPaymentCode } from "@veyora/types";
 import { BadRequestError, ConflictError } from "@veyora/utils";
 import { refundIdempotencyKeySchema } from "@veyora/validators";
@@ -191,6 +192,26 @@ export class PaymentController {
         statusCode: 200,
         code: ApiPaymentCode.PAYMENT_DETAILS_FETCHED,
         message: "Recoverable refund intents retrieved successfully.",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  public async reconcileOrderPayment(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const orderId = String(req.params.orderId || "");
+      const result = await paymentReconciliationService.reconcilePaymentForOrder(orderId);
+
+      sendSuccess(res, {
+        statusCode: 200,
+        code: ApiPaymentCode.PAYMENT_DETAILS_FETCHED,
+        message: "Payment reconciliation completed.",
         data: result,
       });
     } catch (error) {

@@ -22,5 +22,14 @@ export async function processPaymentJob(
     userId: customerId,
   });
 
+  if (status === "failed") {
+    logger.warn("PAYMENT_WORKER_ALERT", "Payment job reported failed status.", {
+      jobId: job.id,
+      paymentId,
+      orderId,
+      amount,
+    });
+  }
+
   return { success: true, verified: true };
 }
