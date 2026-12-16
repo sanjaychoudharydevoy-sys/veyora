@@ -6,7 +6,9 @@ const {
   mockWebhookFindOne,
   mockWebhookFindOneAndUpdate,
   mockPaymentFindOne,
+  mockPaymentFindById,
   mockOrderFindById,
+  mockAttemptFindOne,
   mockAttemptUpdateOne,
   mockVerifyWebhookSignature,
   mockClearCart,
@@ -14,7 +16,9 @@ const {
   mockWebhookFindOne: vi.fn(),
   mockWebhookFindOneAndUpdate: vi.fn(),
   mockPaymentFindOne: vi.fn(),
+  mockPaymentFindById: vi.fn(),
   mockOrderFindById: vi.fn(),
+  mockAttemptFindOne: vi.fn(),
   mockAttemptUpdateOne: vi.fn().mockResolvedValue({ matchedCount: 1 }),
   mockVerifyWebhookSignature: vi.fn(),
   mockClearCart: vi.fn().mockResolvedValue({}),
@@ -36,11 +40,13 @@ vi.mock("../modules/payment/models/webhook-event.model", () => {
 vi.mock("../modules/payment/models/payment.model", () => ({
   Payment: {
     findOne: mockPaymentFindOne,
+    findById: mockPaymentFindById,
   },
 }));
 
 vi.mock("../modules/payment/models/payment-attempt.model", () => ({
   PaymentAttempt: {
+    findOne: mockAttemptFindOne,
     updateOne: mockAttemptUpdateOne,
   },
 }));
@@ -88,6 +94,7 @@ describe("RZP-005 — Secure & Idempotent Webhooks", () => {
     vi.clearAllMocks();
     mockVerifyWebhookSignature.mockReturnValue(true);
     mockWebhookFindOne.mockResolvedValue(null);
+    mockAttemptFindOne.mockReturnValue(chainSession(null));
     mockWebhookFindOneAndUpdate.mockResolvedValue({
       _id: new Types.ObjectId(),
       status: "processing",
@@ -330,5 +337,59 @@ describe("RZP-005 — Secure & Idempotent Webhooks", () => {
     expect(payment.refunds[0]?.status).toBe("failed");
     expect(payment.refunds[0]?.error).toBe("Insufficient balance");
     expect(order.status).toBe("confirmed");
+  });
+
+  it("flags duplicateCaptureDetected without overwriting existing gatewayPaymentId on second capture", async () => {
+    const paymentId = new Types.ObjectId();
+    const payment = {
+      _id: paymentId,
+      orderId,
+      gatewayOrderId: "order_rzp_2",
+      gatewayPaymentId: "pay_first_captured",
+      amount: 1499,
+      currency: "INR",
+      status: "successful",
+      verificationStatus: "verified",
+      capturedAmount: 1499,
+      save: vi.fn().mockResolvedValue(undefined),
+    };
+    mockAttemptFindOne.mockReturnValueOnce(
+      chainSession({ paymentId, gatewayOrderId: "order_rzp_1" })
+    );
+    mockPaymentFindOne.mockReturnValueOnce(chainSession(null));
+    mockPaymentFindById.mockReturnValueOnce(chainSession(payment));
+    mockOrderFindById.mockReturnValueOnce(chainSession({ _id: orderId, status: "confirmed" }));
+
+    await paymentService.handleWebhook(
+      "razorpay",
+      '{"event":"payment.captured"}',
+      "sig_ok",
+      {
+        event: "payment.captured",
+        payload: {
+          payment: {
+            entity: {
+              id: "pay_second_captured",
+              order_id: "order_rzp_1",
+              amount: 149900,
+              currency: "INR",
+            },
+          },
+        },
+      },
+      "evt_dup_cap_1"
+    );
+
+    expect(payment.gatewayPaymentId).toBe("pay_first_captured");
+    expect(mockAttemptUpdateOne).toHaveBeenCalledWith(
+      { orderId, gatewayOrderId: "order_rzp_1" },
+      expect.objectContaining({
+        $set: expect.objectContaining({
+          duplicateCaptureDetected: true,
+          gatewayPaymentId: "pay_second_captured",
+        }),
+      }),
+      expect.anything()
+    );
   });
 });

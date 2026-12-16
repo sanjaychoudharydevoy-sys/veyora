@@ -918,7 +918,15 @@ export class PaymentService {
           ).toUpperCase();
 
           if (gatewayOrderId) {
-            const payment = await Payment.findOne({ gatewayOrderId }).session(session || null);
+            const matchedAttempt = await PaymentAttempt.findOne({ gatewayOrderId }).session(
+              session || null
+            );
+            const payment =
+              (await Payment.findOne({ gatewayOrderId }).session(session || null)) ||
+              (matchedAttempt
+                ? await Payment.findById(matchedAttempt.paymentId).session(session || null)
+                : null);
+
             if (payment) {
               const expectedSubunits = Math.round(payment.amount * 100);
               if (
@@ -940,30 +948,64 @@ export class PaymentService {
                 );
               }
 
-              if (!isTerminalOrRefundedPaymentStatus(payment.status)) {
-                assertValidPaymentTransition(payment.status, "successful", {
-                  viaAuthoritativeReconciliation: true,
-                });
-                payment.status = "successful";
-                payment.verificationStatus = "verified";
-                payment.capturedAmount = payment.amount;
-                if (gatewayPaymentId) payment.gatewayPaymentId = gatewayPaymentId;
-                await payment.save({ session });
-              }
+              const isDuplicateCapture =
+                Boolean(gatewayPaymentId) &&
+                Boolean(payment.gatewayPaymentId) &&
+                payment.gatewayPaymentId !== gatewayPaymentId &&
+                (payment.status === "successful" ||
+                  isTerminalOrRefundedPaymentStatus(payment.status));
 
-              await PaymentAttempt.updateOne(
-                { orderId: payment.orderId, gatewayOrderId },
-                {
-                  $set: {
-                    status: "captured",
-                    verificationStatus: "verified",
-                    ...(gatewayPaymentId ? { gatewayPaymentId } : {}),
-                    failureCode: null,
-                    failureDescription: null,
+              if (isDuplicateCapture) {
+                logger.error(
+                  "DUPLICATE_CAPTURE_DETECTED",
+                  "Multiple Razorpay payments captured for the same internal order; manual/auto refund required.",
+                  {
+                    orderId: payment.orderId.toString(),
+                    paymentId: payment._id.toString(),
+                    existingGatewayPaymentId: payment.gatewayPaymentId,
+                    duplicateGatewayPaymentId: gatewayPaymentId,
+                    gatewayOrderId,
+                  }
+                );
+
+                await PaymentAttempt.updateOne(
+                  { orderId: payment.orderId, gatewayOrderId },
+                  {
+                    $set: {
+                      status: "captured",
+                      verificationStatus: "verified",
+                      gatewayPaymentId,
+                      duplicateCaptureDetected: true,
+                    },
                   },
-                },
-                { session: session || undefined }
-              );
+                  { session: session || undefined }
+                );
+              } else {
+                if (!isTerminalOrRefundedPaymentStatus(payment.status)) {
+                  assertValidPaymentTransition(payment.status, "successful", {
+                    viaAuthoritativeReconciliation: true,
+                  });
+                  payment.status = "successful";
+                  payment.verificationStatus = "verified";
+                  payment.capturedAmount = payment.amount;
+                  if (gatewayPaymentId) payment.gatewayPaymentId = gatewayPaymentId;
+                  await payment.save({ session });
+                }
+
+                await PaymentAttempt.updateOne(
+                  { orderId: payment.orderId, gatewayOrderId },
+                  {
+                    $set: {
+                      status: "captured",
+                      verificationStatus: "verified",
+                      ...(gatewayPaymentId ? { gatewayPaymentId } : {}),
+                      failureCode: null,
+                      failureDescription: null,
+                    },
+                  },
+                  { session: session || undefined }
+                );
+              }
 
               const order = await Order.findById(payment.orderId).session(session || null);
               if (order && order.status === "pending") {
@@ -1359,13 +1401,209 @@ export class PaymentService {
 
   /**
    * 4. RETRY PAYMENT
+   * Reconciles prior active/unknown attempts with Razorpay before superseding and creating a new attempt.
    */
   public async retryPayment(
     orderIdOrNumber: string,
     userId: string | undefined,
     guestId: string | undefined
   ): Promise<PaymentOrderInitDto> {
-    return this.initiatePayment(orderIdOrNumber, userId, guestId, "razorpay");
+    const isObjectId = mongoose.Types.ObjectId.isValid(orderIdOrNumber);
+    const orderQuery: Record<string, any> = isObjectId
+      ? {
+          $or: [
+            { _id: new Types.ObjectId(orderIdOrNumber) },
+            { orderNumber: orderIdOrNumber.toUpperCase() },
+          ],
+        }
+      : { orderNumber: orderIdOrNumber.toUpperCase() };
+
+    const order = await Order.findOne(orderQuery);
+    if (!order) {
+      throw new NotFoundError(
+        "Order not found with specified identifier.",
+        undefined,
+        ApiOrderCode.ORDER_NOT_FOUND
+      );
+    }
+
+    if (order.userId) {
+      if (!userId || order.userId.toString() !== userId) {
+        throw new NotFoundError("Order not found.", undefined, ApiOrderCode.ORDER_NOT_FOUND);
+      }
+    } else if (order.guestId) {
+      if (!guestId || order.guestId !== guestId) {
+        throw new NotFoundError("Order not found.", undefined, ApiOrderCode.ORDER_NOT_FOUND);
+      }
+    } else {
+      throw new NotFoundError("Order not found.", undefined, ApiOrderCode.ORDER_NOT_FOUND);
+    }
+
+    if (order.status === "cancelled" || order.status === "refunded") {
+      throw new BadRequestError(
+        `Cannot retry payment for order in terminal status "${order.status}".`,
+        undefined,
+        ApiPaymentCode.PAYMENT_ORDER_CREATION_FAILED
+      );
+    }
+
+    const existingSettled = await Payment.findOne({
+      orderId: order._id,
+      status: { $in: ["successful", "partially_refunded", "refunded"] },
+    });
+    if (existingSettled) {
+      throw new ConflictError(
+        "Order has already been settled and paid successfully.",
+        undefined,
+        ApiPaymentCode.PAYMENT_ALREADY_SETTLED
+      );
+    }
+
+    const payment = await Payment.findOne({
+      orderId: order._id,
+      status: { $in: ["pending", "processing", "failed"] },
+    });
+
+    const providerInstance = PaymentProviderFactory.getProvider(payment?.provider || "razorpay");
+
+    // Reconcile any active/uncertain prior attempt before creating a new Razorpay order
+    const priorAttempt = await PaymentAttempt.findOne({
+      orderId: order._id,
+      status: { $in: ["created", "authorized", "unknown"] },
+    }).sort({ attemptNumber: -1 });
+
+    if (priorAttempt && priorAttempt.gatewayOrderId) {
+      let gatewayPayments;
+      try {
+        gatewayPayments = await providerInstance.fetchOrderPayments(priorAttempt.gatewayOrderId);
+      } catch (err) {
+        throw new AppError({
+          message:
+            "Unable to verify previous payment attempt with Razorpay. Please wait a moment before retrying.",
+          statusCode: 503,
+          code: ApiPaymentCode.PAYMENT_STATUS_UNKNOWN,
+          cause: err,
+        });
+      }
+
+      const capturedGw = gatewayPayments.find((p) => p.captured || p.status === "captured");
+      if (capturedGw && payment) {
+        await this.runInPaymentTransaction(async (session) => {
+          assertValidPaymentTransition(payment.status, "successful", {
+            viaAuthoritativeReconciliation: true,
+          });
+          payment.status = "successful";
+          payment.verificationStatus = "verified";
+          payment.capturedAmount = payment.amount;
+          payment.gatewayPaymentId = capturedGw.gatewayPaymentId;
+          await payment.save({ session });
+
+          await PaymentAttempt.updateOne(
+            { _id: priorAttempt._id },
+            {
+              $set: {
+                status: "captured",
+                verificationStatus: "verified",
+                gatewayPaymentId: capturedGw.gatewayPaymentId,
+              },
+            },
+            { session: session || undefined }
+          );
+
+          if (order.status === "pending") {
+            order.status = "confirmed";
+            order.statusHistory.push({
+              fromStatus: "pending",
+              toStatus: "confirmed",
+              changedBy: userId || guestId || "system",
+              role: "customer",
+              reason: `Captured prior payment (${capturedGw.gatewayPaymentId}) reconciled on retry`,
+              timestamp: new Date(),
+            });
+            await order.save({ session });
+          }
+
+          if (order.couponCode) {
+            await couponService.finalizeCouponRedemption(
+              order.couponCode,
+              order._id.toString(),
+              session
+            );
+          }
+        });
+
+        try {
+          await cartService.clearCart(order.userId?.toString(), order.guestId || undefined);
+        } catch {
+          // Non-critical
+        }
+
+        throw new ConflictError(
+          "Your previous payment was already captured and your order is confirmed.",
+          undefined,
+          ApiPaymentCode.PAYMENT_ALREADY_SETTLED
+        );
+      }
+
+      const authorizedGw = gatewayPayments.find((p) => p.status === "authorized" && !p.captured);
+      if (authorizedGw) {
+        if (payment) {
+          assertValidPaymentTransition(payment.status, "processing");
+          payment.status = "processing";
+          payment.verificationStatus = "pending_verification";
+          payment.gatewayPaymentId = authorizedGw.gatewayPaymentId;
+          await payment.save();
+        }
+        await PaymentAttempt.updateOne(
+          { _id: priorAttempt._id },
+          {
+            $set: {
+              status: "authorized",
+              verificationStatus: "pending_verification",
+              gatewayPaymentId: authorizedGw.gatewayPaymentId,
+            },
+          }
+        );
+
+        throw new ConflictError(
+          "A previous payment attempt is authorized and awaiting confirmation. Please check status instead of retrying.",
+          undefined,
+          ApiPaymentCode.PAYMENT_NOT_CAPTURED
+        );
+      }
+
+      // Safe to supersede prior unpaid attempt; never mark it "failed" just because retry was clicked
+      await PaymentAttempt.updateOne(
+        { _id: priorAttempt._id },
+        {
+          $set: {
+            status: "superseded",
+          },
+        }
+      );
+
+      if (payment && payment.status === "processing") {
+        payment.status = "failed";
+        await payment.save();
+      }
+    }
+
+    const result = await this.initiatePayment(
+      orderIdOrNumber,
+      userId,
+      guestId,
+      payment?.provider || "razorpay",
+      order.pricingSnapshot?.currency || "INR"
+    );
+
+    if (priorAttempt && result.attemptId) {
+      await PaymentAttempt.updateOne(
+        { _id: priorAttempt._id },
+        { $set: { supersededByAttemptId: result.attemptId } }
+      );
+    }
+
+    return result;
   }
 
   /**
