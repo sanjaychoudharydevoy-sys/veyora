@@ -107,6 +107,14 @@ export const apiEnvSchema = z
       }
     }
 
+    if (data.NODE_ENV === "development" && data.RAZORPAY_KEY_ID.startsWith("rzp_live_")) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["RAZORPAY_KEY_ID"],
+        message: "Live Razorpay credentials (rzp_live_*) cannot be used in development",
+      });
+    }
+
     if (data.RAZORPAY_MODE === "live") {
       if (!data.RAZORPAY_KEY_ID.startsWith("rzp_live_")) {
         ctx.addIssue({

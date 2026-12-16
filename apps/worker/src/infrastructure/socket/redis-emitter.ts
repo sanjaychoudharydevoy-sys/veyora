@@ -90,6 +90,11 @@ export const workerSocketEmitter = {
           .to(SOCKET_ROOMS.user(payload.userId))
           .emit(SOCKET_EVENTS.SERVER_TO_CLIENT.PAYMENT_UPDATED, payload);
       }
+      if (payload.orderId) {
+        emitter
+          .to(SOCKET_ROOMS.order(payload.orderId))
+          .emit(SOCKET_EVENTS.SERVER_TO_CLIENT.PAYMENT_UPDATED, payload);
+      }
       emitter
         .to(SOCKET_ROOMS.adminPayments)
         .emit(SOCKET_EVENTS.SERVER_TO_CLIENT.PAYMENT_UPDATED, payload);

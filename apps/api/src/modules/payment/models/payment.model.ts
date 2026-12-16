@@ -1,5 +1,10 @@
 import mongoose, { Document, Schema, Types } from "mongoose";
-import { PaymentProvider, PaymentStatus, RefundStatus } from "@veyora/types";
+import {
+  PaymentProvider,
+  PaymentStatus,
+  PaymentVerificationStatus,
+  RefundStatus,
+} from "@veyora/types";
 
 export interface IPaymentRefund {
   refundId: string;
@@ -25,6 +30,10 @@ export interface IPayment extends Document {
   amount: number;
   currency: string;
   status: PaymentStatus;
+  verificationStatus: PaymentVerificationStatus;
+  capturedAmount: number;
+  refundedAmount: number;
+  activeAttemptId?: string | null;
   attemptCount: number;
   refunds: IPaymentRefund[];
   idempotencyKey?: string | null;
@@ -125,6 +134,32 @@ const paymentSchema = new Schema<IPayment>(
       default: "pending",
       index: true,
     },
+    verificationStatus: {
+      type: String,
+      enum: [
+        "unverified",
+        "pending_verification",
+        "verification_required",
+        "verified",
+        "failed",
+        "unknown",
+      ],
+      default: "unverified",
+    },
+    capturedAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    refundedAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    activeAttemptId: {
+      type: String,
+      default: null,
+    },
     attemptCount: {
       type: Number,
       default: 1,
@@ -157,5 +192,7 @@ const paymentSchema = new Schema<IPayment>(
 
 paymentSchema.index({ createdAt: -1 });
 paymentSchema.index({ orderId: 1, status: 1 });
+paymentSchema.index({ "refunds.idempotencyKey": 1 }, { sparse: true });
+paymentSchema.index({ "refunds.gatewayRefundId": 1 }, { sparse: true });
 
 export const Payment = mongoose.model<IPayment>("Payment", paymentSchema);

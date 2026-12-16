@@ -48,6 +48,10 @@ export function notifyApiSuccess(result: unknown): boolean {
   return true;
 }
 
+export function notifySuccess(message: string, id?: string): void {
+  toast.success(message, { id: id || `success:${message}` });
+}
+
 export function notifyWarning(message: string, description?: string): void {
   toast.warning(message, { id: `warning:${message}`, description });
 }

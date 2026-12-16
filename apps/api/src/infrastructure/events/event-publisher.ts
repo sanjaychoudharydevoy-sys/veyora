@@ -117,6 +117,13 @@ export class EventPublisher {
       );
     }
 
+    if (payment.orderId) {
+      io.to(SOCKET_ROOMS.order(payment.orderId)).emit(
+        SOCKET_EVENTS.SERVER_TO_CLIENT.PAYMENT_UPDATED,
+        payload
+      );
+    }
+
     io.to(SOCKET_ROOMS.adminPayments).emit(SOCKET_EVENTS.SERVER_TO_CLIENT.PAYMENT_UPDATED, payload);
   }
 

@@ -21,6 +21,7 @@ vi.mock("@/lib/api/admin-payment-api", () => ({
     refundPayment: vi.fn(),
     getRecoverableRefundIntents: vi.fn(),
     getPaymentStatus: vi.fn(),
+    reconcilePayment: vi.fn(),
   },
 }));
 

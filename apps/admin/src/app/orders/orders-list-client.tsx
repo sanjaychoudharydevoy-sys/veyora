@@ -32,7 +32,8 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { OptimizedImage } from "@/components/ui/optimized-image";
 import { adminOrdersApi } from "@/lib/api/admin-orders-api";
-import { adminOrderKeys } from "@/lib/api/query-keys";
+import { adminOrderKeys, adminPaymentKeys } from "@/lib/api/query-keys";
+import { PaymentStatusBadge, RefundStatusBadge } from "@/components/orders/payment-status-badge";
 import { adminPaymentApi } from "@/lib/api/admin-payment-api";
 import {
   OrderDto,
@@ -204,6 +205,24 @@ export function OrdersListClient() {
     },
   });
 
+  const { data: selectedOrderPayment, isFetching: isFetchingSelectedPayment } = useQuery({
+    queryKey: adminPaymentKeys.detail(selectedOrder?.id || ""),
+    queryFn: () => adminPaymentApi.getPaymentStatus(selectedOrder!.id),
+    enabled: Boolean(selectedOrder?.id),
+    retry: false,
+  });
+
+  const reconcileSelectedMutation = useMutation({
+    mutationFn: (orderId: string) => adminPaymentApi.reconcilePayment(orderId),
+    onSuccess: (res) => {
+      notifyApiSuccess(res);
+      queryClient.invalidateQueries({ queryKey: adminOrderKeys.all });
+      queryClient.invalidateQueries({ queryKey: adminPaymentKeys.all });
+      refetch();
+    },
+    onError: (err) => notifyApiError(err),
+  });
+
   const handleOpenStatusModal = (order: OrderDto) => {
     setOrderToUpdate(order);
     const allowed = VALID_STATUS_TRANSITIONS[order.status] || [];
@@ -252,7 +271,7 @@ export function OrdersListClient() {
     onSuccess: (refund) => {
       queryClient.invalidateQueries({ queryKey: adminOrderKeys.all });
       queryClient.invalidateQueries({ queryKey: adminOrderKeys.unfulfilled() });
-      queryClient.invalidateQueries({ queryKey: ["admin-payments"] });
+      queryClient.invalidateQueries({ queryKey: adminPaymentKeys.all });
       setLastRefundResult(refund);
       refetch();
 
@@ -799,10 +818,80 @@ export function OrdersListClient() {
                   </span>
                 </div>
 
-                {selectedOrder.status !== "pending" &&
-                  selectedOrder.status !== "cancelled" &&
-                  selectedOrder.status !== "refunded" && (
-                    <div className="pt-2 flex justify-end">
+                {selectedOrderPayment && (
+                  <div className="pt-2 space-y-2 border-t border-border/50 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-muted-foreground">Gateway Payment Status</span>
+                      <PaymentStatusBadge status={selectedOrderPayment.status} />
+                    </div>
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>Razorpay Order ID</span>
+                      <span className="font-mono text-foreground">
+                        {selectedOrderPayment.gatewayOrderId}
+                      </span>
+                    </div>
+                    {selectedOrderPayment.gatewayPaymentId && (
+                      <div className="flex justify-between text-muted-foreground">
+                        <span>Razorpay Payment ID</span>
+                        <span className="font-mono text-foreground">
+                          {selectedOrderPayment.gatewayPaymentId}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>Attempts</span>
+                      <span className="tabular-nums text-foreground">
+                        {selectedOrderPayment.attemptCount}
+                      </span>
+                    </div>
+                    {selectedOrderPayment.refunds.length > 0 && (
+                      <div className="space-y-1.5 pt-1">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          Refunds ({selectedOrderPayment.refunds.length})
+                        </span>
+                        {selectedOrderPayment.refunds.map((ref) => (
+                          <div
+                            key={ref.refundId}
+                            className="flex items-center justify-between rounded-lg bg-background/60 px-2.5 py-1.5"
+                          >
+                            <span className="font-mono text-[11px]">
+                              {ref.gatewayRefundId || ref.refundId}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <span className="tabular-nums font-medium">
+                                ₹{ref.amount.toFixed(2)}
+                              </span>
+                              <RefundStatusBadge status={ref.status} />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="pt-2 flex flex-wrap justify-end gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => reconcileSelectedMutation.mutate(selectedOrder.id)}
+                    disabled={reconcileSelectedMutation.isPending || isFetchingSelectedPayment}
+                    className="rounded-xl text-xs h-8"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 mr-1.5 ${
+                        reconcileSelectedMutation.isPending ? "animate-spin" : ""
+                      }`}
+                    />
+                    <span>Reconcile Payment</span>
+                  </Button>
+                  {selectedOrder.status !== "pending" &&
+                    selectedOrder.status !== "cancelled" &&
+                    selectedOrder.status !== "refunded" &&
+                    (!selectedOrderPayment ||
+                      (selectedOrderPayment.provider === "razorpay" &&
+                        (selectedOrderPayment.status === "successful" ||
+                          selectedOrderPayment.status === "partially_refunded"))) && (
                       <Button
                         size="sm"
                         variant="outline"
@@ -812,8 +901,8 @@ export function OrdersListClient() {
                         <RotateCcw className="h-3.5 w-3.5 mr-1.5" />
                         <span>Issue Gateway Refund</span>
                       </Button>
-                    </div>
-                  )}
+                    )}
+                </div>
               </div>
 
               {/* Status History & Audit Log */}

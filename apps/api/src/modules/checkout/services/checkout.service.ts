@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import mongoose, { Types } from "mongoose";
 import { Address, IAddress } from "../models/address.model";
 import { Order, IOrder, IOrderItem } from "../models/order.model";
+import { Payment } from "../../payment/models/payment.model";
 import { cartService } from "../../cart/services/cart.service";
 import { Product, IProduct } from "../../catalog/models/product.model";
 import { Inventory } from "../../inventory/models/inventory.model";
@@ -1380,6 +1381,21 @@ export class CheckoutService {
           undefined,
           ApiOrderCode.ORDER_CANNOT_BE_CANCELLED
         );
+      }
+
+      if (!isAdmin && mongoose.connection.readyState === 1) {
+        const settledPayment = await Payment.findOne({
+          orderId: order._id,
+          status: { $in: ["successful", "partially_refunded"] },
+        }).session(session || null);
+
+        if (settledPayment) {
+          throw new ConflictError(
+            "This order has already been paid. Please request a refund through support or the order refund workflow.",
+            undefined,
+            ApiOrderCode.ORDER_CANNOT_BE_CANCELLED
+          );
+        }
       }
 
       const now = new Date();

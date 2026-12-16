@@ -6,6 +6,7 @@ interface MongoHealth {
   connected: boolean;
   state: string;
   latencyMs?: number;
+  transactionsSupported?: boolean;
 }
 
 const stateNames: Record<number, string> = {
@@ -95,10 +96,19 @@ export class MongoDatabase {
       await mongoose.connection.db.admin().ping();
       const latencyMs = Date.now() - start;
 
+      let transactionsSupported = false;
+      try {
+        const hello = await mongoose.connection.db.admin().command({ hello: 1 });
+        transactionsSupported = Boolean(hello?.setName || hello?.msg === "isdbgrid");
+      } catch {
+        transactionsSupported = false;
+      }
+
       return {
         connected: true,
         state: "connected",
         latencyMs,
+        transactionsSupported,
       };
     } catch {
       return {

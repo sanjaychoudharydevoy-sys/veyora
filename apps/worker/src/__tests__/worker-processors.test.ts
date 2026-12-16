@@ -220,7 +220,14 @@ describe("Worker Background Job Processors", () => {
       });
       expect(logger.info).toHaveBeenCalledWith(
         "PAYMENT_WORKER",
-        expect.stringContaining("captured ₹4999")
+        expect.stringContaining("captured ₹4999"),
+        expect.objectContaining({
+          jobId: "job-pay-202",
+          paymentId: "pay_rzp_987654",
+          orderId: "ord_123456",
+          status: "captured",
+          amount: 4999,
+        })
       );
     });
   });

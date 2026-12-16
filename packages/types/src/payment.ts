@@ -7,12 +7,24 @@ export type PaymentProvider = "razorpay" | "stripe" | "cod";
 export type PaymentStatus =
   "pending" | "processing" | "successful" | "failed" | "refunded" | "partially_refunded";
 
+export type PaymentVerificationStatus =
+  | "unverified"
+  | "pending_verification"
+  | "verification_required"
+  | "verified"
+  | "failed"
+  | "unknown";
+
+export type PaymentAttemptStatus =
+  "created" | "authorized" | "captured" | "failed" | "unknown" | "superseded";
+
 export type RefundStatus = "intent" | "pending" | "processed" | "failed" | "ambiguous";
 
 export interface PaymentOrderInitDto {
   orderId: string;
   orderNumber: string;
   paymentId: string;
+  attemptId?: string;
   provider: PaymentProvider;
   gatewayOrderId: string;
   amount: number;
@@ -96,6 +108,9 @@ export interface PaymentDetailsDto {
   amount: number;
   currency: string;
   status: PaymentStatus;
+  verificationStatus?: PaymentVerificationStatus;
+  capturedAmount?: number;
+  refundedAmount?: number;
   attemptCount: number;
   refunds: PaymentRefundDto[];
   createdAt: string;

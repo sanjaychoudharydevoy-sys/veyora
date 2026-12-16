@@ -1,6 +1,9 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
 import { Request, Response, NextFunction } from "express";
 import { paymentService } from "../services/payment.service";
+import { paymentReconciliationService } from "../services/payment-reconciliation.service";
+import { paymentAuditService } from "../services/payment-audit.service";
+import { PaymentAttempt } from "../models/payment-attempt.model";
+import { WebhookEvent } from "../models/webhook-event.model";
 import { ApiPaymentCode } from "@veyora/types";
 import { BadRequestError, ConflictError } from "@veyora/utils";
 import { refundIdempotencyKeySchema } from "@veyora/validators";
@@ -10,12 +13,18 @@ export class PaymentController {
   public async initiatePayment(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const { orderId, provider, currency } = req.body;
+      const rawIdempotencyKey = req.headers["x-idempotency-key"];
+      const idempotencyKey =
+        typeof rawIdempotencyKey === "string" && rawIdempotencyKey.trim().length > 0
+          ? rawIdempotencyKey.trim()
+          : undefined;
       const initDto = await paymentService.initiatePayment(
         orderId,
         req.user?.id,
         req.guestId,
         provider,
-        currency
+        currency,
+        idempotencyKey
       );
 
       sendSuccess(res, {
@@ -90,7 +99,15 @@ export class PaymentController {
       const signature = (req.headers["x-razorpay-signature"] as string) || "";
       const providerEventId =
         (req.headers["x-razorpay-event-id"] as string | undefined)?.trim() || undefined;
-      const rawBody = (req as any).rawBody || JSON.stringify(req.body);
+      const rawBody = (req as Request & { rawBody?: string }).rawBody;
+
+      if (typeof rawBody !== "string" || rawBody.length === 0) {
+        throw new BadRequestError(
+          "Missing raw webhook body for signature verification.",
+          undefined,
+          ApiPaymentCode.PAYMENT_WEBHOOK_SIGNATURE_INVALID
+        );
+      }
 
       const result = await paymentService.handleWebhook(
         "razorpay",
@@ -179,6 +196,52 @@ export class PaymentController {
         code: ApiPaymentCode.PAYMENT_DETAILS_FETCHED,
         message: "Recoverable refund intents retrieved successfully.",
         data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  public async reconcileOrderPayment(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const orderId = String(req.params.orderId || "");
+      const result = await paymentReconciliationService.reconcilePaymentForOrder(orderId);
+
+      sendSuccess(res, {
+        statusCode: 200,
+        code: ApiPaymentCode.PAYMENT_DETAILS_FETCHED,
+        message: "Payment reconciliation completed.",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  public async getPaymentMetrics(_req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const [unknownAttempts, failedWebhooks, processingWebhooks] = await Promise.all([
+        PaymentAttempt.countDocuments({ status: { $in: ["unknown", "authorized"] } }),
+        WebhookEvent.countDocuments({ status: "failed" }),
+        WebhookEvent.countDocuments({ status: "processing" }),
+      ]);
+
+      sendSuccess(res, {
+        statusCode: 200,
+        code: ApiPaymentCode.PAYMENT_DETAILS_FETCHED,
+        message: "Payment observability metrics retrieved successfully.",
+        data: {
+          metrics: paymentAuditService.getMetricsSnapshot(),
+          backlog: {
+            unknownAttempts,
+            failedWebhooks,
+            processingWebhooks,
+          },
+        },
       });
     } catch (error) {
       next(error);

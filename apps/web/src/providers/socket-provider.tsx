@@ -7,6 +7,7 @@ import { useAuthStore } from "@/stores/auth-store";
 import { SOCKET_EVENTS } from "@veyora/config";
 import { NotificationDto } from "@veyora/types";
 import { notifyInfo } from "@/lib/notifications";
+import { cartKeys, notificationKeys, orderKeys, paymentKeys } from "@/lib/api/query-keys";
 
 interface SocketContextValue {
   socket: Socket | null;
@@ -49,6 +50,9 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
 
     newSocket.on("connect", () => {
       setIsConnected(true);
+      // Recover missed events on connect/reconnect by refetching active payment and order queries
+      queryClient.refetchQueries({ queryKey: paymentKeys.all, type: "active" });
+      queryClient.refetchQueries({ queryKey: orderKeys.all, type: "active" });
     });
 
     newSocket.on("disconnect", () => {
@@ -62,31 +66,46 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
         notifyInfo(notification.title, notification.message);
 
         // Refresh queries
-        queryClient.invalidateQueries({ queryKey: ["notifications"] });
-        queryClient.invalidateQueries({ queryKey: ["notifications-unread-count"] });
+        queryClient.invalidateQueries({ queryKey: notificationKeys.all });
+        queryClient.invalidateQueries({ queryKey: notificationKeys.unreadCount() });
       }
     );
 
     // 2. Listen for unread count updates
     newSocket.on(SOCKET_EVENTS.SERVER_TO_CLIENT.NOTIFICATION_UNREAD_COUNT, () => {
-      queryClient.invalidateQueries({ queryKey: ["notifications-unread-count"] });
+      queryClient.invalidateQueries({ queryKey: notificationKeys.unreadCount() });
     });
 
     // 3. Listen for order status transitions
     newSocket.on(
       SOCKET_EVENTS.SERVER_TO_CLIENT.ORDER_UPDATED,
-      (_orderData: { orderNumber: string; status: string }) => {
-        queryClient.invalidateQueries({ queryKey: ["orders"] });
-        queryClient.invalidateQueries({ queryKey: ["order"] });
+      (orderData: { orderId?: string; orderNumber?: string; status?: string }) => {
+        queryClient.invalidateQueries({ queryKey: orderKeys.all });
+        if (orderData?.orderId) {
+          queryClient.invalidateQueries({ queryKey: orderKeys.detail(orderData.orderId) });
+        }
       }
     );
 
-    // 4. Listen for shipment dispatch updates
+    // 4. Listen for authoritative payment status updates (persist-before-emit)
+    newSocket.on(
+      SOCKET_EVENTS.SERVER_TO_CLIENT.PAYMENT_UPDATED,
+      (paymentData: { orderId?: string; status?: string }) => {
+        if (paymentData?.orderId) {
+          queryClient.invalidateQueries({ queryKey: paymentKeys.status(paymentData.orderId) });
+        } else {
+          queryClient.invalidateQueries({ queryKey: paymentKeys.all });
+        }
+        queryClient.invalidateQueries({ queryKey: orderKeys.all });
+        queryClient.invalidateQueries({ queryKey: cartKeys.current() });
+      }
+    );
+
+    // 5. Listen for shipment dispatch updates
     newSocket.on(
       SOCKET_EVENTS.SERVER_TO_CLIENT.SHIPMENT_UPDATED,
       (_shipmentData: { trackingNumber: string; status: string }) => {
-        queryClient.invalidateQueries({ queryKey: ["orders"] });
-        queryClient.invalidateQueries({ queryKey: ["order"] });
+        queryClient.invalidateQueries({ queryKey: orderKeys.all });
         queryClient.invalidateQueries({ queryKey: ["order-shipments"] });
         queryClient.invalidateQueries({ queryKey: ["public-tracking"] });
       }
