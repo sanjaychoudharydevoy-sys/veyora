@@ -18,23 +18,13 @@ export type PaymentVerificationStatus =
 export type PaymentAttemptStatus =
   "created" | "authorized" | "captured" | "failed" | "unknown" | "superseded";
 
-export type PaymentVerificationStatus =
-  | "unverified"
-  | "pending_verification"
-  | "verification_required"
-  | "verified"
-  | "failed"
-  | "unknown";
-
-export type PaymentAttemptStatus =
-  "created" | "authorized" | "captured" | "failed" | "unknown" | "superseded";
-
 export type RefundStatus = "intent" | "pending" | "processed" | "failed" | "ambiguous";
 
 export interface PaymentOrderInitDto {
   orderId: string;
   orderNumber: string;
   paymentId: string;
+  attemptId?: string;
   provider: PaymentProvider;
   gatewayOrderId: string;
   amount: number;

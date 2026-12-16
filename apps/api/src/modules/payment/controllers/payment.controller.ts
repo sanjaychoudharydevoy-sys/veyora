@@ -10,12 +10,18 @@ export class PaymentController {
   public async initiatePayment(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const { orderId, provider, currency } = req.body;
+      const rawIdempotencyKey = req.headers["x-idempotency-key"];
+      const idempotencyKey =
+        typeof rawIdempotencyKey === "string" && rawIdempotencyKey.trim().length > 0
+          ? rawIdempotencyKey.trim()
+          : undefined;
       const initDto = await paymentService.initiatePayment(
         orderId,
         req.user?.id,
         req.guestId,
         provider,
-        currency
+        currency,
+        idempotencyKey
       );
 
       sendSuccess(res, {

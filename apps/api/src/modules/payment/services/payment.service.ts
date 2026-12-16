@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import mongoose, { Types } from "mongoose";
 import { Payment } from "../models/payment.model";
+import { PaymentAttempt } from "../models/payment-attempt.model";
 import { WebhookEvent } from "../models/webhook-event.model";
 import { Order } from "../../checkout/models/order.model";
 import { PaymentProviderFactory } from "../providers/payment-provider.factory";
@@ -93,7 +94,8 @@ export class PaymentService {
     userId: string | undefined,
     guestId: string | undefined,
     provider: PaymentProvider = "razorpay",
-    currency = "INR"
+    currency = "INR",
+    idempotencyKey?: string
   ): Promise<PaymentOrderInitDto> {
     const isObjectId = mongoose.Types.ObjectId.isValid(orderIdOrNumber);
     const orderQuery: Record<string, any> = isObjectId
@@ -135,12 +137,32 @@ export class PaymentService {
       );
     }
 
-    // Check if order already has a successful payment
-    const existingSuccessfulPayment = await Payment.findOne({
+    // Validate canonical server-side currency and payable amount
+    const canonicalCurrency = (order.pricingSnapshot?.currency || "INR").toUpperCase();
+    const requestedCurrency = currency.toUpperCase();
+    if (requestedCurrency !== canonicalCurrency) {
+      throw new BadRequestError(
+        `Currency mismatch: order requires "${canonicalCurrency}", received "${requestedCurrency}".`,
+        undefined,
+        ApiPaymentCode.PAYMENT_CURRENCY_MISMATCH
+      );
+    }
+
+    const amountSubunits = Math.round(order.total * 100);
+    if (!Number.isFinite(amountSubunits) || amountSubunits <= 0) {
+      throw new BadRequestError(
+        "Order total must be greater than zero to initiate payment.",
+        undefined,
+        ApiPaymentCode.PAYMENT_AMOUNT_MISMATCH
+      );
+    }
+
+    // Check if order already has a settled payment
+    const existingSettledPayment = await Payment.findOne({
       orderId: order._id,
-      status: "successful",
+      status: { $in: ["successful", "partially_refunded", "refunded"] },
     });
-    if (existingSuccessfulPayment) {
+    if (existingSettledPayment) {
       throw new ConflictError(
         "Order has already been settled and paid successfully.",
         undefined,
@@ -164,21 +186,8 @@ export class PaymentService {
     }
 
     const providerInstance = PaymentProviderFactory.getProvider(provider);
-    const amountSubunits = Math.round(order.total * 100);
 
-    // Create provider gateway order
-    const gatewayResult = await providerInstance.createPaymentOrder({
-      amountSubunits,
-      currency: currency.toUpperCase(),
-      receipt: order.orderNumber,
-      notes: {
-        orderId: order._id.toString(),
-        orderNumber: order.orderNumber,
-        customerEmail: order.customerEmail,
-      },
-    });
-
-    // Check for existing pending/failed payment to reuse or increment attempts
+    // Ensure a single canonical Payment record exists for this order before creating attempts
     let payment = await Payment.findOne({
       orderId: order._id,
       status: { $in: ["pending", "processing", "failed"] },
@@ -186,48 +195,190 @@ export class PaymentService {
 
     if (payment) {
       assertValidPaymentTransition(payment.status, "pending", { viaRetry: true });
-      payment.attemptCount += 1;
-      payment.provider = provider;
-      payment.gatewayOrderId = gatewayResult.gatewayOrderId;
-      payment.amount = order.total;
-      payment.currency = currency.toUpperCase();
-      payment.status = "pending";
-      payment.verificationStatus = "unverified";
-      payment.error = null;
-    } else {
+    }
+
+    // Idempotency: reuse matching PaymentAttempt by explicit idempotencyKey or active created attempt
+    if (idempotencyKey) {
+      const idempotentAttempt = await PaymentAttempt.findOne({
+        orderId: order._id,
+        idempotencyKey,
+      });
+      if (idempotentAttempt?.gatewayOrderId && payment) {
+        return {
+          orderId: order._id.toString(),
+          orderNumber: order.orderNumber,
+          paymentId: payment._id.toString(),
+          attemptId: idempotentAttempt.attemptId,
+          provider,
+          gatewayOrderId: idempotentAttempt.gatewayOrderId,
+          amount: order.total,
+          amountSubunits,
+          currency: canonicalCurrency,
+          keyId: providerInstance.keyId,
+          customer: {
+            name: order.customerName,
+            email: order.customerEmail,
+            phone: order.shippingAddress.phone || undefined,
+          },
+        };
+      }
+    }
+
+    const activeAttempt = await PaymentAttempt.findOne({
+      orderId: order._id,
+      status: { $in: ["created", "authorized", "unknown"] },
+    }).sort({ attemptNumber: -1 });
+
+    if (activeAttempt) {
+      if (activeAttempt.status === "authorized" || activeAttempt.status === "unknown") {
+        throw new ConflictError(
+          "A payment attempt is already in progress or awaiting gateway verification.",
+          undefined,
+          ApiPaymentCode.PAYMENT_ALREADY_PROCESSED
+        );
+      }
+
+      if (
+        activeAttempt.status === "created" &&
+        activeAttempt.gatewayOrderId &&
+        activeAttempt.amountSubunits === amountSubunits &&
+        activeAttempt.currency === canonicalCurrency &&
+        activeAttempt.provider === provider &&
+        payment
+      ) {
+        return {
+          orderId: order._id.toString(),
+          orderNumber: order.orderNumber,
+          paymentId: payment._id.toString(),
+          attemptId: activeAttempt.attemptId,
+          provider,
+          gatewayOrderId: activeAttempt.gatewayOrderId,
+          amount: order.total,
+          amountSubunits,
+          currency: canonicalCurrency,
+          keyId: providerInstance.keyId,
+          customer: {
+            name: order.customerName,
+            email: order.customerEmail,
+            phone: order.shippingAddress.phone || undefined,
+          },
+        };
+      }
+
+      if (activeAttempt.status === "created" && !activeAttempt.gatewayOrderId) {
+        throw new ConflictError(
+          "Payment order creation is already in progress for this order. Please wait.",
+          undefined,
+          ApiPaymentCode.PAYMENT_ALREADY_PROCESSED
+        );
+      }
+    }
+
+    if (!payment) {
       payment = new Payment({
         orderId: order._id,
         orderNumber: order.orderNumber,
         userId: order.userId || null,
         guestId: order.guestId || null,
         provider,
-        gatewayOrderId: gatewayResult.gatewayOrderId,
+        gatewayOrderId: `pending_${order._id.toString()}`,
         amount: order.total,
-        currency: currency.toUpperCase(),
+        currency: canonicalCurrency,
         status: "pending",
         verificationStatus: "unverified",
         capturedAmount: 0,
         refundedAmount: 0,
-        attemptCount: 1,
+        attemptCount: 0,
         refunds: [],
         metadata: {
           customerEmail: order.customerEmail,
           customerName: order.customerName,
         },
       });
+      await payment.save();
     }
 
+    const latestAttempt = await PaymentAttempt.findOne({ orderId: order._id }).sort({
+      attemptNumber: -1,
+    });
+    const nextAttemptNumber = (latestAttempt?.attemptNumber ?? 0) + 1;
+    const attemptId = `att_${crypto.randomBytes(8).toString("hex")}`;
+
+    let reservedAttempt;
+    try {
+      reservedAttempt = await PaymentAttempt.create({
+        attemptId,
+        paymentId: payment._id,
+        orderId: order._id,
+        orderNumber: order.orderNumber,
+        attemptNumber: nextAttemptNumber,
+        provider,
+        gatewayOrderId: null,
+        amount: order.total,
+        amountSubunits,
+        currency: canonicalCurrency,
+        status: "created",
+        verificationStatus: "unverified",
+        idempotencyKey: idempotencyKey || null,
+      });
+    } catch (err) {
+      const mongoErr = err as { code?: number };
+      if (mongoErr?.code === 11000) {
+        throw new ConflictError(
+          "Concurrent payment initiation detected for this order. Please refresh status.",
+          undefined,
+          ApiPaymentCode.PAYMENT_ALREADY_PROCESSED
+        );
+      }
+      throw err;
+    }
+
+    let gatewayResult;
+    try {
+      gatewayResult = await providerInstance.createPaymentOrder({
+        amountSubunits,
+        currency: canonicalCurrency,
+        receipt: order.orderNumber,
+        notes: {
+          orderId: order._id.toString(),
+          orderNumber: order.orderNumber,
+          attemptId,
+          customerEmail: order.customerEmail,
+        },
+      });
+    } catch (err) {
+      reservedAttempt.status = "failed";
+      reservedAttempt.failureCode = ApiPaymentCode.PAYMENT_ORDER_CREATION_FAILED;
+      reservedAttempt.failureDescription =
+        err instanceof Error ? err.message : "Gateway order creation failed";
+      await reservedAttempt.save();
+      throw err;
+    }
+
+    reservedAttempt.gatewayOrderId = gatewayResult.gatewayOrderId;
+    await reservedAttempt.save();
+
+    payment.attemptCount = nextAttemptNumber;
+    payment.activeAttemptId = attemptId;
+    payment.provider = provider;
+    payment.gatewayOrderId = gatewayResult.gatewayOrderId;
+    payment.amount = order.total;
+    payment.currency = canonicalCurrency;
+    payment.status = "pending";
+    payment.verificationStatus = "unverified";
+    payment.error = null;
     await payment.save();
 
     return {
       orderId: order._id.toString(),
       orderNumber: order.orderNumber,
       paymentId: payment._id.toString(),
+      attemptId,
       provider,
       gatewayOrderId: gatewayResult.gatewayOrderId,
       amount: order.total,
       amountSubunits,
-      currency: currency.toUpperCase(),
+      currency: canonicalCurrency,
       keyId: providerInstance.keyId,
       customer: {
         name: order.customerName,
