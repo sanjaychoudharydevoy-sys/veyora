@@ -38,6 +38,11 @@ interface RazorpayRawRefund {
 import { ApiPaymentCode } from "@veyora/types";
 import { env } from "../../../config/env";
 import { AppError, logger } from "@veyora/utils";
+import {
+  classifyProviderError,
+  retryIdempotentProviderRead,
+  withProviderTimeout,
+} from "../services/payment-error-classifier";
 
 export class RazorpayPaymentProvider implements IPaymentProvider {
   public readonly providerName = "razorpay";
@@ -147,21 +152,27 @@ export class RazorpayPaymentProvider implements IPaymentProvider {
     }
 
     try {
-      const payment = (await this.razorpayClient.payments.fetch(
-        paymentId
-      )) as unknown as RazorpayRawPayment;
+      const payment = await retryIdempotentProviderRead(() =>
+        withProviderTimeout(
+          this.razorpayClient!.payments.fetch(paymentId) as unknown as Promise<RazorpayRawPayment>,
+          15_000,
+          "Razorpay payments.fetch"
+        )
+      );
       if (!payment?.id) {
         throw new Error("Razorpay returned an invalid payment payload without id");
       }
       return this.mapRawPayment(payment);
     } catch (err) {
+      const classified = classifyProviderError(err);
       logger.error("RAZORPAY", "Failed fetching payment from Razorpay.", {
         paymentId,
+        category: classified.category,
         ...this.extractGatewayErrorContext(err),
       });
       throw new AppError({
         message: "Unable to verify payment status with gateway. Please try again.",
-        statusCode: 502,
+        statusCode: classified.httpStatus,
         code: ApiPaymentCode.PAYMENT_VERIFICATION_FAILED,
         cause: err,
       });
@@ -178,18 +189,26 @@ export class RazorpayPaymentProvider implements IPaymentProvider {
     }
 
     try {
-      const res = (await this.razorpayClient.orders.fetchPayments(gatewayOrderId)) as unknown as {
-        items?: RazorpayRawPayment[];
-      };
+      const res = await retryIdempotentProviderRead(() =>
+        withProviderTimeout(
+          this.razorpayClient!.orders.fetchPayments(gatewayOrderId) as unknown as Promise<{
+            items?: RazorpayRawPayment[];
+          }>,
+          15_000,
+          "Razorpay orders.fetchPayments"
+        )
+      );
       return (res?.items || []).filter((p) => Boolean(p?.id)).map((p) => this.mapRawPayment(p));
     } catch (err) {
+      const classified = classifyProviderError(err);
       logger.error("RAZORPAY", "Failed fetching order payments from Razorpay.", {
         gatewayOrderId,
+        category: classified.category,
         ...this.extractGatewayErrorContext(err),
       });
       throw new AppError({
         message: "Unable to fetch order payment attempts from gateway.",
-        statusCode: 502,
+        statusCode: classified.httpStatus,
         code: ApiPaymentCode.PAYMENT_VERIFICATION_FAILED,
         cause: err,
       });
@@ -244,12 +263,16 @@ export class RazorpayPaymentProvider implements IPaymentProvider {
     }
 
     try {
-      const order = await this.razorpayClient.orders.create({
-        amount: params.amountSubunits,
-        currency: params.currency,
-        receipt: params.receipt,
-        notes: params.notes,
-      });
+      const order = await withProviderTimeout(
+        this.razorpayClient.orders.create({
+          amount: params.amountSubunits,
+          currency: params.currency,
+          receipt: params.receipt,
+          notes: params.notes,
+        }),
+        15_000,
+        "Razorpay orders.create"
+      );
 
       if (!order?.id) {
         throw new Error("Razorpay returned an invalid order payload without id");

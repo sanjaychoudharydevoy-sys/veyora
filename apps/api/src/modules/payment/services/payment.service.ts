@@ -10,6 +10,7 @@ import {
   assertValidRefundTransition,
   isTerminalOrRefundedPaymentStatus,
 } from "./payment-state-machine";
+import { classifyProviderError } from "./payment-error-classifier";
 import {
   PaymentProvider,
   PaymentOrderInitDto,
@@ -521,7 +522,45 @@ export class PaymentService {
     }
 
     // Authoritative provider fetch: signature proves callback authenticity, NOT capture!
-    const gatewayPayment = await providerInstance.fetchPayment(payload.gatewayPaymentId);
+    let gatewayPayment;
+    try {
+      gatewayPayment = await providerInstance.fetchPayment(payload.gatewayPaymentId);
+    } catch (fetchErr) {
+      const classified = classifyProviderError(fetchErr);
+      if (classified.isAmbiguous) {
+        // Network timeout / 5xx / rate limit does NOT prove payment failure.
+        // Preserve the attempt and mark it as requiring reconciliation.
+        assertValidPaymentTransition(payment.status, "processing");
+        payment.status = "processing";
+        payment.verificationStatus = "verification_required";
+        payment.gatewayPaymentId = payload.gatewayPaymentId;
+        payment.gatewaySignature = payload.gatewaySignature;
+        await payment.save();
+
+        await PaymentAttempt.updateOne(
+          { orderId: order._id, gatewayOrderId: payload.gatewayOrderId },
+          {
+            $set: {
+              status: "unknown",
+              verificationStatus: "verification_required",
+              gatewayPaymentId: payload.gatewayPaymentId,
+              failureCode: classified.category,
+              failureDescription:
+                "Gateway confirmation timed out or unavailable; awaiting reconciliation.",
+            },
+          }
+        );
+
+        throw new AppError({
+          message:
+            "Payment received, but confirmation with Razorpay is temporarily delayed. Please check payment status shortly.",
+          statusCode: 503,
+          code: ApiPaymentCode.PAYMENT_STATUS_UNKNOWN,
+          cause: fetchErr,
+        });
+      }
+      throw fetchErr;
+    }
 
     if (gatewayPayment.gatewayOrderId && gatewayPayment.gatewayOrderId !== payload.gatewayOrderId) {
       throw new BadRequestError(

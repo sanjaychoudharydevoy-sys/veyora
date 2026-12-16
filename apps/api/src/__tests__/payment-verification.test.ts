@@ -277,4 +277,38 @@ describe("RZP-004 — Secure Payment Signature Verification & Capture Confirmati
       })
     );
   });
+
+  it("preserves attempt as unknown/verification_required (never failed) when fetchPayment times out", async () => {
+    const order = makeOrder("pending");
+    const payment = makePayment("pending");
+    mockOrderFindOne.mockResolvedValueOnce(order);
+    mockPaymentFindOne.mockResolvedValueOnce(payment);
+    mockVerifySignature.mockReturnValueOnce(true);
+    mockFetchPayment.mockRejectedValueOnce(new Error("ETIMEDOUT"));
+
+    await expect(
+      paymentService.verifyPayment(userId.toString(), undefined, {
+        orderId: orderId.toString(),
+        gatewayOrderId: "order_rzp_1",
+        gatewayPaymentId: "pay_rzp_timeout",
+        gatewaySignature: "sig_valid",
+      })
+    ).rejects.toMatchObject({
+      statusCode: 503,
+      code: ApiPaymentCode.PAYMENT_STATUS_UNKNOWN,
+    });
+
+    expect(payment.status).toBe("processing");
+    expect(payment.verificationStatus).toBe("verification_required");
+    expect(order.status).toBe("pending");
+    expect(mockAttemptUpdateOne).toHaveBeenCalledWith(
+      { orderId, gatewayOrderId: "order_rzp_1" },
+      expect.objectContaining({
+        $set: expect.objectContaining({
+          status: "unknown",
+          verificationStatus: "verification_required",
+        }),
+      })
+    );
+  });
 });
