@@ -5,6 +5,11 @@ import { BadRequestError } from "@veyora/utils";
 
 export class PaymentProviderFactory {
   private static razorpayInstance: RazorpayPaymentProvider | null = null;
+  private static readonly SUPPORTED_PROVIDERS: readonly PaymentProvider[] = ["razorpay"];
+
+  public static getSupportedProviders(): readonly PaymentProvider[] {
+    return this.SUPPORTED_PROVIDERS;
+  }
 
   public static getProvider(provider: PaymentProvider = "razorpay"): IPaymentProvider {
     switch (provider) {
@@ -20,9 +25,10 @@ export class PaymentProviderFactory {
 
   // Allow test mocking injection
   public static setProvider(provider: PaymentProvider, instance: IPaymentProvider): void {
-    if (provider === "razorpay") {
-      this.razorpayInstance = instance as RazorpayPaymentProvider;
+    if (provider !== "razorpay") {
+      throw new BadRequestError(`Cannot register unsupported payment provider: "${provider}"`);
     }
+    this.razorpayInstance = instance as RazorpayPaymentProvider;
   }
 
   public static reset(): void {
