@@ -43,6 +43,7 @@ import {
   retryIdempotentProviderRead,
   withProviderTimeout,
 } from "../services/payment-error-classifier";
+import { paymentAuditService } from "../services/payment-audit.service";
 
 export class RazorpayPaymentProvider implements IPaymentProvider {
   public readonly providerName = "razorpay";
@@ -142,6 +143,25 @@ export class RazorpayPaymentProvider implements IPaymentProvider {
     };
   }
 
+  private async trackProviderOp<T>(operation: string, fn: () => Promise<T>): Promise<T> {
+    const startedAt = Date.now();
+    try {
+      const result = await fn();
+      paymentAuditService.recordProviderCall(operation, Date.now() - startedAt, true);
+      return result;
+    } catch (err) {
+      const classified = classifyProviderError(err);
+      paymentAuditService.recordProviderCall(
+        operation,
+        Date.now() - startedAt,
+        false,
+        classified.category,
+        classified.category === "PROVIDER_TIMEOUT"
+      );
+      throw err;
+    }
+  }
+
   public async fetchPayment(paymentId: string): Promise<GatewayPaymentResult> {
     if (!this.razorpayClient) {
       throw new AppError({
@@ -152,11 +172,15 @@ export class RazorpayPaymentProvider implements IPaymentProvider {
     }
 
     try {
-      const payment = await retryIdempotentProviderRead(() =>
-        withProviderTimeout(
-          this.razorpayClient!.payments.fetch(paymentId) as unknown as Promise<RazorpayRawPayment>,
-          15_000,
-          "Razorpay payments.fetch"
+      const payment = await this.trackProviderOp("payments.fetch", () =>
+        retryIdempotentProviderRead(() =>
+          withProviderTimeout(
+            this.razorpayClient!.payments.fetch(
+              paymentId
+            ) as unknown as Promise<RazorpayRawPayment>,
+            15_000,
+            "Razorpay payments.fetch"
+          )
         )
       );
       if (!payment?.id) {
@@ -225,11 +249,15 @@ export class RazorpayPaymentProvider implements IPaymentProvider {
     }
 
     try {
-      const captured = (await this.razorpayClient.payments.capture(
-        params.paymentId,
-        params.amountSubunits,
-        params.currency
-      )) as unknown as RazorpayRawPayment;
+      const captured = await this.trackProviderOp(
+        "payments.capture",
+        () =>
+          this.razorpayClient!.payments.capture(
+            params.paymentId,
+            params.amountSubunits,
+            params.currency
+          ) as unknown as Promise<RazorpayRawPayment>
+      );
       if (!captured?.id) {
         throw new Error("Razorpay returned an invalid capture payload without id");
       }

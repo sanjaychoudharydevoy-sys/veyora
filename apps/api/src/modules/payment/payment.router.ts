@@ -58,8 +58,16 @@ router.post(
 );
 
 // ==========================================
-// ADMINISTRATOR REFUND ENDPOINTS
+// ADMINISTRATOR REFUND & OBSERVABILITY ENDPOINTS
 // ==========================================
+
+router.get(
+  "/admin/payments/metrics",
+  requireAuth,
+  requireRole("admin", "superadmin"),
+  requirePermission("payments:refund"),
+  paymentController.getPaymentMetrics.bind(paymentController)
+);
 
 router.get(
   "/admin/payments/:orderId/refund-intents/recoverable",

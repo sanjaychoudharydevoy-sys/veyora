@@ -39,6 +39,7 @@ import { cartService } from "../../cart/services/cart.service";
 import { CouponUsage } from "../../coupon/models/coupon-usage.model";
 import { emailService } from "../../email/email.service";
 import { eventPublisher } from "../../../infrastructure/events/event-publisher";
+import { paymentAuditService } from "./payment-audit.service";
 
 export class PaymentService {
   private static readonly WEBHOOK_LEASE_MS = 2 * 60 * 1000;
@@ -514,6 +515,14 @@ export class PaymentService {
         { orderId: order._id.toString(), gatewayOrderId: payload.gatewayOrderId }
       );
 
+      paymentAuditService.recordVerification(false, {
+        orderId: order._id.toString(),
+        paymentId: payment._id.toString(),
+        gatewayOrderId: payload.gatewayOrderId,
+        gatewayPaymentId: payload.gatewayPaymentId,
+        errorCode: "INVALID_SIGNATURE",
+      });
+
       throw new BadRequestError(
         "Payment verification failed. Invalid gateway signature.",
         undefined,
@@ -758,6 +767,20 @@ export class PaymentService {
       // Non-critical background event
     }
 
+    paymentAuditService.recordVerification(true, {
+      orderId: order._id.toString(),
+      paymentId: payment._id.toString(),
+      gatewayOrderId: payment.gatewayOrderId,
+      gatewayPaymentId: payload.gatewayPaymentId,
+      status: payment.status,
+    });
+    paymentAuditService.recordPaymentOutcome("captured", {
+      orderId: order._id.toString(),
+      paymentId: payment._id.toString(),
+      gatewayOrderId: payment.gatewayOrderId,
+      gatewayPaymentId: payload.gatewayPaymentId,
+    });
+
     return {
       success: true,
       orderId: order._id.toString(),
@@ -779,12 +802,17 @@ export class PaymentService {
     eventPayload: Record<string, any>,
     providerEventId?: string
   ): Promise<{ success: boolean; message: string; duplicate?: boolean }> {
+    const webhookStartedAt = Date.now();
     const providerInstance = PaymentProviderFactory.getProvider(provider);
 
     // 1. Verify Webhook Signature
     const isValidSignature = providerInstance.verifyWebhookSignature(rawBody, signature);
     if (!isValidSignature) {
-      logger.warn("WEBHOOK_SECURITY", "Received webhook with invalid signature.", { provider });
+      paymentAuditService.recordWebhookSignatureFailure({
+        provider,
+        eventId: providerEventId,
+        eventType: eventPayload?.event,
+      });
       throw new UnauthorizedError(
         "Invalid webhook signature.",
         undefined,
@@ -820,10 +848,7 @@ export class PaymentService {
       existingEvent &&
       (existingEvent.status === "processed" || existingEvent.status === "ignored")
     ) {
-      logger.info("WEBHOOK", "Webhook event already processed (idempotent ACK).", {
-        eventId,
-        eventType,
-      });
+      paymentAuditService.recordWebhookDuplicate({ eventId, eventType, provider });
       return { success: true, message: "Webhook already processed.", duplicate: true };
     }
 
@@ -1403,7 +1428,12 @@ export class PaymentService {
         }
       ).catch(() => undefined);
 
-      logger.error("WEBHOOK", "Error processing webhook business logic.", { err, eventId });
+      paymentAuditService.recordWebhookFailed({
+        eventId,
+        eventType,
+        provider,
+        errorCode: err?.code || "WEBHOOK_PROCESSING_FAILED",
+      });
 
       if (err instanceof AppError) {
         throw err;
@@ -1460,6 +1490,16 @@ export class PaymentService {
         // Non-critical socket emission
       }
     }
+
+    paymentAuditService.recordWebhookProcessed(Date.now() - webhookStartedAt, {
+      eventId,
+      eventType,
+      provider,
+      orderId: socketPaymentPayload
+        ? (socketPaymentPayload as { orderId: string }).orderId
+        : undefined,
+      paymentId: socketPaymentPayload ? (socketPaymentPayload as { id: string }).id : undefined,
+    });
 
     return { success: true, message: "Webhook processed successfully." };
   }

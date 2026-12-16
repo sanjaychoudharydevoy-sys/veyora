@@ -13,6 +13,7 @@ import {
 import { couponService } from "../../coupon/services/coupon.service";
 import { cartService } from "../../cart/services/cart.service";
 import { eventPublisher } from "../../../infrastructure/events/event-publisher";
+import { paymentAuditService } from "./payment-audit.service";
 
 export interface ReconciliationResult {
   orderId: string;
@@ -224,6 +225,13 @@ export class PaymentReconciliationService {
           userId: order.userId?.toString(),
         });
 
+        paymentAuditService.recordReconciliationOutcome("captured", {
+          orderId: order._id.toString(),
+          paymentId: payment._id.toString(),
+          gatewayOrderId: payment.gatewayOrderId,
+          gatewayPaymentId: payment.gatewayPaymentId,
+        });
+
         return {
           orderId: order._id.toString(),
           reconciled: true,
@@ -296,6 +304,15 @@ export class PaymentReconciliationService {
       .limit(limit);
 
     const uniqueOrderIds = Array.from(new Set(uncertainAttempts.map((a) => a.orderId.toString())));
+
+    if (uniqueOrderIds.length >= limit) {
+      paymentAuditService.emitAlert(
+        "RECONCILIATION_BACKLOG_HIGH",
+        `Reconciliation backlog reached batch limit (${uniqueOrderIds.length} orders)`,
+        { backlogSize: uniqueOrderIds.length, limit },
+        "warn"
+      );
+    }
 
     let reconciled = 0;
     let failed = 0;

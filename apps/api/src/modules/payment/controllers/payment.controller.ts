@@ -1,6 +1,9 @@
 import { Request, Response, NextFunction } from "express";
 import { paymentService } from "../services/payment.service";
 import { paymentReconciliationService } from "../services/payment-reconciliation.service";
+import { paymentAuditService } from "../services/payment-audit.service";
+import { PaymentAttempt } from "../models/payment-attempt.model";
+import { WebhookEvent } from "../models/webhook-event.model";
 import { ApiPaymentCode } from "@veyora/types";
 import { BadRequestError, ConflictError } from "@veyora/utils";
 import { refundIdempotencyKeySchema } from "@veyora/validators";
@@ -213,6 +216,32 @@ export class PaymentController {
         code: ApiPaymentCode.PAYMENT_DETAILS_FETCHED,
         message: "Payment reconciliation completed.",
         data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  public async getPaymentMetrics(_req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const [unknownAttempts, failedWebhooks, processingWebhooks] = await Promise.all([
+        PaymentAttempt.countDocuments({ status: { $in: ["unknown", "authorized"] } }),
+        WebhookEvent.countDocuments({ status: "failed" }),
+        WebhookEvent.countDocuments({ status: "processing" }),
+      ]);
+
+      sendSuccess(res, {
+        statusCode: 200,
+        code: ApiPaymentCode.PAYMENT_DETAILS_FETCHED,
+        message: "Payment observability metrics retrieved successfully.",
+        data: {
+          metrics: paymentAuditService.getMetricsSnapshot(),
+          backlog: {
+            unknownAttempts,
+            failedWebhooks,
+            processingWebhooks,
+          },
+        },
       });
     } catch (error) {
       next(error);
