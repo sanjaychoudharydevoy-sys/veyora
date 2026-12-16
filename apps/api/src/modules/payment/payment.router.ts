@@ -26,6 +26,7 @@ router.post(
 
 router.post(
   "/payments/verify",
+  paymentRateLimiter,
   optionalAuth,
   validate({ body: verifyPaymentSchema }),
   paymentController.verifyPayment.bind(paymentController)

@@ -34,6 +34,7 @@ import { refundIdempotencyKeySchema } from "@veyora/validators";
 import { env } from "../../../config/env";
 import { notificationService } from "../../notification/services/notification.service";
 import { couponService } from "../../coupon/services/coupon.service";
+import { cartService } from "../../cart/services/cart.service";
 import { CouponUsage } from "../../coupon/models/coupon-usage.model";
 import { emailService } from "../../email/email.service";
 import { eventPublisher } from "../../../infrastructure/events/event-publisher";
@@ -429,6 +430,14 @@ export class PaymentService {
       throw new NotFoundError("Order not found.", undefined, ApiOrderCode.ORDER_NOT_FOUND);
     }
 
+    if (order.status === "cancelled" || order.status === "refunded") {
+      throw new ConflictError(
+        `Cannot verify payment for order in terminal status "${order.status}".`,
+        undefined,
+        ApiPaymentCode.PAYMENT_ALREADY_PROCESSED
+      );
+    }
+
     const payment = await Payment.findOne({
       orderId: order._id,
       gatewayOrderId: payload.gatewayOrderId,
@@ -440,6 +449,31 @@ export class PaymentService {
         undefined,
         ApiPaymentCode.PAYMENT_NOT_FOUND
       );
+    }
+
+    // Idempotent short-circuit for already settled/verified payments
+    if (
+      payment.status === "successful" ||
+      payment.status === "partially_refunded" ||
+      payment.status === "refunded"
+    ) {
+      if (payment.gatewayPaymentId && payment.gatewayPaymentId !== payload.gatewayPaymentId) {
+        throw new ConflictError(
+          "Order is already settled with a different gateway payment ID.",
+          undefined,
+          ApiPaymentCode.PAYMENT_ALREADY_SETTLED
+        );
+      }
+
+      return {
+        success: true,
+        orderId: order._id.toString(),
+        orderNumber: order.orderNumber,
+        paymentId: payment._id.toString(),
+        gatewayPaymentId: payment.gatewayPaymentId || payload.gatewayPaymentId,
+        status: payment.status,
+        verifiedAt: payment.updatedAt?.toISOString() || new Date().toISOString(),
+      };
     }
 
     // Server-side cryptographic signature check
@@ -461,6 +495,18 @@ export class PaymentService {
       };
       await payment.save();
 
+      await PaymentAttempt.updateOne(
+        { orderId: order._id, gatewayOrderId: payload.gatewayOrderId },
+        {
+          $set: {
+            status: "failed",
+            verificationStatus: "failed",
+            failureCode: "INVALID_SIGNATURE",
+            failureDescription: "Cryptographic signature mismatch.",
+          },
+        }
+      );
+
       logger.warn(
         "PAYMENT_SECURITY",
         "Potential payment tampering detected. Cryptographic signature check failed.",
@@ -474,8 +520,118 @@ export class PaymentService {
       );
     }
 
+    // Authoritative provider fetch: signature proves callback authenticity, NOT capture!
+    const gatewayPayment = await providerInstance.fetchPayment(payload.gatewayPaymentId);
+
+    if (gatewayPayment.gatewayOrderId && gatewayPayment.gatewayOrderId !== payload.gatewayOrderId) {
+      throw new BadRequestError(
+        "Gateway payment does not belong to the expected Razorpay order.",
+        undefined,
+        ApiPaymentCode.PAYMENT_ORDER_MISMATCH
+      );
+    }
+
+    const expectedCurrency = payment.currency.toUpperCase();
+    if (gatewayPayment.currency.toUpperCase() !== expectedCurrency) {
+      throw new BadRequestError(
+        `Gateway currency mismatch: expected "${expectedCurrency}", got "${gatewayPayment.currency}".`,
+        undefined,
+        ApiPaymentCode.PAYMENT_CURRENCY_MISMATCH
+      );
+    }
+
+    const expectedAmountSubunits = Math.round(payment.amount * 100);
+    if (gatewayPayment.amountSubunits !== expectedAmountSubunits) {
+      throw new BadRequestError(
+        "Gateway payment amount does not match internal order amount.",
+        undefined,
+        ApiPaymentCode.PAYMENT_AMOUNT_MISMATCH
+      );
+    }
+
+    if (gatewayPayment.status === "failed") {
+      assertValidPaymentTransition(payment.status, "failed");
+      payment.status = "failed";
+      payment.verificationStatus = "failed";
+      payment.gatewayPaymentId = payload.gatewayPaymentId;
+      payment.error = {
+        code: gatewayPayment.errorCode || "PAYMENT_FAILED",
+        description: gatewayPayment.errorDescription || "Payment failed at Razorpay gateway.",
+        timestamp: new Date(),
+      };
+      await payment.save();
+
+      await PaymentAttempt.updateOne(
+        { orderId: order._id, gatewayOrderId: payload.gatewayOrderId },
+        {
+          $set: {
+            status: "failed",
+            verificationStatus: "failed",
+            gatewayPaymentId: payload.gatewayPaymentId,
+            failureCode: gatewayPayment.errorCode || "PAYMENT_FAILED",
+            failureDescription:
+              gatewayPayment.errorDescription || "Payment failed at Razorpay gateway.",
+          },
+        }
+      );
+
+      throw new BadRequestError(
+        "Payment failed at gateway.",
+        undefined,
+        ApiPaymentCode.PAYMENT_FAILED
+      );
+    }
+
+    if (gatewayPayment.status === "authorized" && !gatewayPayment.captured) {
+      assertValidPaymentTransition(payment.status, "processing");
+      payment.status = "processing";
+      payment.verificationStatus = "pending_verification";
+      payment.gatewayPaymentId = payload.gatewayPaymentId;
+      payment.gatewaySignature = payload.gatewaySignature;
+      await payment.save();
+
+      await PaymentAttempt.updateOne(
+        { orderId: order._id, gatewayOrderId: payload.gatewayOrderId },
+        {
+          $set: {
+            status: "authorized",
+            verificationStatus: "pending_verification",
+            gatewayPaymentId: payload.gatewayPaymentId,
+          },
+        }
+      );
+
+      throw new ConflictError(
+        "Payment is authorized by Razorpay but not yet captured.",
+        undefined,
+        ApiPaymentCode.PAYMENT_NOT_CAPTURED
+      );
+    }
+
+    if (!gatewayPayment.captured && gatewayPayment.status !== "captured") {
+      payment.verificationStatus = "unknown";
+      await payment.save();
+
+      await PaymentAttempt.updateOne(
+        { orderId: order._id, gatewayOrderId: payload.gatewayOrderId },
+        {
+          $set: {
+            status: "unknown",
+            verificationStatus: "unknown",
+            gatewayPaymentId: payload.gatewayPaymentId,
+          },
+        }
+      );
+
+      throw new ConflictError(
+        "Unable to confirm payment capture status with gateway yet.",
+        undefined,
+        ApiPaymentCode.PAYMENT_STATUS_UNKNOWN
+      );
+    }
+
     await this.runInPaymentTransaction(async (session) => {
-      // Transition payment to successful
+      // Transition payment to successful only after confirmed capture
       assertValidPaymentTransition(payment.status, "successful", {
         viaAuthoritativeReconciliation: payment.status === "failed",
       });
@@ -487,6 +643,20 @@ export class PaymentService {
       payment.error = null;
       await payment.save({ session });
 
+      await PaymentAttempt.updateOne(
+        { orderId: order._id, gatewayOrderId: payload.gatewayOrderId },
+        {
+          $set: {
+            status: "captured",
+            verificationStatus: "verified",
+            gatewayPaymentId: payload.gatewayPaymentId,
+            failureCode: null,
+            failureDescription: null,
+          },
+        },
+        { session: session || undefined }
+      );
+
       // Transition Order from pending -> confirmed if currently pending
       if (order.status === "pending") {
         order.status = "confirmed";
@@ -495,7 +665,7 @@ export class PaymentService {
           toStatus: "confirmed",
           changedBy: userId || guestId || "system",
           role: "customer",
-          reason: `Payment verified via ${payment.provider.toUpperCase()} (${payload.gatewayPaymentId})`,
+          reason: `Payment captured & verified via ${payment.provider.toUpperCase()} (${payload.gatewayPaymentId})`,
           timestamp: new Date(),
         });
         await order.save({ session });
@@ -509,6 +679,13 @@ export class PaymentService {
         );
       }
     });
+
+    // Clear server-side cart only after confirmed capture
+    try {
+      await cartService.clearCart(order.userId?.toString(), order.guestId || undefined);
+    } catch {
+      // Non-critical if cart already empty or unavailable
+    }
 
     // Publish real-time notification & enqueue payment confirmation email
     try {
