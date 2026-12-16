@@ -15,7 +15,7 @@ export const apiRateLimiter = rateLimit({
       : Math.max(env.RATE_LIMIT_MAX, 600),
   standardHeaders: true,
   legacyHeaders: false,
-  skip: () => env.NODE_ENV === "test",
+  skip: (req: Request) => env.NODE_ENV === "test" || req.path.startsWith("/payments/webhook/"),
   handler: (req: Request, res: Response) => {
     const rawReqId =
       req.id || req.requestId || res.getHeader("X-Request-Id") || res.getHeader("x-request-id");
@@ -48,7 +48,7 @@ function createLimiter(windowMs: number, max: number, code: string, message: str
     max: env.NODE_ENV === "test" ? 10000 : max,
     standardHeaders: true,
     legacyHeaders: false,
-    skip: () => env.NODE_ENV === "test",
+    skip: (req: Request) => env.NODE_ENV === "test" || req.path.startsWith("/payments/webhook/"),
     handler: (req: Request, res: Response) => {
       const rawReqId =
         req.id || req.requestId || res.getHeader("X-Request-Id") || res.getHeader("x-request-id");

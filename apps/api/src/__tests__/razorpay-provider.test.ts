@@ -2,9 +2,21 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import crypto from "node:crypto";
 import { ApiPaymentCode } from "@veyora/types";
 
-const { mockOrdersCreate, mockPaymentsRefund, mockEnv } = vi.hoisted(() => ({
+const {
+  mockOrdersCreate,
+  mockOrdersFetchPayments,
+  mockPaymentsFetch,
+  mockPaymentsCapture,
+  mockPaymentsRefund,
+  mockPaymentsFetchRefund,
+  mockEnv,
+} = vi.hoisted(() => ({
   mockOrdersCreate: vi.fn(),
+  mockOrdersFetchPayments: vi.fn(),
+  mockPaymentsFetch: vi.fn(),
+  mockPaymentsCapture: vi.fn(),
   mockPaymentsRefund: vi.fn(),
+  mockPaymentsFetchRefund: vi.fn(),
   mockEnv: {
     NODE_ENV: "test",
     PAYMENT_PROVIDER: "razorpay",
@@ -19,9 +31,13 @@ vi.mock("razorpay", () => ({
   default: vi.fn().mockImplementation(() => ({
     orders: {
       create: mockOrdersCreate,
+      fetchPayments: mockOrdersFetchPayments,
     },
     payments: {
+      fetch: mockPaymentsFetch,
+      capture: mockPaymentsCapture,
       refund: mockPaymentsRefund,
+      fetchRefund: mockPaymentsFetchRefund,
     },
   })),
 }));
@@ -31,6 +47,7 @@ vi.mock("../config/env", () => ({
 }));
 
 import { RazorpayPaymentProvider } from "../modules/payment/providers/razorpay.provider";
+import { PaymentProviderFactory } from "../modules/payment/providers/payment-provider.factory";
 
 describe("RazorpayPaymentProvider — P0 Security & Gateway Error Guardrails", () => {
   beforeEach(() => {
@@ -257,5 +274,104 @@ describe("RazorpayPaymentProvider — P0 Security & Gateway Error Guardrails", (
       statusCode: 503,
       code: ApiPaymentCode.REFUND_CREATION_FAILED,
     });
+  });
+
+  it("fetches and normalizes payment details, order payments, captures, and single refunds", async () => {
+    const provider = new RazorpayPaymentProvider();
+
+    mockPaymentsFetch.mockResolvedValueOnce({
+      id: "pay_auth_1",
+      order_id: "order_rzp_1",
+      amount: 199900,
+      currency: "inr",
+      status: "authorized",
+      captured: false,
+      amount_refunded: 0,
+      method: "upi",
+    });
+
+    const fetched = await provider.fetchPayment("pay_auth_1");
+    expect(fetched).toMatchObject({
+      gatewayPaymentId: "pay_auth_1",
+      gatewayOrderId: "order_rzp_1",
+      amountSubunits: 199900,
+      currency: "INR",
+      status: "authorized",
+      captured: false,
+      amountRefundedSubunits: 0,
+      method: "upi",
+    });
+
+    mockPaymentsCapture.mockResolvedValueOnce({
+      id: "pay_auth_1",
+      order_id: "order_rzp_1",
+      amount: 199900,
+      currency: "INR",
+      status: "captured",
+      captured: true,
+      amount_refunded: 0,
+    });
+
+    const captured = await provider.capturePayment({
+      paymentId: "pay_auth_1",
+      amountSubunits: 199900,
+      currency: "INR",
+    });
+    expect(captured.status).toBe("captured");
+    expect(captured.captured).toBe(true);
+    expect(mockPaymentsCapture).toHaveBeenCalledWith("pay_auth_1", 199900, "INR");
+
+    mockOrdersFetchPayments.mockResolvedValueOnce({
+      items: [
+        {
+          id: "pay_auth_1",
+          order_id: "order_rzp_1",
+          amount: 199900,
+          currency: "INR",
+          status: "captured",
+          captured: true,
+        },
+      ],
+    });
+    const orderPayments = await provider.fetchOrderPayments("order_rzp_1");
+    expect(orderPayments).toHaveLength(1);
+    expect(orderPayments[0]?.gatewayPaymentId).toBe("pay_auth_1");
+
+    mockPaymentsFetchRefund.mockResolvedValueOnce({
+      id: "rfnd_single_1",
+      amount: 50000,
+      status: "processed",
+    });
+    const refund = await provider.fetchRefund("pay_auth_1", "rfnd_single_1");
+    expect(refund).toMatchObject({
+      gatewayRefundId: "rfnd_single_1",
+      paymentId: "pay_auth_1",
+      amountSubunits: 50000,
+      status: "processed",
+    });
+  });
+
+  it("fails closed when provider credentials are missing or unsupported provider is requested", async () => {
+    const unconfigured = new RazorpayPaymentProvider("", "", "");
+    await expect(
+      unconfigured.createPaymentOrder({
+        amountSubunits: 10000,
+        currency: "INR",
+        receipt: "VY-ORD-UNCONF",
+      })
+    ).rejects.toMatchObject({ statusCode: 502 });
+    await expect(unconfigured.fetchPayment("pay_1")).rejects.toMatchObject({ statusCode: 502 });
+    await expect(unconfigured.fetchOrderPayments("ord_1")).rejects.toMatchObject({
+      statusCode: 502,
+    });
+    await expect(
+      unconfigured.capturePayment({ paymentId: "pay_1", amountSubunits: 10000, currency: "INR" })
+    ).rejects.toMatchObject({ statusCode: 502 });
+
+    expect(PaymentProviderFactory.getSupportedProviders()).toEqual(["razorpay"]);
+    expect(() => PaymentProviderFactory.getProvider("stripe")).toThrow(
+      /Unsupported payment provider/
+    );
+    expect(() => PaymentProviderFactory.getProvider("cod")).toThrow(/Unsupported payment provider/);
   });
 });

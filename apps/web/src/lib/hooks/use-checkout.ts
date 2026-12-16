@@ -3,8 +3,8 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { checkoutApi } from "../api/checkout-api";
 import { checkoutKeys, orderKeys } from "../api/query-keys";
-import { CheckoutValidationDto, CreateOrderPayload, OrderDto } from "@veyora/types";
-import { notifyApiError, notifyApiSuccess } from "@/lib/notifications";
+import { CheckoutValidationDto, CreateOrderPayload } from "@veyora/types";
+import { notifyApiError } from "@/lib/notifications";
 
 export function useCheckout(shippingMethod: "standard" | "express" = "standard") {
   const queryClient = useQueryClient();
@@ -17,10 +17,9 @@ export function useCheckout(shippingMethod: "standard" | "express" = "standard")
 
   const placeOrderMutation = useMutation({
     mutationFn: (payload: CreateOrderPayload) => checkoutApi.createOrder(payload),
-    onSuccess: (order: OrderDto) => {
-      // Do not clear/invalidate cart on pending order creation; cart clears after payment confirmation.
+    onSuccess: () => {
+      // Do not clear/invalidate cart or toast payment success on pending order creation.
       queryClient.invalidateQueries({ queryKey: orderKeys.list() });
-      notifyApiSuccess(order);
     },
     onError: (error: Error) => {
       notifyApiError(error);

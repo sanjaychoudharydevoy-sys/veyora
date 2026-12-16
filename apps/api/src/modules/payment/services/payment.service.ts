@@ -1,9 +1,16 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import mongoose, { Types } from "mongoose";
 import { Payment } from "../models/payment.model";
+import { PaymentAttempt } from "../models/payment-attempt.model";
 import { WebhookEvent } from "../models/webhook-event.model";
 import { Order } from "../../checkout/models/order.model";
 import { PaymentProviderFactory } from "../providers/payment-provider.factory";
+import {
+  assertValidPaymentTransition,
+  assertValidRefundTransition,
+  isTerminalOrRefundedPaymentStatus,
+} from "./payment-state-machine";
+import { classifyProviderError } from "./payment-error-classifier";
 import {
   PaymentProvider,
   PaymentOrderInitDto,
@@ -28,9 +35,11 @@ import { refundIdempotencyKeySchema } from "@veyora/validators";
 import { env } from "../../../config/env";
 import { notificationService } from "../../notification/services/notification.service";
 import { couponService } from "../../coupon/services/coupon.service";
+import { cartService } from "../../cart/services/cart.service";
 import { CouponUsage } from "../../coupon/models/coupon-usage.model";
 import { emailService } from "../../email/email.service";
 import { eventPublisher } from "../../../infrastructure/events/event-publisher";
+import { paymentAuditService } from "./payment-audit.service";
 
 export class PaymentService {
   private static readonly WEBHOOK_LEASE_MS = 2 * 60 * 1000;
@@ -88,7 +97,8 @@ export class PaymentService {
     userId: string | undefined,
     guestId: string | undefined,
     provider: PaymentProvider = "razorpay",
-    currency = "INR"
+    currency = "INR",
+    idempotencyKey?: string
   ): Promise<PaymentOrderInitDto> {
     const isObjectId = mongoose.Types.ObjectId.isValid(orderIdOrNumber);
     const orderQuery: Record<string, any> = isObjectId
@@ -130,12 +140,32 @@ export class PaymentService {
       );
     }
 
-    // Check if order already has a successful payment
-    const existingSuccessfulPayment = await Payment.findOne({
+    // Validate canonical server-side currency and payable amount
+    const canonicalCurrency = (order.pricingSnapshot?.currency || "INR").toUpperCase();
+    const requestedCurrency = currency.toUpperCase();
+    if (requestedCurrency !== canonicalCurrency) {
+      throw new BadRequestError(
+        `Currency mismatch: order requires "${canonicalCurrency}", received "${requestedCurrency}".`,
+        undefined,
+        ApiPaymentCode.PAYMENT_CURRENCY_MISMATCH
+      );
+    }
+
+    const amountSubunits = Math.round(order.total * 100);
+    if (!Number.isFinite(amountSubunits) || amountSubunits <= 0) {
+      throw new BadRequestError(
+        "Order total must be greater than zero to initiate payment.",
+        undefined,
+        ApiPaymentCode.PAYMENT_AMOUNT_MISMATCH
+      );
+    }
+
+    // Check if order already has a settled payment
+    const existingSettledPayment = await Payment.findOne({
       orderId: order._id,
-      status: "successful",
+      status: { $in: ["successful", "partially_refunded", "refunded"] },
     });
-    if (existingSuccessfulPayment) {
+    if (existingSettledPayment) {
       throw new ConflictError(
         "Order has already been settled and paid successfully.",
         undefined,
@@ -159,65 +189,199 @@ export class PaymentService {
     }
 
     const providerInstance = PaymentProviderFactory.getProvider(provider);
-    const amountSubunits = Math.round(order.total * 100);
 
-    // Create provider gateway order
-    const gatewayResult = await providerInstance.createPaymentOrder({
-      amountSubunits,
-      currency: currency.toUpperCase(),
-      receipt: order.orderNumber,
-      notes: {
-        orderId: order._id.toString(),
-        orderNumber: order.orderNumber,
-        customerEmail: order.customerEmail,
-      },
-    });
-
-    // Check for existing pending/failed payment to reuse or increment attempts
+    // Ensure a single canonical Payment record exists for this order before creating attempts
     let payment = await Payment.findOne({
       orderId: order._id,
       status: { $in: ["pending", "processing", "failed"] },
     });
 
     if (payment) {
-      payment.attemptCount += 1;
-      payment.provider = provider;
-      payment.gatewayOrderId = gatewayResult.gatewayOrderId;
-      payment.amount = order.total;
-      payment.currency = currency.toUpperCase();
-      payment.status = "pending";
-      payment.error = null;
-    } else {
+      assertValidPaymentTransition(payment.status, "pending", { viaRetry: true });
+    }
+
+    // Idempotency: reuse matching PaymentAttempt by explicit idempotencyKey or active created attempt
+    if (idempotencyKey) {
+      const idempotentAttempt = await PaymentAttempt.findOne({
+        orderId: order._id,
+        idempotencyKey,
+      });
+      if (idempotentAttempt?.gatewayOrderId && payment) {
+        return {
+          orderId: order._id.toString(),
+          orderNumber: order.orderNumber,
+          paymentId: payment._id.toString(),
+          attemptId: idempotentAttempt.attemptId,
+          provider,
+          gatewayOrderId: idempotentAttempt.gatewayOrderId,
+          amount: order.total,
+          amountSubunits,
+          currency: canonicalCurrency,
+          keyId: providerInstance.keyId,
+          customer: {
+            name: order.customerName,
+            email: order.customerEmail,
+            phone: order.shippingAddress.phone || undefined,
+          },
+        };
+      }
+    }
+
+    const activeAttempt = await PaymentAttempt.findOne({
+      orderId: order._id,
+      status: { $in: ["created", "authorized", "unknown"] },
+    }).sort({ attemptNumber: -1 });
+
+    if (activeAttempt) {
+      if (activeAttempt.status === "authorized" || activeAttempt.status === "unknown") {
+        throw new ConflictError(
+          "A payment attempt is already in progress or awaiting gateway verification.",
+          undefined,
+          ApiPaymentCode.PAYMENT_ALREADY_PROCESSED
+        );
+      }
+
+      if (
+        activeAttempt.status === "created" &&
+        activeAttempt.gatewayOrderId &&
+        activeAttempt.amountSubunits === amountSubunits &&
+        activeAttempt.currency === canonicalCurrency &&
+        activeAttempt.provider === provider &&
+        payment
+      ) {
+        return {
+          orderId: order._id.toString(),
+          orderNumber: order.orderNumber,
+          paymentId: payment._id.toString(),
+          attemptId: activeAttempt.attemptId,
+          provider,
+          gatewayOrderId: activeAttempt.gatewayOrderId,
+          amount: order.total,
+          amountSubunits,
+          currency: canonicalCurrency,
+          keyId: providerInstance.keyId,
+          customer: {
+            name: order.customerName,
+            email: order.customerEmail,
+            phone: order.shippingAddress.phone || undefined,
+          },
+        };
+      }
+
+      if (activeAttempt.status === "created" && !activeAttempt.gatewayOrderId) {
+        throw new ConflictError(
+          "Payment order creation is already in progress for this order. Please wait.",
+          undefined,
+          ApiPaymentCode.PAYMENT_ALREADY_PROCESSED
+        );
+      }
+    }
+
+    if (!payment) {
       payment = new Payment({
         orderId: order._id,
         orderNumber: order.orderNumber,
         userId: order.userId || null,
         guestId: order.guestId || null,
         provider,
-        gatewayOrderId: gatewayResult.gatewayOrderId,
+        gatewayOrderId: `pending_${order._id.toString()}`,
         amount: order.total,
-        currency: currency.toUpperCase(),
+        currency: canonicalCurrency,
         status: "pending",
-        attemptCount: 1,
+        verificationStatus: "unverified",
+        capturedAmount: 0,
+        refundedAmount: 0,
+        attemptCount: 0,
         refunds: [],
         metadata: {
           customerEmail: order.customerEmail,
           customerName: order.customerName,
         },
       });
+      await payment.save();
     }
 
+    const latestAttempt = await PaymentAttempt.findOne({ orderId: order._id }).sort({
+      attemptNumber: -1,
+    });
+    const nextAttemptNumber = (latestAttempt?.attemptNumber ?? 0) + 1;
+    const attemptId = `att_${crypto.randomBytes(8).toString("hex")}`;
+
+    let reservedAttempt;
+    try {
+      reservedAttempt = await PaymentAttempt.create({
+        attemptId,
+        paymentId: payment._id,
+        orderId: order._id,
+        orderNumber: order.orderNumber,
+        attemptNumber: nextAttemptNumber,
+        provider,
+        gatewayOrderId: null,
+        amount: order.total,
+        amountSubunits,
+        currency: canonicalCurrency,
+        status: "created",
+        verificationStatus: "unverified",
+        idempotencyKey: idempotencyKey || null,
+      });
+    } catch (err) {
+      const mongoErr = err as { code?: number };
+      if (mongoErr?.code === 11000) {
+        throw new ConflictError(
+          "Concurrent payment initiation detected for this order. Please refresh status.",
+          undefined,
+          ApiPaymentCode.PAYMENT_ALREADY_PROCESSED
+        );
+      }
+      throw err;
+    }
+
+    let gatewayResult;
+    try {
+      gatewayResult = await providerInstance.createPaymentOrder({
+        amountSubunits,
+        currency: canonicalCurrency,
+        receipt: order.orderNumber,
+        notes: {
+          orderId: order._id.toString(),
+          orderNumber: order.orderNumber,
+          attemptId,
+          customerEmail: order.customerEmail,
+        },
+      });
+    } catch (err) {
+      reservedAttempt.status = "failed";
+      reservedAttempt.failureCode = ApiPaymentCode.PAYMENT_ORDER_CREATION_FAILED;
+      reservedAttempt.failureDescription =
+        err instanceof Error ? err.message : "Gateway order creation failed";
+      await reservedAttempt.save();
+      throw err;
+    }
+
+    reservedAttempt.gatewayOrderId = gatewayResult.gatewayOrderId;
+    await reservedAttempt.save();
+
+    payment.attemptCount = nextAttemptNumber;
+    payment.activeAttemptId = attemptId;
+    payment.provider = provider;
+    payment.gatewayOrderId = gatewayResult.gatewayOrderId;
+    payment.amount = order.total;
+    payment.currency = canonicalCurrency;
+    payment.status = "pending";
+    payment.verificationStatus = "unverified";
+    payment.error = null;
     await payment.save();
 
     return {
       orderId: order._id.toString(),
       orderNumber: order.orderNumber,
       paymentId: payment._id.toString(),
+      attemptId,
       provider,
       gatewayOrderId: gatewayResult.gatewayOrderId,
       amount: order.total,
       amountSubunits,
-      currency: currency.toUpperCase(),
+      currency: canonicalCurrency,
       keyId: providerInstance.keyId,
       customer: {
         name: order.customerName,
@@ -268,6 +432,14 @@ export class PaymentService {
       throw new NotFoundError("Order not found.", undefined, ApiOrderCode.ORDER_NOT_FOUND);
     }
 
+    if (order.status === "cancelled" || order.status === "refunded") {
+      throw new ConflictError(
+        `Cannot verify payment for order in terminal status "${order.status}".`,
+        undefined,
+        ApiPaymentCode.PAYMENT_ALREADY_PROCESSED
+      );
+    }
+
     const payment = await Payment.findOne({
       orderId: order._id,
       gatewayOrderId: payload.gatewayOrderId,
@@ -281,6 +453,31 @@ export class PaymentService {
       );
     }
 
+    // Idempotent short-circuit for already settled/verified payments
+    if (
+      payment.status === "successful" ||
+      payment.status === "partially_refunded" ||
+      payment.status === "refunded"
+    ) {
+      if (payment.gatewayPaymentId && payment.gatewayPaymentId !== payload.gatewayPaymentId) {
+        throw new ConflictError(
+          "Order is already settled with a different gateway payment ID.",
+          undefined,
+          ApiPaymentCode.PAYMENT_ALREADY_SETTLED
+        );
+      }
+
+      return {
+        success: true,
+        orderId: order._id.toString(),
+        orderNumber: order.orderNumber,
+        paymentId: payment._id.toString(),
+        gatewayPaymentId: payment.gatewayPaymentId || payload.gatewayPaymentId,
+        status: payment.status,
+        verifiedAt: payment.updatedAt?.toISOString() || new Date().toISOString(),
+      };
+    }
+
     // Server-side cryptographic signature check
     const providerInstance = PaymentProviderFactory.getProvider(payment.provider);
     const isValidSignature = providerInstance.verifyPaymentSignature({
@@ -290,7 +487,9 @@ export class PaymentService {
     });
 
     if (!isValidSignature) {
+      assertValidPaymentTransition(payment.status, "failed");
       payment.status = "failed";
+      payment.verificationStatus = "failed";
       payment.error = {
         code: "INVALID_SIGNATURE",
         description: "Payment verification failed: cryptographic signature mismatch.",
@@ -298,11 +497,31 @@ export class PaymentService {
       };
       await payment.save();
 
+      await PaymentAttempt.updateOne(
+        { orderId: order._id, gatewayOrderId: payload.gatewayOrderId },
+        {
+          $set: {
+            status: "failed",
+            verificationStatus: "failed",
+            failureCode: "INVALID_SIGNATURE",
+            failureDescription: "Cryptographic signature mismatch.",
+          },
+        }
+      );
+
       logger.warn(
         "PAYMENT_SECURITY",
         "Potential payment tampering detected. Cryptographic signature check failed.",
         { orderId: order._id.toString(), gatewayOrderId: payload.gatewayOrderId }
       );
+
+      paymentAuditService.recordVerification(false, {
+        orderId: order._id.toString(),
+        paymentId: payment._id.toString(),
+        gatewayOrderId: payload.gatewayOrderId,
+        gatewayPaymentId: payload.gatewayPaymentId,
+        errorCode: "INVALID_SIGNATURE",
+      });
 
       throw new BadRequestError(
         "Payment verification failed. Invalid gateway signature.",
@@ -311,13 +530,180 @@ export class PaymentService {
       );
     }
 
+    // Authoritative provider fetch: signature proves callback authenticity, NOT capture!
+    let gatewayPayment;
+    try {
+      gatewayPayment = await providerInstance.fetchPayment(payload.gatewayPaymentId);
+    } catch (fetchErr) {
+      const classified = classifyProviderError(fetchErr);
+      if (classified.isAmbiguous) {
+        // Network timeout / 5xx / rate limit does NOT prove payment failure.
+        // Preserve the attempt and mark it as requiring reconciliation.
+        assertValidPaymentTransition(payment.status, "processing");
+        payment.status = "processing";
+        payment.verificationStatus = "verification_required";
+        payment.gatewayPaymentId = payload.gatewayPaymentId;
+        payment.gatewaySignature = payload.gatewaySignature;
+        await payment.save();
+
+        await PaymentAttempt.updateOne(
+          { orderId: order._id, gatewayOrderId: payload.gatewayOrderId },
+          {
+            $set: {
+              status: "unknown",
+              verificationStatus: "verification_required",
+              gatewayPaymentId: payload.gatewayPaymentId,
+              failureCode: classified.category,
+              failureDescription:
+                "Gateway confirmation timed out or unavailable; awaiting reconciliation.",
+            },
+          }
+        );
+
+        throw new AppError({
+          message:
+            "Payment received, but confirmation with Razorpay is temporarily delayed. Please check payment status shortly.",
+          statusCode: 503,
+          code: ApiPaymentCode.PAYMENT_STATUS_UNKNOWN,
+          cause: fetchErr,
+        });
+      }
+      throw fetchErr;
+    }
+
+    if (gatewayPayment.gatewayOrderId && gatewayPayment.gatewayOrderId !== payload.gatewayOrderId) {
+      throw new BadRequestError(
+        "Gateway payment does not belong to the expected Razorpay order.",
+        undefined,
+        ApiPaymentCode.PAYMENT_ORDER_MISMATCH
+      );
+    }
+
+    const expectedCurrency = payment.currency.toUpperCase();
+    if (gatewayPayment.currency.toUpperCase() !== expectedCurrency) {
+      throw new BadRequestError(
+        `Gateway currency mismatch: expected "${expectedCurrency}", got "${gatewayPayment.currency}".`,
+        undefined,
+        ApiPaymentCode.PAYMENT_CURRENCY_MISMATCH
+      );
+    }
+
+    const expectedAmountSubunits = Math.round(payment.amount * 100);
+    if (gatewayPayment.amountSubunits !== expectedAmountSubunits) {
+      throw new BadRequestError(
+        "Gateway payment amount does not match internal order amount.",
+        undefined,
+        ApiPaymentCode.PAYMENT_AMOUNT_MISMATCH
+      );
+    }
+
+    if (gatewayPayment.status === "failed") {
+      assertValidPaymentTransition(payment.status, "failed");
+      payment.status = "failed";
+      payment.verificationStatus = "failed";
+      payment.gatewayPaymentId = payload.gatewayPaymentId;
+      payment.error = {
+        code: gatewayPayment.errorCode || "PAYMENT_FAILED",
+        description: gatewayPayment.errorDescription || "Payment failed at Razorpay gateway.",
+        timestamp: new Date(),
+      };
+      await payment.save();
+
+      await PaymentAttempt.updateOne(
+        { orderId: order._id, gatewayOrderId: payload.gatewayOrderId },
+        {
+          $set: {
+            status: "failed",
+            verificationStatus: "failed",
+            gatewayPaymentId: payload.gatewayPaymentId,
+            failureCode: gatewayPayment.errorCode || "PAYMENT_FAILED",
+            failureDescription:
+              gatewayPayment.errorDescription || "Payment failed at Razorpay gateway.",
+          },
+        }
+      );
+
+      throw new BadRequestError(
+        "Payment failed at gateway.",
+        undefined,
+        ApiPaymentCode.PAYMENT_FAILED
+      );
+    }
+
+    if (gatewayPayment.status === "authorized" && !gatewayPayment.captured) {
+      assertValidPaymentTransition(payment.status, "processing");
+      payment.status = "processing";
+      payment.verificationStatus = "pending_verification";
+      payment.gatewayPaymentId = payload.gatewayPaymentId;
+      payment.gatewaySignature = payload.gatewaySignature;
+      await payment.save();
+
+      await PaymentAttempt.updateOne(
+        { orderId: order._id, gatewayOrderId: payload.gatewayOrderId },
+        {
+          $set: {
+            status: "authorized",
+            verificationStatus: "pending_verification",
+            gatewayPaymentId: payload.gatewayPaymentId,
+          },
+        }
+      );
+
+      throw new ConflictError(
+        "Payment is authorized by Razorpay but not yet captured.",
+        undefined,
+        ApiPaymentCode.PAYMENT_NOT_CAPTURED
+      );
+    }
+
+    if (!gatewayPayment.captured && gatewayPayment.status !== "captured") {
+      payment.verificationStatus = "unknown";
+      await payment.save();
+
+      await PaymentAttempt.updateOne(
+        { orderId: order._id, gatewayOrderId: payload.gatewayOrderId },
+        {
+          $set: {
+            status: "unknown",
+            verificationStatus: "unknown",
+            gatewayPaymentId: payload.gatewayPaymentId,
+          },
+        }
+      );
+
+      throw new ConflictError(
+        "Unable to confirm payment capture status with gateway yet.",
+        undefined,
+        ApiPaymentCode.PAYMENT_STATUS_UNKNOWN
+      );
+    }
+
     await this.runInPaymentTransaction(async (session) => {
-      // Transition payment to successful
+      // Transition payment to successful only after confirmed capture
+      assertValidPaymentTransition(payment.status, "successful", {
+        viaAuthoritativeReconciliation: payment.status === "failed",
+      });
       payment.status = "successful";
+      payment.verificationStatus = "verified";
+      payment.capturedAmount = payment.amount;
       payment.gatewayPaymentId = payload.gatewayPaymentId;
       payment.gatewaySignature = payload.gatewaySignature;
       payment.error = null;
       await payment.save({ session });
+
+      await PaymentAttempt.updateOne(
+        { orderId: order._id, gatewayOrderId: payload.gatewayOrderId },
+        {
+          $set: {
+            status: "captured",
+            verificationStatus: "verified",
+            gatewayPaymentId: payload.gatewayPaymentId,
+            failureCode: null,
+            failureDescription: null,
+          },
+        },
+        { session: session || undefined }
+      );
 
       // Transition Order from pending -> confirmed if currently pending
       if (order.status === "pending") {
@@ -327,7 +713,7 @@ export class PaymentService {
           toStatus: "confirmed",
           changedBy: userId || guestId || "system",
           role: "customer",
-          reason: `Payment verified via ${payment.provider.toUpperCase()} (${payload.gatewayPaymentId})`,
+          reason: `Payment captured & verified via ${payment.provider.toUpperCase()} (${payload.gatewayPaymentId})`,
           timestamp: new Date(),
         });
         await order.save({ session });
@@ -341,6 +727,13 @@ export class PaymentService {
         );
       }
     });
+
+    // Clear server-side cart only after confirmed capture
+    try {
+      await cartService.clearCart(order.userId?.toString(), order.guestId || undefined);
+    } catch {
+      // Non-critical if cart already empty or unavailable
+    }
 
     // Publish real-time notification & enqueue payment confirmation email
     try {
@@ -374,6 +767,20 @@ export class PaymentService {
       // Non-critical background event
     }
 
+    paymentAuditService.recordVerification(true, {
+      orderId: order._id.toString(),
+      paymentId: payment._id.toString(),
+      gatewayOrderId: payment.gatewayOrderId,
+      gatewayPaymentId: payload.gatewayPaymentId,
+      status: payment.status,
+    });
+    paymentAuditService.recordPaymentOutcome("captured", {
+      orderId: order._id.toString(),
+      paymentId: payment._id.toString(),
+      gatewayOrderId: payment.gatewayOrderId,
+      gatewayPaymentId: payload.gatewayPaymentId,
+    });
+
     return {
       success: true,
       orderId: order._id.toString(),
@@ -395,12 +802,17 @@ export class PaymentService {
     eventPayload: Record<string, any>,
     providerEventId?: string
   ): Promise<{ success: boolean; message: string; duplicate?: boolean }> {
+    const webhookStartedAt = Date.now();
     const providerInstance = PaymentProviderFactory.getProvider(provider);
 
     // 1. Verify Webhook Signature
     const isValidSignature = providerInstance.verifyWebhookSignature(rawBody, signature);
     if (!isValidSignature) {
-      logger.warn("WEBHOOK_SECURITY", "Received webhook with invalid signature.", { provider });
+      paymentAuditService.recordWebhookSignatureFailure({
+        provider,
+        eventId: providerEventId,
+        eventType: eventPayload?.event,
+      });
       throw new UnauthorizedError(
         "Invalid webhook signature.",
         undefined,
@@ -436,10 +848,7 @@ export class PaymentService {
       existingEvent &&
       (existingEvent.status === "processed" || existingEvent.status === "ignored")
     ) {
-      logger.info("WEBHOOK", "Webhook event already processed (idempotent ACK).", {
-        eventId,
-        eventType,
-      });
+      paymentAuditService.recordWebhookDuplicate({ eventId, eventType, provider });
       return { success: true, message: "Webhook already processed.", duplicate: true };
     }
 
@@ -512,20 +921,124 @@ export class PaymentService {
       customerName: string;
     } | null = null;
 
+    let cartClearTarget: { userId?: string; guestId?: string } | null = null;
+    let socketPaymentPayload: {
+      id: string;
+      orderId: string;
+      status: string;
+      amount: number;
+      userId?: string | null;
+      eventType: string;
+    } | null = null;
+
     try {
       await this.runInPaymentTransaction(async (session) => {
         if (eventType === "order.paid" || eventType === "payment.captured") {
-          const paymentEntity =
-            eventPayload.payload?.payment?.entity || eventPayload.payload?.order?.entity;
-          const gatewayOrderId = paymentEntity?.order_id || paymentEntity?.id;
+          const paymentEntity = eventPayload.payload?.payment?.entity;
+          const orderEntity = eventPayload.payload?.order?.entity;
+          const gatewayOrderId = paymentEntity?.order_id || orderEntity?.id;
           const gatewayPaymentId = paymentEntity?.id;
+          const entityAmountSubunits =
+            paymentEntity?.amount !== undefined
+              ? Number(paymentEntity.amount)
+              : orderEntity?.amount !== undefined
+                ? Number(orderEntity.amount)
+                : undefined;
+          const entityCurrency = (
+            paymentEntity?.currency ||
+            orderEntity?.currency ||
+            ""
+          ).toUpperCase();
 
           if (gatewayOrderId) {
-            const payment = await Payment.findOne({ gatewayOrderId }).session(session || null);
+            const matchedAttempt = await PaymentAttempt.findOne({ gatewayOrderId }).session(
+              session || null
+            );
+            const payment =
+              (await Payment.findOne({ gatewayOrderId }).session(session || null)) ||
+              (matchedAttempt
+                ? await Payment.findById(matchedAttempt.paymentId).session(session || null)
+                : null);
+
             if (payment) {
-              payment.status = "successful";
-              if (gatewayPaymentId) payment.gatewayPaymentId = gatewayPaymentId;
-              await payment.save({ session });
+              const expectedSubunits = Math.round(payment.amount * 100);
+              if (
+                typeof entityAmountSubunits === "number" &&
+                Number.isFinite(entityAmountSubunits) &&
+                entityAmountSubunits !== expectedSubunits
+              ) {
+                throw new ConflictError(
+                  `Webhook amount mismatch: expected ${expectedSubunits}, got ${entityAmountSubunits}.`,
+                  undefined,
+                  ApiPaymentCode.PAYMENT_AMOUNT_MISMATCH
+                );
+              }
+              if (entityCurrency && entityCurrency !== payment.currency.toUpperCase()) {
+                throw new ConflictError(
+                  `Webhook currency mismatch: expected ${payment.currency}, got ${entityCurrency}.`,
+                  undefined,
+                  ApiPaymentCode.PAYMENT_CURRENCY_MISMATCH
+                );
+              }
+
+              const isDuplicateCapture =
+                Boolean(gatewayPaymentId) &&
+                Boolean(payment.gatewayPaymentId) &&
+                payment.gatewayPaymentId !== gatewayPaymentId &&
+                (payment.status === "successful" ||
+                  isTerminalOrRefundedPaymentStatus(payment.status));
+
+              if (isDuplicateCapture) {
+                logger.error(
+                  "DUPLICATE_CAPTURE_DETECTED",
+                  "Multiple Razorpay payments captured for the same internal order; manual/auto refund required.",
+                  {
+                    orderId: payment.orderId.toString(),
+                    paymentId: payment._id.toString(),
+                    existingGatewayPaymentId: payment.gatewayPaymentId,
+                    duplicateGatewayPaymentId: gatewayPaymentId,
+                    gatewayOrderId,
+                  }
+                );
+
+                await PaymentAttempt.updateOne(
+                  { orderId: payment.orderId, gatewayOrderId },
+                  {
+                    $set: {
+                      status: "captured",
+                      verificationStatus: "verified",
+                      gatewayPaymentId,
+                      duplicateCaptureDetected: true,
+                    },
+                  },
+                  { session: session || undefined }
+                );
+              } else {
+                if (!isTerminalOrRefundedPaymentStatus(payment.status)) {
+                  assertValidPaymentTransition(payment.status, "successful", {
+                    viaAuthoritativeReconciliation: true,
+                  });
+                  payment.status = "successful";
+                  payment.verificationStatus = "verified";
+                  payment.capturedAmount = payment.amount;
+                  if (gatewayPaymentId) payment.gatewayPaymentId = gatewayPaymentId;
+                  await payment.save({ session });
+                }
+
+                await PaymentAttempt.updateOne(
+                  { orderId: payment.orderId, gatewayOrderId },
+                  {
+                    $set: {
+                      status: "captured",
+                      verificationStatus: "verified",
+                      ...(gatewayPaymentId ? { gatewayPaymentId } : {}),
+                      failureCode: null,
+                      failureDescription: null,
+                    },
+                  },
+                  { session: session || undefined }
+                );
+              }
 
               const order = await Order.findById(payment.orderId).session(session || null);
               if (order && order.status === "pending") {
@@ -550,6 +1063,10 @@ export class PaymentService {
               }
 
               if (order) {
+                cartClearTarget = {
+                  userId: order.userId?.toString(),
+                  guestId: order.guestId || undefined,
+                };
                 confirmationEmailPayload = {
                   paymentId: payment._id.toString(),
                   orderNumber: order.orderNumber,
@@ -557,16 +1074,62 @@ export class PaymentService {
                   amount: payment.amount,
                   customerName: order.customerName,
                 };
+                socketPaymentPayload = {
+                  id: payment._id.toString(),
+                  orderId: order._id.toString(),
+                  status: payment.status,
+                  amount: payment.amount,
+                  userId: order.userId?.toString() || payment.userId?.toString() || null,
+                  eventType,
+                };
               }
+            }
+          }
+        } else if (eventType === "payment.authorized") {
+          const paymentEntity = eventPayload.payload?.payment?.entity;
+          const gatewayOrderId = paymentEntity?.order_id;
+          const gatewayPaymentId = paymentEntity?.id;
+          if (gatewayOrderId) {
+            const payment = await Payment.findOne({ gatewayOrderId }).session(session || null);
+            if (payment && (payment.status === "pending" || payment.status === "processing")) {
+              assertValidPaymentTransition(payment.status, "processing");
+              payment.status = "processing";
+              payment.verificationStatus = "pending_verification";
+              if (gatewayPaymentId) payment.gatewayPaymentId = gatewayPaymentId;
+              await payment.save({ session });
+
+              await PaymentAttempt.updateOne(
+                { orderId: payment.orderId, gatewayOrderId },
+                {
+                  $set: {
+                    status: "authorized",
+                    verificationStatus: "pending_verification",
+                    ...(gatewayPaymentId ? { gatewayPaymentId } : {}),
+                  },
+                },
+                { session: session || undefined }
+              );
+              socketPaymentPayload = {
+                id: payment._id.toString(),
+                orderId: payment.orderId.toString(),
+                status: payment.status,
+                amount: payment.amount,
+                userId: payment.userId?.toString() || null,
+                eventType,
+              };
             }
           }
         } else if (eventType === "payment.failed") {
           const paymentEntity = eventPayload.payload?.payment?.entity;
           const gatewayOrderId = paymentEntity?.order_id;
+          const gatewayPaymentId = paymentEntity?.id;
           if (gatewayOrderId) {
             const payment = await Payment.findOne({ gatewayOrderId }).session(session || null);
-            if (payment && payment.status === "pending") {
+            if (payment && (payment.status === "pending" || payment.status === "processing")) {
+              assertValidPaymentTransition(payment.status, "failed");
               payment.status = "failed";
+              payment.verificationStatus = "failed";
+              if (gatewayPaymentId) payment.gatewayPaymentId = gatewayPaymentId;
               payment.error = {
                 code: paymentEntity?.error_code || "PAYMENT_FAILED",
                 description:
@@ -575,7 +1138,30 @@ export class PaymentService {
               };
               await payment.save({ session });
 
+              await PaymentAttempt.updateOne(
+                { orderId: payment.orderId, gatewayOrderId },
+                {
+                  $set: {
+                    status: "failed",
+                    verificationStatus: "failed",
+                    ...(gatewayPaymentId ? { gatewayPaymentId } : {}),
+                    failureCode: paymentEntity?.error_code || "PAYMENT_FAILED",
+                    failureDescription:
+                      paymentEntity?.error_description || "Payment failed via gateway webhook.",
+                  },
+                },
+                { session: session || undefined }
+              );
+
               const order = await Order.findById(payment.orderId).session(session || null);
+              socketPaymentPayload = {
+                id: payment._id.toString(),
+                orderId: payment.orderId.toString(),
+                status: payment.status,
+                amount: payment.amount,
+                userId: order?.userId?.toString() || payment.userId?.toString() || null,
+                eventType,
+              };
               if (order && order.status === "pending" && order.couponCode) {
                 await couponService.releaseCouponReservation(
                   order.couponCode,
@@ -586,6 +1172,87 @@ export class PaymentService {
                   },
                   session
                 );
+              }
+            }
+          }
+        } else if (eventType === "refund.created") {
+          const refundEntity = eventPayload.payload?.refund?.entity;
+          const gatewayPaymentId = refundEntity?.payment_id;
+          if (gatewayPaymentId) {
+            const payment = await Payment.findOne({ gatewayPaymentId }).session(session || null);
+            if (payment) {
+              const noteRefundId =
+                typeof refundEntity.notes?.refundId === "string"
+                  ? refundEntity.notes.refundId
+                  : undefined;
+              const receiptRefundId =
+                typeof refundEntity.receipt === "string" ? refundEntity.receipt : undefined;
+              const existingRefund =
+                payment.refunds.find((r) => r.gatewayRefundId === refundEntity.id) ||
+                (noteRefundId
+                  ? payment.refunds.find((r) => r.refundId === noteRefundId)
+                  : undefined) ||
+                (receiptRefundId
+                  ? payment.refunds.find((r) => r.refundId === receiptRefundId)
+                  : undefined);
+              if (existingRefund && existingRefund.status !== "processed") {
+                assertValidRefundTransition(existingRefund.status, "pending");
+                existingRefund.gatewayRefundId = refundEntity.id;
+                existingRefund.status = "pending";
+                await payment.save({ session });
+              }
+            }
+          }
+        } else if (eventType === "refund.failed") {
+          const refundEntity = eventPayload.payload?.refund?.entity;
+          const gatewayPaymentId = refundEntity?.payment_id;
+          if (gatewayPaymentId) {
+            const payment = await Payment.findOne({ gatewayPaymentId }).session(session || null);
+            if (payment) {
+              const noteRefundId =
+                typeof refundEntity.notes?.refundId === "string"
+                  ? refundEntity.notes.refundId
+                  : undefined;
+              const receiptRefundId =
+                typeof refundEntity.receipt === "string" ? refundEntity.receipt : undefined;
+              const existingRefund =
+                payment.refunds.find((r) => r.gatewayRefundId === refundEntity.id) ||
+                (noteRefundId
+                  ? payment.refunds.find((r) => r.refundId === noteRefundId)
+                  : undefined) ||
+                (receiptRefundId
+                  ? payment.refunds.find((r) => r.refundId === receiptRefundId)
+                  : undefined);
+              if (existingRefund && existingRefund.status !== "failed") {
+                assertValidRefundTransition(existingRefund.status, "failed");
+                existingRefund.gatewayRefundId = refundEntity.id;
+                existingRefund.status = "failed";
+                existingRefund.error =
+                  refundEntity.error_description || "Refund failed via gateway webhook.";
+
+                const processedTotal = payment.refunds
+                  .filter((r) => r.status === "processed")
+                  .reduce((sum, r) => sum + r.amount, 0);
+                const committedTotal = payment.refunds
+                  .filter((r) => r.status === "processed" || r.status === "pending")
+                  .reduce((sum, r) => sum + r.amount, 0);
+
+                payment.refundedAmount = processedTotal;
+                await payment.save({ session });
+
+                const order = await Order.findById(payment.orderId).session(session || null);
+                if (order && order.status === "refund_pending" && committedTotal < order.total) {
+                  order.status = "confirmed";
+                  order.statusHistory.push({
+                    fromStatus: "refund_pending",
+                    toStatus: "confirmed",
+                    changedBy: "webhook",
+                    role: "system",
+                    reason: `Refund (${refundEntity.id}) failed at gateway; reverted refund_pending.`,
+                    timestamp: new Date(),
+                  });
+                  await order.save({ session });
+                }
               }
             }
           }
@@ -637,6 +1304,7 @@ export class PaymentService {
               }
 
               if (existingRefund) {
+                assertValidRefundTransition(existingRefund.status, "processed");
                 existingRefund.gatewayRefundId = refundEntity.id;
                 existingRefund.status = "processed";
                 existingRefund.error = null;
@@ -665,10 +1333,22 @@ export class PaymentService {
                 .filter((r) => r.status === "processed" || r.status === "pending")
                 .reduce((sum, r) => sum + r.amount, 0);
 
-              payment.status = processedTotal >= payment.amount ? "refunded" : "partially_refunded";
+              const nextPaymentStatus =
+                processedTotal >= payment.amount ? "refunded" : "partially_refunded";
+              assertValidPaymentTransition(payment.status, nextPaymentStatus);
+              payment.refundedAmount = processedTotal;
+              payment.status = nextPaymentStatus;
               await payment.save({ session });
 
               const order = await Order.findById(payment.orderId).session(session || null);
+              socketPaymentPayload = {
+                id: payment._id.toString(),
+                orderId: payment.orderId.toString(),
+                status: payment.status,
+                amount: payment.amount,
+                userId: order?.userId?.toString() || payment.userId?.toString() || null,
+                eventType,
+              };
               if (order) {
                 const previousOrderStatus = order.status;
                 const canTransitionRefund =
@@ -723,6 +1403,15 @@ export class PaymentService {
         },
         { new: true }
       );
+
+      if (cartClearTarget) {
+        const target = cartClearTarget as { userId?: string; guestId?: string };
+        try {
+          await cartService.clearCart(target.userId, target.guestId);
+        } catch {
+          // Non-critical if cart already cleared
+        }
+      }
     } catch (err: any) {
       const failedAt = new Date();
       const errMessage = err?.message || "Failed processing webhook event.";
@@ -739,7 +1428,12 @@ export class PaymentService {
         }
       ).catch(() => undefined);
 
-      logger.error("WEBHOOK", "Error processing webhook business logic.", { err, eventId });
+      paymentAuditService.recordWebhookFailed({
+        eventId,
+        eventType,
+        provider,
+        errorCode: err?.code || "WEBHOOK_PROCESSING_FAILED",
+      });
 
       if (err instanceof AppError) {
         throw err;
@@ -772,18 +1466,249 @@ export class PaymentService {
         .catch(() => {});
     }
 
+    if (socketPaymentPayload) {
+      const payload = socketPaymentPayload as {
+        id: string;
+        orderId: string;
+        status: string;
+        amount: number;
+        userId?: string | null;
+        eventType: string;
+      };
+      try {
+        eventPublisher.publishPaymentUpdate(
+          {
+            id: payload.id,
+            orderId: payload.orderId,
+            status: payload.status,
+            amount: payload.amount,
+            userId: payload.userId,
+          },
+          payload.eventType
+        );
+      } catch {
+        // Non-critical socket emission
+      }
+    }
+
+    paymentAuditService.recordWebhookProcessed(Date.now() - webhookStartedAt, {
+      eventId,
+      eventType,
+      provider,
+      orderId: socketPaymentPayload
+        ? (socketPaymentPayload as { orderId: string }).orderId
+        : undefined,
+      paymentId: socketPaymentPayload ? (socketPaymentPayload as { id: string }).id : undefined,
+    });
+
     return { success: true, message: "Webhook processed successfully." };
   }
 
   /**
    * 4. RETRY PAYMENT
+   * Reconciles prior active/unknown attempts with Razorpay before superseding and creating a new attempt.
    */
   public async retryPayment(
     orderIdOrNumber: string,
     userId: string | undefined,
     guestId: string | undefined
   ): Promise<PaymentOrderInitDto> {
-    return this.initiatePayment(orderIdOrNumber, userId, guestId, "razorpay");
+    const isObjectId = mongoose.Types.ObjectId.isValid(orderIdOrNumber);
+    const orderQuery: Record<string, any> = isObjectId
+      ? {
+          $or: [
+            { _id: new Types.ObjectId(orderIdOrNumber) },
+            { orderNumber: orderIdOrNumber.toUpperCase() },
+          ],
+        }
+      : { orderNumber: orderIdOrNumber.toUpperCase() };
+
+    const order = await Order.findOne(orderQuery);
+    if (!order) {
+      throw new NotFoundError(
+        "Order not found with specified identifier.",
+        undefined,
+        ApiOrderCode.ORDER_NOT_FOUND
+      );
+    }
+
+    if (order.userId) {
+      if (!userId || order.userId.toString() !== userId) {
+        throw new NotFoundError("Order not found.", undefined, ApiOrderCode.ORDER_NOT_FOUND);
+      }
+    } else if (order.guestId) {
+      if (!guestId || order.guestId !== guestId) {
+        throw new NotFoundError("Order not found.", undefined, ApiOrderCode.ORDER_NOT_FOUND);
+      }
+    } else {
+      throw new NotFoundError("Order not found.", undefined, ApiOrderCode.ORDER_NOT_FOUND);
+    }
+
+    if (order.status === "cancelled" || order.status === "refunded") {
+      throw new BadRequestError(
+        `Cannot retry payment for order in terminal status "${order.status}".`,
+        undefined,
+        ApiPaymentCode.PAYMENT_ORDER_CREATION_FAILED
+      );
+    }
+
+    const existingSettled = await Payment.findOne({
+      orderId: order._id,
+      status: { $in: ["successful", "partially_refunded", "refunded"] },
+    });
+    if (existingSettled) {
+      throw new ConflictError(
+        "Order has already been settled and paid successfully.",
+        undefined,
+        ApiPaymentCode.PAYMENT_ALREADY_SETTLED
+      );
+    }
+
+    const payment = await Payment.findOne({
+      orderId: order._id,
+      status: { $in: ["pending", "processing", "failed"] },
+    });
+
+    const providerInstance = PaymentProviderFactory.getProvider(payment?.provider || "razorpay");
+
+    // Reconcile any active/uncertain prior attempt before creating a new Razorpay order
+    const priorAttempt = await PaymentAttempt.findOne({
+      orderId: order._id,
+      status: { $in: ["created", "authorized", "unknown"] },
+    }).sort({ attemptNumber: -1 });
+
+    if (priorAttempt && priorAttempt.gatewayOrderId) {
+      let gatewayPayments;
+      try {
+        gatewayPayments = await providerInstance.fetchOrderPayments(priorAttempt.gatewayOrderId);
+      } catch (err) {
+        throw new AppError({
+          message:
+            "Unable to verify previous payment attempt with Razorpay. Please wait a moment before retrying.",
+          statusCode: 503,
+          code: ApiPaymentCode.PAYMENT_STATUS_UNKNOWN,
+          cause: err,
+        });
+      }
+
+      const capturedGw = gatewayPayments.find((p) => p.captured || p.status === "captured");
+      if (capturedGw && payment) {
+        await this.runInPaymentTransaction(async (session) => {
+          assertValidPaymentTransition(payment.status, "successful", {
+            viaAuthoritativeReconciliation: true,
+          });
+          payment.status = "successful";
+          payment.verificationStatus = "verified";
+          payment.capturedAmount = payment.amount;
+          payment.gatewayPaymentId = capturedGw.gatewayPaymentId;
+          await payment.save({ session });
+
+          await PaymentAttempt.updateOne(
+            { _id: priorAttempt._id },
+            {
+              $set: {
+                status: "captured",
+                verificationStatus: "verified",
+                gatewayPaymentId: capturedGw.gatewayPaymentId,
+              },
+            },
+            { session: session || undefined }
+          );
+
+          if (order.status === "pending") {
+            order.status = "confirmed";
+            order.statusHistory.push({
+              fromStatus: "pending",
+              toStatus: "confirmed",
+              changedBy: userId || guestId || "system",
+              role: "customer",
+              reason: `Captured prior payment (${capturedGw.gatewayPaymentId}) reconciled on retry`,
+              timestamp: new Date(),
+            });
+            await order.save({ session });
+          }
+
+          if (order.couponCode) {
+            await couponService.finalizeCouponRedemption(
+              order.couponCode,
+              order._id.toString(),
+              session
+            );
+          }
+        });
+
+        try {
+          await cartService.clearCart(order.userId?.toString(), order.guestId || undefined);
+        } catch {
+          // Non-critical
+        }
+
+        throw new ConflictError(
+          "Your previous payment was already captured and your order is confirmed.",
+          undefined,
+          ApiPaymentCode.PAYMENT_ALREADY_SETTLED
+        );
+      }
+
+      const authorizedGw = gatewayPayments.find((p) => p.status === "authorized" && !p.captured);
+      if (authorizedGw) {
+        if (payment) {
+          assertValidPaymentTransition(payment.status, "processing");
+          payment.status = "processing";
+          payment.verificationStatus = "pending_verification";
+          payment.gatewayPaymentId = authorizedGw.gatewayPaymentId;
+          await payment.save();
+        }
+        await PaymentAttempt.updateOne(
+          { _id: priorAttempt._id },
+          {
+            $set: {
+              status: "authorized",
+              verificationStatus: "pending_verification",
+              gatewayPaymentId: authorizedGw.gatewayPaymentId,
+            },
+          }
+        );
+
+        throw new ConflictError(
+          "A previous payment attempt is authorized and awaiting confirmation. Please check status instead of retrying.",
+          undefined,
+          ApiPaymentCode.PAYMENT_NOT_CAPTURED
+        );
+      }
+
+      // Safe to supersede prior unpaid attempt; never mark it "failed" just because retry was clicked
+      await PaymentAttempt.updateOne(
+        { _id: priorAttempt._id },
+        {
+          $set: {
+            status: "superseded",
+          },
+        }
+      );
+
+      if (payment && payment.status === "processing") {
+        payment.status = "failed";
+        await payment.save();
+      }
+    }
+
+    const result = await this.initiatePayment(
+      orderIdOrNumber,
+      userId,
+      guestId,
+      payment?.provider || "razorpay",
+      order.pricingSnapshot?.currency || "INR"
+    );
+
+    if (priorAttempt && result.attemptId) {
+      await PaymentAttempt.updateOne(
+        { _id: priorAttempt._id },
+        { $set: { supersededByAttemptId: result.attemptId } }
+      );
+    }
+
+    return result;
   }
 
   /**
@@ -1076,8 +2001,18 @@ export class PaymentService {
         if (lookup.ok && lookup.match) {
           refundResult = lookup.match;
         } else {
-          const errMessage =
-            gatewayErr?.message || "Ambiguous gateway error during refund initiation.";
+          const classified = classifyProviderError(gatewayErr);
+          const errMessage = gatewayErr?.message || "Gateway error during refund initiation.";
+
+          if (!classified.isAmbiguous) {
+            await markIntentStatus("failed", errMessage);
+            throw new BadRequestError(
+              "Refund request was rejected by the payment gateway.",
+              undefined,
+              ApiPaymentCode.REFUND_CREATION_FAILED
+            );
+          }
+
           await markIntentStatus("ambiguous", errMessage);
           throw new AppError({
             message:
@@ -1088,6 +2023,28 @@ export class PaymentService {
           });
         }
       }
+    }
+
+    if (refundResult.status === "failed") {
+      await this.runInPaymentTransaction(async (session) => {
+        const payment = await Payment.findById(intentState.paymentId).session(session || null);
+        if (payment) {
+          const rec = payment.refunds.find((r) => r.refundId === intentState.refundId);
+          if (rec) {
+            assertValidRefundTransition(rec.status, "failed");
+            rec.gatewayRefundId = refundResult!.gatewayRefundId;
+            rec.status = "failed";
+            rec.error = "Refund failed at payment gateway.";
+            await payment.save({ session });
+          }
+        }
+      });
+
+      throw new BadRequestError(
+        "Refund failed at the payment gateway.",
+        undefined,
+        ApiPaymentCode.REFUND_CREATION_FAILED
+      );
     }
 
     const finalRefundStatus: "processed" | "pending" =
@@ -1140,11 +2097,15 @@ export class PaymentService {
         .filter((r) => r.status === "processed" || r.status === "pending")
         .reduce((acc, r) => acc + r.amount, 0);
 
-      if (processedTotal >= payment.amount) {
-        payment.status = "refunded";
-      } else if (committedTotal > 0) {
-        payment.status = "partially_refunded";
-      }
+      const nextPaymentStatus =
+        processedTotal >= payment.amount
+          ? "refunded"
+          : committedTotal > 0
+            ? "partially_refunded"
+            : payment.status;
+      assertValidPaymentTransition(payment.status, nextPaymentStatus);
+      payment.refundedAmount = processedTotal;
+      payment.status = nextPaymentStatus;
 
       const previousOrderStatus = order.status;
       const canTransitionRefund =

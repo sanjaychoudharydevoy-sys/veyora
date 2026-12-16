@@ -10,10 +10,16 @@ export interface ReadinessResponse {
     mongodb: {
       status: "connected" | "disconnected";
       latencyMs?: number;
+      transactionsSupported?: boolean;
     };
     redis: {
       status: "connected" | "disconnected";
       latencyMs?: number;
+    };
+    payment: {
+      provider: string;
+      mode: string;
+      configured: boolean;
     };
   };
 }
@@ -41,7 +47,10 @@ export class HealthService {
       RedisService.checkHealth(),
     ]);
 
-    const isReady = mongoHealth.connected && redisHealth.connected;
+    const paymentConfigured = Boolean(
+      env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET && env.RAZORPAY_WEBHOOK_SECRET
+    );
+    const isReady = mongoHealth.connected && redisHealth.connected && paymentConfigured;
 
     return {
       isReady,
@@ -52,10 +61,16 @@ export class HealthService {
           mongodb: {
             status: mongoHealth.connected ? "connected" : "disconnected",
             latencyMs: mongoHealth.latencyMs,
+            transactionsSupported: mongoHealth.transactionsSupported,
           },
           redis: {
             status: redisHealth.connected ? "connected" : "disconnected",
             latencyMs: redisHealth.latencyMs,
+          },
+          payment: {
+            provider: env.PAYMENT_PROVIDER,
+            mode: env.RAZORPAY_MODE,
+            configured: paymentConfigured,
           },
         },
       },

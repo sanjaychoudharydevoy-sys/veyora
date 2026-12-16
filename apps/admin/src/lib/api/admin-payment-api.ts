@@ -29,4 +29,14 @@ export const adminPaymentApi = {
   getPaymentStatus(orderId: string): Promise<PaymentDetailsDto> {
     return apiClient.get<PaymentDetailsDto>(`/payments/status/${orderId}`);
   },
+
+  reconcilePayment(orderId: string): Promise<{
+    orderId: string;
+    reconciled: boolean;
+    outcome: string;
+    paymentStatus: string;
+    orderStatus: string;
+  }> {
+    return apiClient.post(`/admin/payments/${orderId}/reconcile`, {});
+  },
 };

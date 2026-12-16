@@ -8,6 +8,7 @@ import {
   verifyPaymentSchema,
   retryPaymentSchema,
   refundPaymentSchema,
+  razorpayWebhookHeaderSchema,
 } from "@veyora/validators";
 
 const router = Router();
@@ -26,6 +27,7 @@ router.post(
 
 router.post(
   "/payments/verify",
+  paymentRateLimiter,
   optionalAuth,
   validate({ body: verifyPaymentSchema }),
   paymentController.verifyPayment.bind(paymentController)
@@ -51,12 +53,21 @@ router.get(
 
 router.post(
   "/payments/webhook/razorpay",
+  validate({ headers: razorpayWebhookHeaderSchema }),
   paymentController.handleRazorpayWebhook.bind(paymentController)
 );
 
 // ==========================================
-// ADMINISTRATOR REFUND ENDPOINTS
+// ADMINISTRATOR REFUND & OBSERVABILITY ENDPOINTS
 // ==========================================
+
+router.get(
+  "/admin/payments/metrics",
+  requireAuth,
+  requireRole("admin", "superadmin"),
+  requirePermission("payments:refund"),
+  paymentController.getPaymentMetrics.bind(paymentController)
+);
 
 router.get(
   "/admin/payments/:orderId/refund-intents/recoverable",
@@ -64,6 +75,14 @@ router.get(
   requireRole("admin", "superadmin"),
   requirePermission("payments:refund"),
   paymentController.getRecoverableRefundIntents.bind(paymentController)
+);
+
+router.post(
+  "/admin/payments/:orderId/reconcile",
+  requireAuth,
+  requireRole("admin", "superadmin"),
+  requirePermission("payments:refund"),
+  paymentController.reconcileOrderPayment.bind(paymentController)
 );
 
 router.post(
