@@ -37,7 +37,7 @@ import {
   ShoppingBag,
   RefreshCw,
 } from "lucide-react";
-import { notifyApiError, notifyApiSuccess, notifyWarning } from "@/lib/notifications";
+import { notifyApiError, notifyInfo, notifySuccess, notifyWarning } from "@/lib/notifications";
 import {
   AddressDto,
   CreateAddressPayload,
@@ -285,13 +285,16 @@ export default function CheckoutPage() {
   };
 
   const finalizeConfirmedPayment = React.useCallback(
-    (order: OrderDto, verification?: PaymentVerificationResultDto) => {
+    (order: OrderDto, verification?: PaymentVerificationResultDto, showToast = true) => {
       if (verification) setVerifiedPayment(verification);
       setBackendPaymentStatus("captured");
       setPendingVerifyPayload(null);
       setPaymentFailureReason(null);
       setCompletedOrder({ ...order, status: "confirmed" });
       setPendingPaymentOrder(null);
+      if (showToast) {
+        notifySuccess("Payment successful", `payment-success:${order.id}`);
+      }
       queryClient.invalidateQueries({ queryKey: cartKeys.current() });
       queryClient.invalidateQueries({ queryKey: orderKeys.all });
       queryClient.invalidateQueries({ queryKey: paymentKeys.status(order.id) });
@@ -316,7 +319,7 @@ export default function CheckoutPage() {
         if (cancelled) return;
 
         if (details?.status === "successful" || order.status === "confirmed") {
-          finalizeConfirmedPayment(order);
+          finalizeConfirmedPayment(order, undefined, false);
           return;
         }
 
@@ -360,26 +363,28 @@ export default function CheckoutPage() {
     try {
       setIsProcessingPayment(true);
       setBackendPaymentStatus("verifying");
+      notifyInfo("Verifying your payment");
       const verification = await verifyPaymentAsync(verifyPayload);
-      notifyApiSuccess(verification);
-      finalizeConfirmedPayment(order, verification);
+      finalizeConfirmedPayment(order, verification, true);
     } catch (err: unknown) {
       const apiErr = err as { code?: string; statusCode?: number; message?: string };
       if (apiErr?.code === "PAYMENT_NOT_CAPTURED") {
         setBackendPaymentStatus("authorized");
         setPendingVerifyPayload(null);
+        notifyInfo("Payment is being confirmed");
       } else if (
         apiErr?.code === "PAYMENT_STATUS_UNKNOWN" ||
         (typeof apiErr?.statusCode === "number" && apiErr.statusCode >= 500)
       ) {
         setBackendPaymentStatus("unknown");
         setPendingVerifyPayload(verifyPayload);
+        notifyWarning("Unable to confirm payment yet");
       } else {
         setBackendPaymentStatus("failed");
         setPaymentFailureReason(apiErr?.message || "Payment could not be completed.");
         setPendingVerifyPayload(null);
+        notifyApiError({ code: "PAYMENT_FAILED", statusCode: 400 }, "Payment failed");
       }
-      notifyApiError(err);
     } finally {
       setIsProcessingPayment(false);
     }
@@ -435,7 +440,7 @@ export default function CheckoutPage() {
             ondismiss: function () {
               setIsModalOpen(false);
               setBackendPaymentStatus("awaiting_gateway");
-              notifyWarning("Payment has not been completed. You can retry safely below.");
+              notifyWarning("You can safely retry payment");
               setIsProcessingPayment(false);
             },
           },
@@ -445,13 +450,14 @@ export default function CheckoutPage() {
           setIsModalOpen(false);
           setBackendPaymentStatus("failed");
           const safeDesc =
-            response?.error?.description || "Unable to complete payment. Please try again.";
+            response?.error?.description || "Payment could not be completed. Please try again.";
           setPaymentFailureReason(safeDesc);
-          notifyApiError({ code: "PAYMENT_FAILED", statusCode: 400 }, safeDesc);
+          notifyApiError({ code: "PAYMENT_FAILED", statusCode: 400 }, "Payment failed");
           setIsProcessingPayment(false);
         });
 
         setIsModalOpen(true);
+        notifyInfo("Secure payment opened");
         rzp.open();
       } else {
         setPaymentGatewayUnavailable(true);
@@ -618,7 +624,11 @@ export default function CheckoutPage() {
     return (
       <div className="py-16">
         <Container size="sm" className="space-y-6">
-          <div className="rounded-3xl border border-border/70 bg-card p-6 sm:p-8 space-y-6 shadow-sm">
+          <div
+            role="status"
+            aria-live="polite"
+            className="rounded-3xl border border-border/70 bg-card p-6 sm:p-8 space-y-6 shadow-sm"
+          >
             <div className="flex items-start gap-3">
               <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-amber-500/10 text-amber-600">
                 <AlertTriangle className="h-5 w-5" />

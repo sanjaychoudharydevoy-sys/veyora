@@ -158,4 +158,42 @@ describe("RZP-010 — Storefront Payment Status UX & Refresh Recovery", () => {
     });
     expect(screen.queryByText(/Payment could not be completed/i)).not.toBeInTheDocument();
   });
+
+  it("does not emit a premature success toast when useCheckout creates a pending order", async () => {
+    const notifications = await import("@/lib/notifications");
+    const successSpy = vi.spyOn(notifications, "notifyApiSuccess");
+    const { useCheckout: realUseCheckout } = await vi.importActual<
+      typeof import("@/lib/hooks/use-checkout")
+    >("@/lib/hooks/use-checkout");
+    const { checkoutApi } = await import("@/lib/api/checkout-api");
+    vi.mocked(checkoutApi.createOrder).mockResolvedValueOnce({
+      id: "ord_pending_toast",
+      orderNumber: "VY-2026-9003",
+      status: "pending",
+      total: 1000,
+    } as never);
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    function Probe() {
+      const { placeOrderAsync } = realUseCheckout("standard");
+      return (
+        <button type="button" onClick={() => placeOrderAsync({} as never)}>
+          Place
+        </button>
+      );
+    }
+
+    const { getByRole } = render(
+      <QueryClientProvider client={qc}>
+        <Probe />
+      </QueryClientProvider>
+    );
+    getByRole("button", { name: "Place" }).click();
+
+    await waitFor(() => {
+      expect(checkoutApi.createOrder).toHaveBeenCalledTimes(1);
+    });
+    expect(successSpy).not.toHaveBeenCalled();
+    successSpy.mockRestore();
+  });
 });
