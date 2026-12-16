@@ -500,6 +500,11 @@ export default function CheckoutPage() {
       }
       if (apiErr?.code === "PAYMENT_NOT_CAPTURED") {
         setBackendPaymentStatus("authorized");
+      } else if (apiErr?.code === "PAYMENT_ORDER_CREATION_FAILED") {
+        setBackendPaymentStatus("failed");
+        setPaymentFailureReason(
+          apiErr?.message || "Unable to create Razorpay order. Please try again."
+        );
       } else if (apiErr?.code === "PAYMENT_STATUS_UNKNOWN" || (apiErr?.statusCode ?? 0) >= 500) {
         setBackendPaymentStatus("unknown");
       } else {
