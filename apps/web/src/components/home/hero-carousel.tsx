@@ -10,8 +10,8 @@ import {
   Carousel,
   CarouselContent,
   CarouselItem,
-  // CarouselNext,
-  // CarouselPrevious,
+  CarouselNext,
+  CarouselPrevious,
   type CarouselApi,
 } from "@/components/ui/carousel";
 import { OptimizedImage } from "@/components/ui/optimized-image";
@@ -119,7 +119,7 @@ export function HeroCarousel({
         <CarouselContent className="ml-0">
           {activeSlides.map((slide, index) => (
             <CarouselItem key={slide.id} className="pl-0">
-              <div className="relative min-h-105 w-full overflow-hidden sm:min-h-110 lg:min-h-125">
+              <div className="relative min-h-[360px] w-full overflow-hidden sm:min-h-[440px] lg:min-h-[500px] xl:min-h-[540px]">
                 {/* Responsive Banner Image */}
                 <div className="pointer-events-none absolute inset-0">
                   <OptimizedImage
@@ -129,7 +129,7 @@ export function HeroCarousel({
                     priority={index === 0}
                     sizes="100vw"
                     containerClassName={slide.mobileImage ? "hidden md:block" : "block"}
-                    className="object-cover object-center lg:object-[72%_20%]"
+                    className="object-cover object-top md:object-[72%_20%]"
                   />
                   {slide.mobileImage ? (
                     <OptimizedImage
@@ -139,36 +139,36 @@ export function HeroCarousel({
                       priority={index === 0}
                       sizes="100vw"
                       containerClassName="block md:hidden"
-                      className="object-cover object-center"
+                      className="object-cover object-top"
                     />
                   ) : null}
                 </div>
 
-                {/* Theme-aware gradient overlay */}
-                {/* <div className="pointer-events-none absolute inset-0 bg-linear-to-r from-background/85 via-background/45 to-transparent dark:from-background/75 dark:via-background/35 dark:to-transparent" /> */}
+                {/* Theme-aware gradient overlay for guaranteed WCAG AA text contrast */}
+                <div className="pointer-events-none absolute inset-0 bg-linear-to-r from-background/90 via-background/60 to-background/10 sm:from-background/85 sm:via-background/45 sm:to-transparent dark:from-background/85 dark:via-background/50 dark:to-transparent" />
 
                 {/* Slide Content */}
-                <div className="relative z-10 mx-auto flex min-h-105 max-w-365 items-center justify-between px-6 py-12 sm:min-h-115 sm:px-10 lg:min-h-125 lg:px-16">
-                  <div className="max-w-135">
+                <div className="relative z-10 mx-auto flex min-h-[360px] max-w-365 items-center justify-between px-4 py-10 sm:min-h-[440px] sm:px-8 sm:py-12 lg:min-h-[500px] lg:px-14 xl:min-h-[540px]">
+                  <div className="max-w-xl">
                     {slide.subtitle ? (
-                      <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-black">
+                      <p className="text-[10px] font-semibold uppercase tracking-[0.22em] text-foreground/90 sm:text-[11px]">
                         {slide.subtitle}
                       </p>
                     ) : null}
-                    <h1 className="mt-3 font-heading text-3xl font-semibold leading-[1.08] tracking-tight text-black sm:text-5xl lg:text-[54px]">
+                    <h1 className="mt-2.5 font-heading text-[30px] font-semibold leading-[1.08] tracking-tight text-foreground sm:mt-3 sm:text-[42px] lg:text-[52px] xl:text-[58px]">
                       {slide.title}
                     </h1>
                     {slide.description ? (
-                      <p className="mt-4 max-w-110 text-sm leading-relaxed text-black/80 sm:text-[15px]">
+                      <p className="mt-3 max-w-md text-sm leading-relaxed text-foreground/85 sm:mt-4 sm:text-[15px]">
                         {slide.description}
                       </p>
                     ) : null}
 
                     {slide.ctaLabel && slide.ctaUrl ? (
-                      <div className="mt-7">
+                      <div className="mt-5 sm:mt-7">
                         <Button
                           asChild
-                          className="h-11 rounded-md bg-black px-6 text-xs font-semibold text-white hover:bg-black/90"
+                          className="h-11 rounded-md px-6 text-xs font-semibold sm:text-sm"
                         >
                           <Link href={slide.ctaUrl} className="inline-flex items-center gap-2">
                             {slide.ctaLabel}
@@ -186,10 +186,10 @@ export function HeroCarousel({
 
         {activeSlides.length > 1 ? (
           <>
-            {/* <CarouselPrevious className="left-3 h-9 w-9 border-border bg-background/85 text-foreground backdrop-blur-sm hover:bg-background sm:left-5" /> */}
-            {/* <CarouselNext className="right-3 h-9 w-9 border-border bg-background/85 text-foreground backdrop-blur-sm hover:bg-background sm:right-5" /> */}
+            <CarouselPrevious className="left-3 hidden h-9 w-9 border-border bg-background/85 text-foreground backdrop-blur-sm hover:bg-background md:inline-flex lg:left-5" />
+            <CarouselNext className="right-3 hidden h-9 w-9 border-border bg-background/85 text-foreground backdrop-blur-sm hover:bg-background md:inline-flex lg:right-5" />
 
-            <div className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5">
+            <div className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 sm:bottom-4">
               {activeSlides.map((slide, idx) => (
                 <button
                   key={slide.id}
@@ -197,11 +197,15 @@ export function HeroCarousel({
                   onClick={() => api?.scrollTo(idx)}
                   aria-label={`Go to slide ${idx + 1}: ${slide.title}`}
                   aria-current={selectedIndex === idx ? "true" : undefined}
-                  className={cn(
-                    "h-1.5 rounded-full transition-all duration-300 cursor-pointer",
-                    selectedIndex === idx ? "w-6 bg-primary" : "w-1.5 bg-foreground/30"
-                  )}
-                />
+                  className="flex items-center justify-center p-1.5 cursor-pointer"
+                >
+                  <span
+                    className={cn(
+                      "block h-1.5 rounded-full transition-all duration-300",
+                      selectedIndex === idx ? "w-6 bg-primary" : "w-1.5 bg-foreground/35"
+                    )}
+                  />
+                </button>
               ))}
             </div>
           </>
