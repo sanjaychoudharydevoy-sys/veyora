@@ -54,8 +54,8 @@ export function CartDrawer() {
         className="flex w-full flex-col p-0 sm:max-w-md bg-card/95 backdrop-blur-xl border-l border-border/80"
       >
         {/* Header */}
-        <SheetHeader className="px-6 pt-6 pb-4 border-b border-border/60">
-          <div className="flex items-center justify-between">
+        <SheetHeader className="px-4 sm:px-6 pt-5 sm:pt-6 pb-4 border-b border-border/60">
+          <div className="flex items-center justify-between pr-8">
             <SheetTitle className="flex items-center gap-2.5 text-base font-bold tracking-tight">
               <ShoppingBag className="h-4 w-4 text-primary" />
               <span>Shopping Bag</span>
@@ -130,7 +130,7 @@ export function CartDrawer() {
             </Button>
           </div>
         ) : (
-          <div className="flex-1 overflow-y-auto px-6 py-4 divide-y divide-border/60">
+          <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 divide-y divide-border/60">
             {items.map((item) => (
               <div key={item.id} className="flex gap-4 py-4 group">
                 {/* Thumbnail */}
@@ -151,7 +151,7 @@ export function CartDrawer() {
                 </div>
 
                 {/* Details */}
-                <div className="flex flex-1 flex-col justify-between">
+                <div className="flex flex-1 min-w-0 flex-col justify-between">
                   <div>
                     <div className="flex items-start justify-between gap-2">
                       <Link
@@ -167,7 +167,7 @@ export function CartDrawer() {
                         size="icon"
                         onClick={() => removeItem(item.id)}
                         disabled={isRemovingItem}
-                        className="h-6 w-6 text-muted-foreground hover:text-destructive hover:bg-transparent -mr-1"
+                        className="relative h-8 w-8 shrink-0 text-muted-foreground hover:text-destructive hover:bg-transparent -mr-1.5"
                         aria-label={`Remove ${item.title} from bag`}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -197,7 +197,7 @@ export function CartDrawer() {
                         type="button"
                         variant="ghost"
                         size="icon"
-                        className="h-6 w-6 rounded-md p-0"
+                        className="h-8 w-8 rounded-md p-0"
                         disabled={isUpdatingQuantity}
                         onClick={() => updateQuantity(item.id, item.quantity - 1)}
                         aria-label="Decrease quantity"
@@ -211,7 +211,7 @@ export function CartDrawer() {
                         type="button"
                         variant="ghost"
                         size="icon"
-                        className="h-6 w-6 rounded-md p-0"
+                        className="h-8 w-8 rounded-md p-0"
                         disabled={
                           isUpdatingQuantity ||
                           (item.maxStock !== undefined && item.quantity >= item.maxStock)
@@ -242,7 +242,7 @@ export function CartDrawer() {
 
         {/* Footer Summary */}
         {mounted && items.length > 0 && (
-          <div className="border-t border-border/60 bg-muted/20 px-6 py-5 space-y-4">
+          <div className="border-t border-border/60 bg-muted/20 px-4 sm:px-6 py-4 sm:py-5 space-y-4">
             <div className="space-y-1.5 text-xs">
               <div className="flex justify-between font-medium text-muted-foreground">
                 <span>Subtotal</span>
