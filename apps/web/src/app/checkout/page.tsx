@@ -38,6 +38,9 @@ import {
   Loader,
   ShoppingBag,
   RefreshCw,
+  ChevronDown,
+  ChevronRight,
+  Check,
 } from "lucide-react";
 import { notifyApiError, notifyInfo, notifySuccess, notifyWarning } from "@/lib/notifications";
 import {
@@ -142,6 +145,7 @@ export default function CheckoutPage() {
   const [billingCountry] = React.useState("India");
 
   const [customerNote, setCustomerNote] = React.useState("");
+  const [mobileSummaryOpen, setMobileSummaryOpen] = React.useState(false);
 
   React.useEffect(() => {
     setMounted(true);
@@ -578,8 +582,8 @@ export default function CheckoutPage() {
             </p>
           </div>
 
-          <div className="rounded-3xl border border-border/80 bg-card p-6 text-left space-y-4 max-w-md mx-auto text-xs shadow-sm">
-            <div className="flex justify-between border-b border-border/60 pb-3">
+          <div className="rounded-3xl border border-border bg-card p-4 sm:p-6 text-left space-y-4 max-w-md mx-auto text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3">
               <span className="text-muted-foreground">Payment Verification</span>
               <Badge
                 variant="outline"
@@ -591,33 +595,33 @@ export default function CheckoutPage() {
             </div>
 
             {verifiedPayment?.gatewayPaymentId && (
-              <div className="flex justify-between border-b border-border/60 pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3">
                 <span className="text-muted-foreground">Gateway Payment ID</span>
-                <span className="font-mono text-[11px] text-foreground font-semibold">
+                <span className="font-mono text-[11px] text-foreground font-semibold break-all">
                   {verifiedPayment.gatewayPaymentId}
                 </span>
               </div>
             )}
 
-            <div className="flex justify-between border-b border-border/60 pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3">
               <span className="text-muted-foreground">Courier Service</span>
-              <span className="font-semibold text-foreground">
+              <span className="font-semibold text-foreground text-right">
                 {completedOrder.shippingMethod === "express"
                   ? "Atelier Express Priority (1-2 Days)"
                   : "Carbon-Neutral Ground Courier (3-5 Days)"}
               </span>
             </div>
 
-            <div className="flex justify-between border-b border-border/60 pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-3">
               <span className="text-muted-foreground">Recipient</span>
-              <span className="font-semibold text-foreground">
+              <span className="font-semibold text-foreground text-right">
                 {completedOrder.shippingAddress.firstName} {completedOrder.shippingAddress.lastName}
               </span>
             </div>
 
-            <div className="flex justify-between border-b border-border/60 pb-3">
-              <span className="text-muted-foreground">Destination</span>
-              <span className="font-semibold text-foreground">
+            <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border/60 pb-3">
+              <span className="text-muted-foreground shrink-0">Destination</span>
+              <span className="font-semibold text-foreground text-right">
                 {completedOrder.shippingAddress.street}, {completedOrder.shippingAddress.city},{" "}
                 {completedOrder.shippingAddress.state} {completedOrder.shippingAddress.postalCode}
               </span>
@@ -632,14 +636,18 @@ export default function CheckoutPage() {
           </div>
 
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
-            <Button asChild size="lg" className="rounded-full px-8 text-xs font-semibold">
+            <Button
+              asChild
+              size="lg"
+              className="w-full sm:w-auto rounded-full px-8 text-xs font-semibold"
+            >
               <Link href="/orders">Inspect Order Status & Telemetry</Link>
             </Button>
             <Button
               asChild
               variant="outline"
               size="lg"
-              className="rounded-full px-8 text-xs font-semibold"
+              className="w-full sm:w-auto rounded-full px-8 text-xs font-semibold"
             >
               <Link href="/shop">Continue Exploring Haute Couture</Link>
             </Button>
@@ -816,10 +824,10 @@ export default function CheckoutPage() {
   }
 
   return (
-    <div className="py-10 md:py-16 space-y-8">
-      <Container size="xl" className="space-y-8">
+    <div className="py-8 md:py-14 space-y-6 sm:space-y-8">
+      <Container size="xl" className="space-y-6 sm:space-y-8">
         {/* Navigation & Encryption Header */}
-        <div className="flex items-center justify-between border-b border-border/60 pb-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-4 sm:pb-5">
           <Link
             href="/cart"
             className="inline-flex items-center gap-2 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
@@ -829,9 +837,109 @@ export default function CheckoutPage() {
           </Link>
 
           <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-            <Lock className="h-3.5 w-3.5 text-primary" />
+            <Lock className="h-3.5 w-3.5 text-primary shrink-0" />
             <span>Secure checkout and payment processing</span>
           </div>
+        </div>
+
+        {/* Checkout Progress Indicator */}
+        <nav
+          aria-label="Checkout progress"
+          className="rounded-2xl border border-border bg-card px-4 py-3 sm:px-6"
+        >
+          <ol className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            {[
+              { id: "cart", label: "Cart", status: "done" as const },
+              { id: "address", label: "Address & Delivery", status: "active" as const },
+              { id: "payment", label: "Payment", status: "upcoming" as const },
+              { id: "confirmation", label: "Confirmation", status: "upcoming" as const },
+            ].map((step, idx, arr) => (
+              <li
+                key={step.id}
+                aria-current={step.status === "active" ? "step" : undefined}
+                className={`flex items-center gap-2 ${
+                  step.status === "upcoming"
+                    ? "text-muted-foreground"
+                    : "font-semibold text-foreground"
+                }`}
+              >
+                <span
+                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
+                    step.status === "done"
+                      ? "bg-emerald-600 text-white"
+                      : step.status === "active"
+                        ? "bg-foreground text-background"
+                        : "border border-border bg-muted/40 text-muted-foreground"
+                  }`}
+                >
+                  {step.status === "done" ? <Check className="h-3 w-3" /> : idx + 1}
+                </span>
+                <span>{step.label}</span>
+                {idx < arr.length - 1 && (
+                  <ChevronRight className="hidden sm:inline h-3.5 w-3.5 text-muted-foreground/50 ml-1" />
+                )}
+              </li>
+            ))}
+          </ol>
+        </nav>
+
+        {/* Mobile Collapsible Order Summary */}
+        <div className="lg:hidden rounded-2xl border border-border bg-card overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setMobileSummaryOpen((prev) => !prev)}
+            aria-expanded={mobileSummaryOpen}
+            className="flex w-full items-center justify-between px-4 py-3.5 text-left text-xs font-semibold text-foreground"
+          >
+            <span className="inline-flex items-center gap-2">
+              <ShoppingBag className="h-4 w-4 text-primary" />
+              <span>
+                {mobileSummaryOpen ? "Hide" : "Show"} Order Summary (
+                {cartItems.reduce((acc, i) => acc + i.quantity, 0)} items)
+              </span>
+              <ChevronDown
+                className={`h-4 w-4 text-muted-foreground transition-transform ${
+                  mobileSummaryOpen ? "rotate-180" : ""
+                }`}
+              />
+            </span>
+            <span className="text-sm font-bold tabular-nums">₹{total.toFixed(2)}</span>
+          </button>
+
+          {mobileSummaryOpen && (
+            <div className="border-t border-border/60 px-4 py-3 space-y-3 text-xs">
+              <div className="space-y-2 divide-y divide-border/50">
+                {cartItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 pt-2 first:pt-0"
+                  >
+                    <span className="min-w-0 truncate text-muted-foreground">
+                      {item.quantity}× {item.title}
+                    </span>
+                    <span className="shrink-0 font-semibold text-foreground tabular-nums">
+                      ₹{(item.price * item.quantity).toFixed(2)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <Separator />
+              <div className="flex justify-between text-muted-foreground">
+                <span>Shipping</span>
+                <span>{shippingFee === 0 ? "Complimentary" : `₹${shippingFee.toFixed(2)}`}</span>
+              </div>
+              <div className="flex justify-between text-muted-foreground">
+                <span>Estimated Tax (8%)</span>
+                <span className="tabular-nums">₹{tax.toFixed(2)}</span>
+              </div>
+              {discount > 0 && (
+                <div className="flex justify-between text-emerald-600 dark:text-emerald-400">
+                  <span>Discount</span>
+                  <span className="tabular-nums">-₹{discount.toFixed(2)}</span>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Validation Warning Alert if items unavailable */}
@@ -855,9 +963,9 @@ export default function CheckoutPage() {
         <form onSubmit={handlePlaceOrder}>
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
             {/* Left Column: Form Fields */}
-            <div className="lg:col-span-7 space-y-8">
+            <div className="lg:col-span-7 min-w-0 space-y-6 sm:space-y-8">
               {/* 1. Contact Information */}
-              <div className="rounded-3xl border border-border/80 bg-card p-6 space-y-4 shadow-sm">
+              <div className="rounded-3xl border border-border bg-card p-4 sm:p-6 space-y-4">
                 <div className="flex items-center justify-between">
                   <h2 className="text-base font-bold tracking-tight text-foreground">
                     1. Contact Information
@@ -909,7 +1017,7 @@ export default function CheckoutPage() {
               </div>
 
               {/* 2. Shipping Destination */}
-              <div className="rounded-3xl border border-border/80 bg-card p-6 space-y-5 shadow-sm">
+              <div className="rounded-3xl border border-border bg-card p-4 sm:p-6 space-y-5">
                 <div className="flex items-center justify-between">
                   <h2 className="text-base font-bold tracking-tight text-foreground flex items-center gap-2">
                     <MapPin className="h-4 w-4 text-primary" />
@@ -945,9 +1053,9 @@ export default function CheckoutPage() {
                           />
                           <Label
                             htmlFor={`addr-${addr.id}`}
-                            className="cursor-pointer text-xs space-y-1 flex-1"
+                            className="cursor-pointer text-xs space-y-1 flex-1 min-w-0"
                           >
-                            <div className="flex items-center justify-between">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
                               <span className="font-semibold text-foreground">
                                 {addr.firstName} {addr.lastName}
                               </span>
@@ -1089,11 +1197,14 @@ export default function CheckoutPage() {
                         </Label>
                         <Input
                           id="postalCode"
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={6}
                           required
                           placeholder="560038"
                           value={postalCode}
                           onChange={(e) => setPostalCode(e.target.value)}
-                          className="rounded-xl text-xs h-10"
+                          className="rounded-xl text-xs h-11 sm:h-10"
                         />
                       </div>
                     </div>
@@ -1132,7 +1243,7 @@ export default function CheckoutPage() {
               </div>
 
               {/* 3. Delivery Method */}
-              <div className="rounded-3xl border border-border/80 bg-card p-6 space-y-4 shadow-sm">
+              <div className="rounded-3xl border border-border bg-card p-4 sm:p-6 space-y-4">
                 <div className="flex items-center justify-between">
                   <h2 className="text-base font-bold tracking-tight text-foreground flex items-center gap-2">
                     <Truck className="h-4 w-4 text-primary" />
@@ -1240,7 +1351,7 @@ export default function CheckoutPage() {
               </div>
 
               {/* 4. Billing Information */}
-              <div className="rounded-3xl border border-border/80 bg-card p-6 space-y-4 shadow-sm">
+              <div className="rounded-3xl border border-border bg-card p-4 sm:p-6 space-y-4">
                 <h2 className="text-base font-bold tracking-tight text-foreground">
                   4. Billing Destination
                 </h2>
@@ -1344,7 +1455,7 @@ export default function CheckoutPage() {
               </div>
 
               {/* 5. Special Atelier Requests / Notes */}
-              <div className="rounded-3xl border border-border/80 bg-card p-6 space-y-3 shadow-sm">
+              <div className="rounded-3xl border border-border bg-card p-4 sm:p-6 space-y-3">
                 <Label htmlFor="customerNote" className="text-xs font-bold text-foreground">
                   Order Instructions & Packaging Notes (Optional)
                 </Label>
@@ -1366,7 +1477,7 @@ export default function CheckoutPage() {
                   isProcessingPayment ||
                   (validation !== undefined && !isCheckoutValid)
                 }
-                className="w-full rounded-2xl font-bold text-sm shadow-lg shadow-primary/20 h-13"
+                className="w-full rounded-2xl font-bold text-sm  border-border h-13"
               >
                 {isPlacingOrder || isProcessingPayment ? (
                   <span className="flex items-center gap-2">
@@ -1385,7 +1496,7 @@ export default function CheckoutPage() {
 
             {/* Right Column: Order Line Items & Financial Breakdown */}
             <div className="lg:col-span-5 lg:sticky lg:top-24 space-y-6">
-              <div className="rounded-3xl border border-border/80 bg-card p-6 shadow-sm space-y-5">
+              <div className="rounded-3xl border border-border bg-card p-4 sm:p-6 space-y-5">
                 <div className="flex items-center justify-between">
                   <h2 className="text-base font-bold tracking-tight text-foreground">
                     Order Summary
@@ -1399,14 +1510,14 @@ export default function CheckoutPage() {
                 <div className="max-h-72 overflow-y-auto divide-y divide-border/60 pr-1 space-y-0.5">
                   {cartItems.map((item) => (
                     <div key={item.id} className="flex items-center justify-between gap-3 py-3">
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
                         <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-xl border border-border/60 bg-muted/40">
                           {item.image ? (
                             <OptimizedImage
                               src={item.image}
                               alt={item.title}
                               fill
-                              className="object-cover object-center"
+                              className="object-cover object-top"
                               sizes="56px"
                             />
                           ) : (
@@ -1419,19 +1530,19 @@ export default function CheckoutPage() {
                           </span>
                         </div>
 
-                        <div className="space-y-0.5">
+                        <div className="space-y-0.5 min-w-0 flex-1">
                           <p className="text-xs font-semibold text-foreground line-clamp-1">
                             {item.title}
                           </p>
                           {(item.color || item.size) && (
-                            <p className="text-[10px] text-muted-foreground">
+                            <p className="text-[10px] text-muted-foreground truncate">
                               {item.color} {item.size && `• ${item.size}`}
                             </p>
                           )}
                         </div>
                       </div>
 
-                      <div className="text-right text-xs font-bold text-foreground tabular-nums">
+                      <div className="shrink-0 text-right text-xs font-bold text-foreground tabular-nums">
                         ₹{(item.price * item.quantity).toFixed(2)}
                       </div>
                     </div>

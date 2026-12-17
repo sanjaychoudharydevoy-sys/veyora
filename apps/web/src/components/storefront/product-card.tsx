@@ -32,8 +32,17 @@ export function ProductCard({
   const [activeColor, setActiveColor] = React.useState<string | null>(null);
   const [isAdding, setIsAdding] = React.useState(false);
   const [addedSuccess, setAddedSuccess] = React.useState(false);
+  const addedTimerRef = React.useRef<number | null>(null);
   const { addToCartAsync } = useCart();
   const setCartDrawerOpen = useUIStore((s) => s.setCartDrawerOpen);
+
+  React.useEffect(() => {
+    return () => {
+      if (addedTimerRef.current !== null) {
+        window.clearTimeout(addedTimerRef.current);
+      }
+    };
+  }, []);
 
   React.useEffect(() => {
     setActiveImage(product.images?.[0]?.url || "");
@@ -84,7 +93,10 @@ export function ProductCard({
       });
       setAddedSuccess(true);
       setCartDrawerOpen?.(true);
-      window.setTimeout(() => setAddedSuccess(false), 2000);
+      if (addedTimerRef.current !== null) {
+        window.clearTimeout(addedTimerRef.current);
+      }
+      addedTimerRef.current = window.setTimeout(() => setAddedSuccess(false), 2000);
     } catch {
       // useCart mutation handles API error notifications
     } finally {
