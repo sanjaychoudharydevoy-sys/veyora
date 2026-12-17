@@ -657,9 +657,9 @@ export function SearchClient() {
             </aside>
 
             {/* Main Results Column */}
-            <main className="flex-1 space-y-6">
+            <div className="flex-1 min-w-0 space-y-6">
               {/* Controls Toolbar: Results count, Active pills, Sort, Mobile filter drawer button */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-card/40 p-4 rounded-2xl border border-border/60">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-card/40 p-3.5 sm:p-4 rounded-2xl border border-border/60">
                 <div className="space-y-1">
                   <div className="text-sm text-foreground font-medium">
                     {activeQuery ? (
@@ -687,7 +687,7 @@ export function SearchClient() {
                           Filters {hasActiveFilters && "•"}
                         </Button>
                       </DrawerTrigger>
-                      <DrawerContent className="p-6 space-y-6 max-h-[85vh] overflow-y-auto">
+                      <DrawerContent className="p-4 sm:p-6 space-y-5 max-h-[85vh] overflow-y-auto">
                         <DrawerHeader className="p-0">
                           <DrawerTitle className="text-base font-bold flex items-center justify-between">
                             <span>Filter Catalog</span>
@@ -714,7 +714,7 @@ export function SearchClient() {
                         updateUrl(activeQuery, 1);
                       }}
                     >
-                      <SelectTrigger className="h-9 w-[150px] text-xs rounded-xl">
+                      <SelectTrigger className="h-10 sm:h-9 w-[145px] sm:w-[150px] text-xs rounded-xl">
                         <SelectValue placeholder="Sort By" />
                       </SelectTrigger>
                       <SelectContent>
@@ -839,7 +839,7 @@ export function SearchClient() {
 
               {/* Pagination Controls */}
               {meta.totalPages > 1 && (
-                <div className="flex items-center justify-between border-t border-border/60 pt-6">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/60 pt-6">
                   <Button
                     type="button"
                     variant="outline"
@@ -906,7 +906,7 @@ export function SearchClient() {
                   </Button>
                 </div>
               )}
-            </main>
+            </div>
           </div>
         </div>
       </Container>

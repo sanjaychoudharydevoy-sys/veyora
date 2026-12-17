@@ -3,7 +3,8 @@ import { UserProfileDto, ProfileCompletionDto, AvatarUploadSignatureResponse } f
 import { UpdateProfileInput, UpdateAvatarInput } from "@veyora/validators";
 
 export const profileApi = {
-  getProfile: () => apiClient.get<UserProfileDto>("/profile"),
+  getProfile: (options?: { signal?: AbortSignal }) =>
+    apiClient.get<UserProfileDto>("/profile", options),
 
   updateProfile: (data: UpdateProfileInput) => apiClient.patch<UserProfileDto>("/profile", data),
 
@@ -21,5 +22,6 @@ export const profileApi = {
 
   removeAvatar: () => apiClient.delete<UserProfileDto>("/profile/avatar"),
 
-  getCompletion: () => apiClient.get<ProfileCompletionDto>("/profile/completion"),
+  getCompletion: (options?: { signal?: AbortSignal }) =>
+    apiClient.get<ProfileCompletionDto>("/profile/completion", options),
 };

@@ -141,6 +141,15 @@ vi.mock("../modules/cart/models/cart.model", () => ({
   },
 }));
 
+vi.mock("../modules/wishlist/models/wishlist.model", () => ({
+  Wishlist: {
+    findOne: vi.fn().mockResolvedValue(null),
+    findOneAndUpdate: vi.fn().mockResolvedValue(null),
+    updateOne: vi.fn().mockResolvedValue({ modifiedCount: 0 }),
+    deleteOne: vi.fn().mockResolvedValue({ deletedCount: 0 }),
+  },
+}));
+
 import { AuthService } from "../modules/auth/services/auth.service";
 import {
   CachedRotationResult,

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Container } from "@/components/ui/container";
 import { ProductGrid } from "@/components/storefront/product-grid";
+import { RecentlyViewedSection } from "@/components/home/recently-viewed-section";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -451,20 +452,28 @@ export function ShopClient() {
             { label: "Under ₹1,500", min: "", max: "1500" },
             { label: "₹1,500 – ₹3,000", min: "1500", max: "3000" },
             { label: "₹3,000+", min: "3000", max: "" },
-          ].map((preset) => (
-            <button
-              key={preset.label}
-              type="button"
-              onClick={() => {
-                setMinPriceInput(preset.min);
-                setMaxPriceInput(preset.max);
-                updateUrl({ minPrice: preset.min, maxPrice: preset.max, page: 1 });
-              }}
-              className="rounded-full border border-border px-2.5 py-1 text-[11px] text-muted-foreground hover:border-primary hover:text-foreground transition-colors"
-            >
-              {preset.label}
-            </button>
-          ))}
+          ].map((preset) => {
+            const isPresetActive = urlMinPrice === preset.min && urlMaxPrice === preset.max;
+            return (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() => {
+                  setMinPriceInput(preset.min);
+                  setMaxPriceInput(preset.max);
+                  updateUrl({ minPrice: preset.min, maxPrice: preset.max, page: 1 });
+                }}
+                className={cn(
+                  "rounded-full border px-3 py-1 text-[11px] transition-colors",
+                  isPresetActive
+                    ? "border-foreground bg-foreground font-semibold text-background"
+                    : "border-border text-muted-foreground hover:border-primary hover:text-foreground"
+                )}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
         </div>
         <Button
           type="submit"
@@ -661,7 +670,7 @@ export function ShopClient() {
         {/* Breadcrumb */}
         <nav
           aria-label="Breadcrumb"
-          className="flex items-center gap-1.5 text-xs text-muted-foreground"
+          className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
         >
           <Link href="/" className="hover:text-foreground transition-colors">
             Home
@@ -683,7 +692,7 @@ export function ShopClient() {
           <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-primary">
             STORE COLLECTION
           </p>
-          <h1 className="font-heading text-3xl font-bold tracking-tight text-foreground sm:text-4xl">
+          <h1 className="font-heading text-[26px] font-bold tracking-tight text-foreground sm:text-3xl lg:text-4xl">
             {selectedCategoryObj ? selectedCategoryObj.name : "Discover Your Signature Style"}
           </h1>
           <p className="max-w-2xl text-sm text-muted-foreground leading-relaxed">
@@ -731,7 +740,7 @@ export function ShopClient() {
         {/* Two-Column Catalog Layout */}
         <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-[260px_1fr]">
           {/* Desktop Sticky Filter Sidebar */}
-          <aside className="hidden lg:block sticky top-24 rounded-2xl border border-border/70 bg-card p-5 max-h-[calc(100vh-7rem)] overflow-y-auto">
+          <aside className="hidden lg:block sticky top-24 rounded-2xl border border-border bg-card shadow-none p-5 max-h-[calc(100vh-7rem)] overflow-y-auto">
             <div className="mb-4 flex items-center justify-between">
               <h2 className="text-sm font-semibold text-foreground">Filters</h2>
               {activeFilterChips.length > 0 ? (
@@ -750,15 +759,30 @@ export function ShopClient() {
           {/* Main Product Area */}
           <div className="min-w-0 space-y-5">
             {/* Toolbar */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/70 bg-card px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card shadow-none px-3 py-2.5 sm:px-4 sm:py-3">
               <div
-                className="flex items-center gap-2 text-xs text-muted-foreground"
+                className="flex items-center gap-1.5 text-xs text-muted-foreground"
                 aria-live="polite"
               >
-                <span className="font-semibold text-foreground tabular-nums">
-                  {meta?.total ?? products.length}
-                </span>
-                <span>{(meta?.total ?? products.length) === 1 ? "product" : "products"} found</span>
+                {meta && meta.total > 0 ? (
+                  <>
+                    <span>Showing</span>
+                    <span className="font-semibold text-foreground tabular-nums">
+                      {(meta.page - 1) * meta.limit + 1}–
+                      {Math.min(meta.total, meta.page * meta.limit)}
+                    </span>
+                    <span>of</span>
+                    <span className="font-semibold text-foreground tabular-nums">{meta.total}</span>
+                    <span>{meta.total === 1 ? "product" : "products"}</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="font-semibold text-foreground tabular-nums">
+                      {products.length}
+                    </span>
+                    <span>{products.length === 1 ? "product" : "products"} found</span>
+                  </>
+                )}
               </div>
 
               <div className="flex items-center gap-2">
@@ -768,7 +792,7 @@ export function ShopClient() {
                     <Button
                       variant="outline"
                       size="sm"
-                      className="lg:hidden h-9 gap-1.5 rounded-full text-xs"
+                      className="lg:hidden h-10 sm:h-9 gap-1.5 rounded-full text-xs"
                     >
                       <SlidersHorizontal className="h-3.5 w-3.5" />
                       Filters
@@ -779,16 +803,32 @@ export function ShopClient() {
                       ) : null}
                     </Button>
                   </DrawerTrigger>
-                  <DrawerContent className="max-h-[85vh]">
+                  <DrawerContent className="max-h-[85dvh] flex flex-col">
                     <DrawerHeader className="flex flex-row items-center justify-between border-b border-border">
                       <DrawerTitle>Filter Products</DrawerTitle>
-                      <DrawerClose asChild>
-                        <Button variant="ghost" size="sm" className="text-xs">
-                          Done
-                        </Button>
-                      </DrawerClose>
+                      <div className="flex items-center gap-2">
+                        {activeFilterChips.length > 0 ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              clearAllFilters();
+                              setMobileFiltersOpen(false);
+                            }}
+                            className="text-xs text-muted-foreground hover:text-foreground"
+                          >
+                            Clear All
+                          </Button>
+                        ) : null}
+                        <DrawerClose asChild>
+                          <Button variant="default" size="sm" className="rounded-full px-4 text-xs">
+                            Done
+                          </Button>
+                        </DrawerClose>
+                      </div>
                     </DrawerHeader>
-                    <div className="overflow-y-auto p-5">{renderFiltersContent()}</div>
+                    <div className="flex-1 overflow-y-auto p-5">{renderFiltersContent()}</div>
                   </DrawerContent>
                 </Drawer>
 
@@ -797,7 +837,7 @@ export function ShopClient() {
                   value={urlSort}
                   onValueChange={(val) => updateUrl({ sort: val as SortOption, page: 1 })}
                 >
-                  <SelectTrigger className="h-9 w-44 rounded-full text-xs">
+                  <SelectTrigger className="h-10 sm:h-9 w-[145px] sm:w-44 rounded-full border-border shadow-none text-xs">
                     <SelectValue placeholder="Sort by" />
                   </SelectTrigger>
                   <SelectContent>
@@ -849,7 +889,7 @@ export function ShopClient() {
                       type="button"
                       onClick={chip.onClear}
                       aria-label={`Remove ${chip.label}`}
-                      className="hover:text-destructive"
+                      className="inline-flex h-5 w-5 items-center justify-center rounded-full hover:text-destructive"
                     >
                       <X className="h-3 w-3" />
                     </button>
@@ -896,35 +936,85 @@ export function ShopClient() {
 
             {/* Pagination */}
             {meta && meta.totalPages > 1 ? (
-              <div className="flex items-center justify-between border-t border-border/60 pt-6 text-xs">
-                <span className="text-muted-foreground">
-                  Page {meta.page} of {meta.totalPages}
+              <nav
+                aria-label="Catalog pagination"
+                className="flex flex-wrap items-center justify-between gap-3 border-t border-border/60 pt-6 text-xs"
+              >
+                <span className="text-muted-foreground tabular-nums">
+                  Page <strong className="text-foreground">{meta.page}</strong> of{" "}
+                  <strong className="text-foreground">{meta.totalPages}</strong>
                 </span>
-                <div className="flex items-center gap-2">
+
+                <div className="flex items-center gap-1.5">
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="rounded-full"
+                    className="h-9 rounded-full px-3.5 text-xs shadow-none"
                     disabled={meta.page <= 1}
-                    onClick={() => updateUrl({ page: meta.page - 1 })}
+                    onClick={() => {
+                      updateUrl({ page: meta.page - 1 });
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
                   >
                     Previous
                   </Button>
+
+                  <div className="hidden sm:flex items-center gap-1">
+                    {Array.from({ length: meta.totalPages }, (_, i) => i + 1)
+                      .filter(
+                        (p) =>
+                          p === 1 ||
+                          p === meta.totalPages ||
+                          (p >= meta.page - 1 && p <= meta.page + 1)
+                      )
+                      .map((p, idx, arr) => {
+                        const prev = arr[idx - 1];
+                        return (
+                          <React.Fragment key={p}>
+                            {prev && p - prev > 1 ? (
+                              <span className="px-1.5 text-muted-foreground">…</span>
+                            ) : null}
+                            <Button
+                              type="button"
+                              variant={p === meta.page ? "default" : "ghost"}
+                              size="sm"
+                              aria-current={p === meta.page ? "page" : undefined}
+                              onClick={() => {
+                                updateUrl({ page: p });
+                                window.scrollTo({ top: 0, behavior: "smooth" });
+                              }}
+                              className="h-9 w-9 rounded-full p-0 text-xs tabular-nums"
+                            >
+                              {p}
+                            </Button>
+                          </React.Fragment>
+                        );
+                      })}
+                  </div>
+
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="rounded-full"
+                    className="h-9 rounded-full px-3.5 text-xs shadow-none"
                     disabled={meta.page >= meta.totalPages}
-                    onClick={() => updateUrl({ page: meta.page + 1 })}
+                    onClick={() => {
+                      updateUrl({ page: meta.page + 1 });
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
                   >
                     Next
                   </Button>
                 </div>
-              </div>
+              </nav>
             ) : null}
           </div>
+        </div>
+
+        {/* Recently Viewed Products */}
+        <div className="pt-6">
+          <RecentlyViewedSection limit={8} />
         </div>
       </Container>
     </div>

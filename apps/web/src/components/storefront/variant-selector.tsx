@@ -126,7 +126,11 @@ export function VariantSelector({
             </span>
           </div>
 
-          <div className="flex items-center gap-3" role="radiogroup" aria-label="Color options">
+          <div
+            className="flex flex-wrap items-center gap-3"
+            role="radiogroup"
+            aria-label="Color options"
+          >
             {colors.map((color) => {
               const isSelected = selectedVariant?.color === color;
               const matchingVar = variants.find((v) => v.color === color);
@@ -144,7 +148,7 @@ export function VariantSelector({
                   aria-checked={isSelected}
                   title={`${color}${isOutOfStock ? " (Out of Stock)" : ""}`}
                   className={cn(
-                    "relative flex h-9 w-9 items-center justify-center rounded-full transition-all ring-offset-background p-0",
+                    "relative flex h-9 w-9 items-center justify-center rounded-full transition-all ring-offset-background p-0 after:absolute after:-inset-1",
                     getColorClass(color),
                     isSelected
                       ? "ring-2 ring-primary ring-offset-2 scale-110 shadow-sm hover:opacity-100"
@@ -194,7 +198,7 @@ export function VariantSelector({
                   <span>Size &amp; Fit Guide</span>
                 </Button>
               </DialogTrigger>
-              <DialogContent className="max-w-md rounded-3xl p-6">
+              <DialogContent className="max-w-md rounded-3xl p-5 sm:p-6">
                 <DialogHeader>
                   <DialogTitle className="text-lg font-bold">Size &amp; Fit Guide</DialogTitle>
                   <DialogDescription className="text-xs text-muted-foreground">

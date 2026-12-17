@@ -60,7 +60,7 @@ export function NotificationPopover({ align = "end", className }: NotificationPo
       <DropdownMenuContent
         align={align}
         className={cn(
-          "w-80 sm:w-96 rounded-2xl p-0 shadow-2xl border-border/80 bg-popover text-popover-foreground flex flex-col overflow-hidden max-h-[85vh]",
+          "w-[calc(100vw-1.5rem)] max-w-80 sm:w-96 sm:max-w-96 rounded-2xl p-0 shadow-2xl border-border/80 bg-popover text-popover-foreground flex flex-col overflow-hidden max-h-[82dvh] sm:max-h-[85vh]",
           className
         )}
       >

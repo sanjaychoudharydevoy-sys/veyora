@@ -35,8 +35,8 @@ export function SearchProductCard({
         }
       }}
       className={cn(
-        "group flex items-center gap-3.5 p-2.5 rounded-xl cursor-pointer hover:bg-accent/60 transition-colors border border-transparent",
-        isActive && "bg-accent/70 border-primary/30",
+        "group flex items-center gap-2.5 sm:gap-3.5 p-2.5 sm:p-3 rounded-xl cursor-pointer hover:bg-accent/60 transition-colors border border-border/50 bg-card/50",
+        isActive && "bg-accent/70 border-primary/40",
         className
       )}
     >

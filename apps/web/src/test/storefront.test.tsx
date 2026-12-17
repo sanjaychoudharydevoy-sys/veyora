@@ -9,6 +9,22 @@ import { VariantSelector } from "../components/storefront/variant-selector";
 import { ProductDetailsClient } from "../app/products/[slug]/product-details-client";
 import { Product, ProductVariant, Category } from "@veyora/types";
 
+if (typeof window !== "undefined" && !window.matchMedia) {
+  Object.defineProperty(window, "matchMedia", {
+    writable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  });
+}
+
 // Standard fashion unit test fixtures
 const TEST_CATEGORIES: Category[] = [
   {

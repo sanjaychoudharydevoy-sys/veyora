@@ -34,7 +34,7 @@ export function SearchResults({
         </span>
       </div>
 
-      <div className="divide-y divide-border/40 rounded-xl overflow-hidden border border-border/40 bg-card/40">
+      <div className="space-y-2">
         {products.map((product) => {
           const itemId = `prod-${product.id}`;
           const isActive = activeItemId === itemId;

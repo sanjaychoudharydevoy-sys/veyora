@@ -16,7 +16,10 @@ interface NavbarDesktopProps {
 export function NavbarDesktop({ onOpenSearch, className }: NavbarDesktopProps) {
   return (
     <div className={cn("hidden md:block w-full", className)}>
-      <Container size="xl" className="flex h-16 items-center justify-between gap-3 lg:gap-5">
+      <Container
+        size="xl"
+        className="flex h-16 items-center justify-between gap-2 md:gap-3 lg:gap-5"
+      >
         {/* Brand Logo */}
         <div className="shrink-0">
           <NavbarLogo />

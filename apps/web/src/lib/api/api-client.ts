@@ -140,10 +140,7 @@ export class ApiClient {
     }
   }
 
-  private async handleTokenRefreshAndRetry<T>(
-    endpoint: string,
-    options: RequestOptions
-  ): Promise<T> {
+  public async refreshSession(): Promise<string | null> {
     // Single-flight deduplication mutex: reuse active in-flight refresh promise
     if (!this.refreshPromise) {
       this.refreshPromise = this.executeTokenRefresh().finally(() => {
@@ -151,7 +148,14 @@ export class ApiClient {
       });
     }
 
-    const newToken = await this.refreshPromise;
+    return this.refreshPromise;
+  }
+
+  private async handleTokenRefreshAndRetry<T>(
+    endpoint: string,
+    options: RequestOptions
+  ): Promise<T> {
+    const newToken = await this.refreshSession();
     if (!newToken) {
       this.onSessionExpiredHandler?.();
       throw new ApiClientError("Authentication session expired", 401, "SESSION_EXPIRED");

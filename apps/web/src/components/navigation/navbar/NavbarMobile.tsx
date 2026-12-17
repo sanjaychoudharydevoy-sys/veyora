@@ -6,6 +6,7 @@ import { Container } from "@/components/ui/container";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { NavbarLogo } from "./NavbarLogo";
+import { ThemeToggle } from "@/components/common/theme-toggle";
 import { useCategories } from "@/hooks/use-catalog";
 import { useUIStore } from "@/stores/ui-store";
 import { useAuthStore } from "@/stores/auth-store";
@@ -83,13 +84,8 @@ export function NavbarMobile({ onOpenSearch, className }: NavbarMobileProps) {
   ];
 
   return (
-    <div
-      className={cn(
-        "md:hidden w-full border-b border-border/60 bg-background/90 backdrop-blur-md",
-        className
-      )}
-    >
-      <Container size="xl" className="flex h-14 items-center justify-between gap-2 px-4">
+    <div className={cn("md:hidden w-full", className)}>
+      <Container size="xl" className="flex h-14 items-center justify-between gap-2 px-3 sm:px-4">
         {/* Hamburger Menu Button */}
         <Button
           type="button"
@@ -102,10 +98,7 @@ export function NavbarMobile({ onOpenSearch, className }: NavbarMobileProps) {
           <Menu className="h-5 w-5" />
         </Button>
 
-        {/* Center Logo */}
-        <NavbarLogo />
-
-        {/* Right Actions: Search + Cart */}
+        {/* Right Actions: Search + Theme Toggle + Cart */}
         <div className="flex items-center gap-1">
           <Button
             type="button"
@@ -118,6 +111,8 @@ export function NavbarMobile({ onOpenSearch, className }: NavbarMobileProps) {
             <Search className="h-5 w-5" />
           </Button>
 
+          <ThemeToggle className="h-10 w-10 min-h-11 min-w-11" />
+
           <Button
             type="button"
             variant="ghost"
@@ -128,7 +123,7 @@ export function NavbarMobile({ onOpenSearch, className }: NavbarMobileProps) {
           >
             <ShoppingCart className="h-5 w-5" />
             {mounted && cartCount > 0 && (
-              <span className="absolute 1 top-1.5 right-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-primary-foreground tabular-nums">
+              <span className="absolute top-1.5 right-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-primary-foreground tabular-nums">
                 {cartCount > 99 ? "99+" : cartCount}
               </span>
             )}
@@ -138,7 +133,10 @@ export function NavbarMobile({ onOpenSearch, className }: NavbarMobileProps) {
 
       {/* Mobile Drawer Sheet */}
       <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
-        <SheetContent side="left" className="p-0 w-75 sm:w-[350px] flex flex-col justify-between">
+        <SheetContent
+          side="left"
+          className="p-0 w-[85vw] max-w-[350px] flex flex-col justify-between"
+        >
           <SheetHeader className="p-4 border-b border-border/60 flex flex-row items-center justify-between text-left">
             <SheetTitle asChild>
               <div>

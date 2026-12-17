@@ -165,24 +165,24 @@ export function StorefrontHomepageClient({ initialData }: StorefrontHomepageClie
           if (brands.length === 0) return null;
           return (
             <React.Suspense key={section.id} fallback={<FeaturedBrandsSectionShimmer />}>
-              <section className="py-10 sm:py-12 border-y border-border/50 bg-muted/20">
+              <section className="border-y border-border/50 bg-muted/20 py-10 sm:py-12 lg:py-14">
                 <Container size="xl">
-                  <div className="mb-6">
+                  <div className="mb-6 sm:mb-7">
                     {section.eyebrow ? (
-                      <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
+                      <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground sm:text-[11px]">
                         {section.eyebrow}
                       </p>
                     ) : null}
-                    <h2 className="mt-1 font-heading text-2xl font-bold tracking-tight">
+                    <h2 className="mt-1.5 font-heading text-[18px] font-semibold tracking-tight text-foreground sm:text-[26px] lg:text-[28px]">
                       {section.title || "Featured Ateliers"}
                     </h2>
                   </div>
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-6">
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-6">
                     {brands.slice(0, section.limit || 6).map((brand) => (
                       <Link
                         key={brand.id}
                         href={`/shop?brand=${encodeURIComponent(brand.slug)}`}
-                        className="flex flex-col items-center justify-center gap-2 rounded-xl border border-border/70 bg-card p-4 text-center hover:border-primary/40 transition-colors"
+                        className="flex min-h-24 flex-col items-center justify-center gap-2 rounded-xl border border-border/70 bg-card p-3.5 text-center transition-colors hover:border-primary/40 sm:p-4"
                       >
                         {brand.logo ? (
                           <OptimizedImage

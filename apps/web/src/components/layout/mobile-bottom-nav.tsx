@@ -80,7 +80,7 @@ export function MobileBottomNav() {
                 size="sm"
                 onClick={item.onClick}
                 className={cn(
-                  "relative flex flex-col items-center justify-center gap-1 h-auto py-1 px-0 hover:bg-transparent focus:outline-none",
+                  "relative flex min-h-11 flex-col items-center justify-center gap-1 h-auto py-1 px-0 hover:bg-transparent focus:outline-none",
                   item.isActive ? "text-primary" : "text-muted-foreground hover:text-foreground"
                 )}
                 aria-label={`Open shopping bag, ${cartCount} items`}
@@ -105,7 +105,7 @@ export function MobileBottomNav() {
               variant="ghost"
               size="sm"
               className={cn(
-                "relative flex flex-col items-center justify-center gap-1 h-auto py-1 px-0 hover:bg-transparent focus:outline-none",
+                "relative flex min-h-11 flex-col items-center justify-center gap-1 h-auto py-1 px-0 hover:bg-transparent focus:outline-none",
                 item.isActive
                   ? "text-primary font-semibold"
                   : "text-muted-foreground hover:text-foreground"

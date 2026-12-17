@@ -34,7 +34,7 @@ export function FooterSocialLinks({ className }: FooterSocialLinksProps) {
             target="_blank"
             rel="noopener noreferrer"
             aria-label={social.label}
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-border/60 bg-muted/30 text-muted-foreground hover:border-primary/40 hover:bg-accent hover:text-primary transition-colors"
+            className="flex h-10 w-10 items-center justify-center rounded-full border border-border/60 bg-muted/30 text-muted-foreground transition-colors hover:border-primary/40 hover:bg-accent hover:text-primary sm:h-9 sm:w-9"
           >
             <Icon className="h-4 w-4" />
           </a>

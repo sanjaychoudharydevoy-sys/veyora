@@ -2,27 +2,36 @@
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { wishlistApi } from "../api/wishlist-api";
-import { wishlistKeys } from "../api/query-keys";
+import { wishlistKeys, getAuthQueryScope } from "../api/query-keys";
 import { WishlistDto } from "@veyora/types";
 import { notifyApiError, notifyApiSuccess } from "@/lib/notifications";
+import { useAuthStore } from "@/stores/auth-store";
 
 export function useWishlist() {
   const queryClient = useQueryClient();
+  const status = useAuthStore((s) => s.status);
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const userId = useAuthStore((s) => s.user?.id);
+
+  const isAuthSettled = status !== "initializing" && status !== "refreshing";
+  const authScope = getAuthQueryScope(isAuthenticated, userId);
+  const queryKey = wishlistKeys.current(authScope);
 
   const wishlistQuery = useQuery<WishlistDto>({
-    queryKey: wishlistKeys.current(),
-    queryFn: () => wishlistApi.getWishlist(),
+    queryKey,
+    queryFn: ({ signal }) => wishlistApi.getWishlist({ signal }),
+    enabled: isAuthSettled && status !== "error",
     staleTime: 1000 * 60, // 1 minute
   });
 
   const addToWishlistMutation = useMutation({
     mutationFn: (productId: string) => wishlistApi.addToWishlist({ productId }),
     onMutate: async (productId: string) => {
-      await queryClient.cancelQueries({ queryKey: wishlistKeys.current() });
-      const previousWishlist = queryClient.getQueryData<WishlistDto>(wishlistKeys.current());
+      await queryClient.cancelQueries({ queryKey });
+      const previousWishlist = queryClient.getQueryData<WishlistDto>(queryKey);
 
       if (previousWishlist) {
-        queryClient.setQueryData<WishlistDto>(wishlistKeys.current(), {
+        queryClient.setQueryData<WishlistDto>(queryKey, {
           ...previousWishlist,
           items: [
             ...previousWishlist.items,
@@ -45,27 +54,27 @@ export function useWishlist() {
     },
     onError: (error: Error, _variables, context) => {
       if (context?.previousWishlist) {
-        queryClient.setQueryData(wishlistKeys.current(), context.previousWishlist);
+        queryClient.setQueryData(queryKey, context.previousWishlist);
       }
       notifyApiError(error);
     },
     onSuccess: (updatedWishlist) => {
-      queryClient.setQueryData(wishlistKeys.current(), updatedWishlist);
+      queryClient.setQueryData(queryKey, updatedWishlist);
       notifyApiSuccess(updatedWishlist);
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: wishlistKeys.current() });
+      queryClient.invalidateQueries({ queryKey: wishlistKeys.all });
     },
   });
 
   const removeFromWishlistMutation = useMutation({
     mutationFn: (productId: string) => wishlistApi.removeFromWishlist(productId),
     onMutate: async (productId: string) => {
-      await queryClient.cancelQueries({ queryKey: wishlistKeys.current() });
-      const previousWishlist = queryClient.getQueryData<WishlistDto>(wishlistKeys.current());
+      await queryClient.cancelQueries({ queryKey });
+      const previousWishlist = queryClient.getQueryData<WishlistDto>(queryKey);
 
       if (previousWishlist) {
-        queryClient.setQueryData<WishlistDto>(wishlistKeys.current(), {
+        queryClient.setQueryData<WishlistDto>(queryKey, {
           ...previousWishlist,
           items: previousWishlist.items.filter(
             (i) => i.productId !== productId && i.id !== productId
@@ -78,24 +87,24 @@ export function useWishlist() {
     },
     onError: (error: Error, _variables, context) => {
       if (context?.previousWishlist) {
-        queryClient.setQueryData(wishlistKeys.current(), context.previousWishlist);
+        queryClient.setQueryData(queryKey, context.previousWishlist);
       }
       notifyApiError(error);
     },
     onSuccess: (updatedWishlist) => {
-      queryClient.setQueryData(wishlistKeys.current(), updatedWishlist);
+      queryClient.setQueryData(queryKey, updatedWishlist);
       notifyApiSuccess(updatedWishlist);
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: wishlistKeys.current() });
+      queryClient.invalidateQueries({ queryKey: wishlistKeys.all });
     },
   });
 
   const clearWishlistMutation = useMutation({
     mutationFn: () => wishlistApi.clearWishlist(),
     onSuccess: (updatedWishlist) => {
-      queryClient.setQueryData(wishlistKeys.current(), updatedWishlist);
-      queryClient.invalidateQueries({ queryKey: wishlistKeys.current() });
+      queryClient.setQueryData(queryKey, updatedWishlist);
+      queryClient.invalidateQueries({ queryKey: wishlistKeys.all });
       notifyApiSuccess(updatedWishlist);
     },
     onError: (error: Error) => {
@@ -123,7 +132,7 @@ export function useWishlist() {
     wishlist,
     items,
     itemCount,
-    isLoading: wishlistQuery.isLoading,
+    isLoading: !isAuthSettled || wishlistQuery.isLoading,
     isError: wishlistQuery.isError,
     error: wishlistQuery.error,
     refetch: wishlistQuery.refetch,

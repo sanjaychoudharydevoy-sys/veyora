@@ -38,16 +38,16 @@ export function ProductGrid({
 
   const gridColsClass =
     columns === 2
-      ? "grid-cols-2 sm:grid-cols-2"
+      ? "grid-cols-1 sm:grid-cols-2"
       : columns === 3
-        ? "grid-cols-2 sm:grid-cols-2 lg:grid-cols-3"
+        ? "grid-cols-1 sm:grid-cols-2 md:grid-cols-3"
         : columns === 5
-          ? "grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5"
-          : "grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4";
+          ? "grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5"
+          : "grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4";
 
   if (loading) {
     return (
-      <div className={cn("grid gap-5 sm:gap-6", gridColsClass, className)}>
+      <div className={cn("grid gap-4 sm:gap-5 lg:gap-6", gridColsClass, className)}>
         {Array.from({ length: columns === 4 ? 8 : 6 }).map((_, i) => (
           <div
             key={i}
@@ -103,7 +103,7 @@ export function ProductGrid({
   }
 
   return (
-    <div className={cn("grid gap-5 sm:gap-6", gridColsClass, className)}>
+    <div className={cn("grid gap-4 sm:gap-5 lg:gap-6", gridColsClass, className)}>
       {products.map((product, index) => (
         <ProductCard
           key={product.id}

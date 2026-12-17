@@ -108,7 +108,7 @@ export function FooterNewsletter({ className }: { className?: string }) {
             )}
           </Button>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex min-h-9 items-center gap-2.5 py-1">
           <Checkbox
             id="footer-newsletter-consent"
             className="shadow-none"
@@ -121,7 +121,7 @@ export function FooterNewsletter({ className }: { className?: string }) {
           />
           <Label
             htmlFor="footer-newsletter-consent"
-            className="cursor-pointer text-[11px] pt-0.5 font-normal leading-none text-muted-foreground"
+            className="cursor-pointer text-[11px] font-normal leading-snug text-muted-foreground"
           >
             I agree to receive Veyora newsletter emails.
           </Label>

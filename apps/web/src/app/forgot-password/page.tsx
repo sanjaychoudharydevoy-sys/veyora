@@ -9,14 +9,7 @@ import { forgotPasswordSchema, ForgotPasswordInput } from "@veyora/validators";
 import { authApi } from "@/lib/api/auth-api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  Card,
-  CardHeader,
-  CardTitle,
-  CardDescription,
-  CardContent,
-  CardFooter,
-} from "@/components/ui/card";
+import { AuthCardShell } from "@/components/auth/auth-card-shell";
 import {
   Form,
   FormControl,
@@ -58,65 +51,54 @@ export default function ForgotPasswordPage() {
   }
 
   return (
-    <div className="flex min-h-[calc(100vh-12rem)] items-center justify-center py-12 px-4 sm:px-6 lg:px-8">
-      <Card className="w-full max-w-md shadow-lg border-border">
-        <CardHeader className="space-y-1 text-center">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 mb-2">
-            <Mail className="h-6 w-6 text-primary" />
-          </div>
-          <CardTitle className="text-2xl font-bold tracking-tight">Forgot Password</CardTitle>
-          <CardDescription>
-            Enter your email address and we&apos;ll send you a 6-digit password reset code
-          </CardDescription>
-        </CardHeader>
+    <AuthCardShell
+      icon={<Mail className="h-6 w-6" />}
+      title="Forgot Password"
+      description="Enter your email address and we'll send you a 6-digit password reset code"
+      footer={
+        <Link
+          href="/login"
+          className="inline-flex items-center justify-center text-sm font-medium text-primary hover:underline gap-1"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Back to Sign In
+        </Link>
+      }
+    >
+      <Form {...form}>
+        <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+          <FormField
+            control={form.control}
+            name="email"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>Email Address</FormLabel>
+                <FormControl>
+                  <Input
+                    placeholder="you@example.com"
+                    type="email"
+                    autoComplete="email"
+                    disabled={isSubmitting}
+                    {...field}
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
 
-        <CardContent>
-          <Form {...form}>
-            <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
-              <FormField
-                control={form.control}
-                name="email"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Email Address</FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder="you@example.com"
-                        type="email"
-                        autoComplete="email"
-                        disabled={isSubmitting}
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-
-              <Button type="submit" className="w-full mt-2" disabled={isSubmitting}>
-                {isSubmitting ? (
-                  <>
-                    <Loader className="mr-2 h-4 w-4 animate-spin" />
-                    Sending Reset Code...
-                  </>
-                ) : (
-                  "Send Reset Code"
-                )}
-              </Button>
-            </form>
-          </Form>
-        </CardContent>
-
-        <CardFooter className="flex flex-col space-y-2 border-t pt-4 text-center text-sm text-muted-foreground">
-          <Link
-            href="/login"
-            className="inline-flex items-center justify-center text-sm font-medium text-primary hover:underline gap-1"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            Back to Sign In
-          </Link>
-        </CardFooter>
-      </Card>
-    </div>
+          <Button type="submit" className="w-full mt-2" disabled={isSubmitting}>
+            {isSubmitting ? (
+              <>
+                <Loader className="mr-2 h-4 w-4 animate-spin" />
+                Sending Reset Code...
+              </>
+            ) : (
+              "Send Reset Code"
+            )}
+          </Button>
+        </form>
+      </Form>
+    </AuthCardShell>
   );
 }

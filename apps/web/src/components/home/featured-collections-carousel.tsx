@@ -51,52 +51,55 @@ export function FeaturedCollectionsCarousel({
   if (collections.length === 0) return null;
 
   return (
-    <section aria-label={title} className="py-10 sm:py-14">
+    <section aria-label={title} className="py-8 sm:py-12 lg:py-14">
       <Container size="xl">
-        <div className="mb-6 flex items-end justify-between gap-4">
-          <div>
+        <div className="mb-6 flex items-end justify-between gap-3 sm:mb-7 sm:gap-4">
+          <div className="min-w-0">
             {eyebrow ? (
-              <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground sm:text-[11px]">
                 {eyebrow}
               </p>
             ) : null}
-            <h2 className="mt-1 font-heading text-2xl font-bold tracking-tight sm:text-3xl">
+            <h2 className="mt-1.5 font-heading text-[18px] font-semibold leading-tight tracking-tight text-foreground sm:text-[26px] lg:text-3xl">
               {title}
             </h2>
           </div>
 
-          <div className="flex items-center gap-3">
-            <div className="hidden items-center gap-1.5 sm:flex">
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                disabled={!canPrev}
-                onClick={() => api?.scrollPrev()}
-                aria-label={`Previous ${title}`}
-                className="h-8 w-8 rounded-full border-border/70"
-              >
-                <ArrowLeft className="h-4 w-4" />
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                disabled={!canNext}
-                onClick={() => api?.scrollNext()}
-                aria-label={`Next ${title}`}
-                className="h-8 w-8 rounded-full border-border/70"
-              >
-                <ArrowRight className="h-4 w-4" />
-              </Button>
-            </div>
+          <div className="flex shrink-0 items-center gap-3">
             <Link
               href={viewAllHref}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-foreground transition-colors hover:text-primary"
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-foreground transition-colors hover:text-primary"
             >
-              View All
-              <ArrowRight className="h-3.5 w-3.5" />
+              <span>View All</span>
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" />
             </Link>
+
+            {(canPrev || canNext) && (
+              <div className="hidden items-center gap-1.5 sm:flex">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  disabled={!canPrev}
+                  onClick={() => api?.scrollPrev()}
+                  aria-label={`Previous ${title}`}
+                  className="h-9 w-9 rounded-full border-border bg-background text-foreground shadow-none hover:bg-accent disabled:opacity-40"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  disabled={!canNext}
+                  onClick={() => api?.scrollNext()}
+                  aria-label={`Next ${title}`}
+                  className="h-9 w-9 rounded-full border-border bg-background text-foreground shadow-none hover:bg-accent disabled:opacity-40"
+                >
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            )}
           </div>
         </div>
 

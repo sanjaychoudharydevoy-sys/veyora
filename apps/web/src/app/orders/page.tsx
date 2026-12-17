@@ -19,6 +19,7 @@ import { ProtectedRoute } from "@/components/common/protected-route";
 import { useOrders } from "@/lib/hooks/use-orders";
 import { OrderDto, OrderStatus } from "@veyora/types";
 import {
+  AlertCircle,
   ShoppingBag,
   Clock,
   Sparkles,
@@ -80,7 +81,17 @@ const STATUS_CONFIG: Record<
 };
 
 export default function CustomerOrdersPage() {
-  const { orders, isLoading, cancelOrderAsync, isCancelling } = useOrders();
+  const {
+    orders,
+    isLoading,
+    isError,
+    error,
+    refetch,
+    cancelOrderAsync,
+    isCancelling,
+    claimGuestOrders,
+    isClaimingGuestOrders,
+  } = useOrders();
   const [search, setSearch] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<string>("all");
 
@@ -126,13 +137,27 @@ export default function CustomerOrdersPage() {
               <ChevronRight className="h-3 w-3" />
               <span className="text-foreground font-medium">My Atelier Orders</span>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-foreground">
-              Order History & Tracking
-            </h1>
-            <p className="text-xs text-muted-foreground max-w-lg">
-              Track fulfillment progress, inspect luxury garment specifications, and oversee order
-              status.
-            </p>
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+              <div className="space-y-1">
+                <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-foreground">
+                  Order History & Tracking
+                </h1>
+                <p className="text-xs text-muted-foreground max-w-lg">
+                  Track fulfillment progress, inspect luxury garment specifications, and oversee
+                  order status.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isClaimingGuestOrders}
+                onClick={() => claimGuestOrders()}
+                className="self-start sm:self-auto rounded-full text-xs font-semibold shrink-0"
+              >
+                {isClaimingGuestOrders ? "Linking Orders..." : "Link Guest Orders"}
+              </Button>
+            </div>
           </div>
 
           {/* Filter Toolbar */}
@@ -184,6 +209,31 @@ export default function CustomerOrdersPage() {
                 />
               ))}
             </div>
+          ) : isError ? (
+            <div
+              className="py-16 text-center rounded-3xl border border-dashed border-destructive/40 bg-destructive/5 space-y-4"
+              data-testid="orders-error-state"
+            >
+              <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-destructive/10 text-destructive">
+                <AlertCircle className="h-8 w-8" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-lg font-bold">Unable to load your orders</h3>
+                <p className="text-xs text-muted-foreground max-w-sm mx-auto">
+                  {error instanceof Error
+                    ? error.message
+                    : "We could not retrieve your order history right now. Please try again."}
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => refetch()}
+                className="rounded-full px-6 text-xs font-semibold"
+              >
+                Try Again
+              </Button>
+            </div>
           ) : filteredOrders.length === 0 ? (
             <div className="py-20 text-center rounded-3xl border border-dashed border-border/80 bg-muted/10 space-y-4">
               <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-muted/60 text-muted-foreground">
@@ -217,8 +267,8 @@ export default function CustomerOrdersPage() {
                   >
                     {/* Card Header */}
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border/60 pb-4">
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
                           <span className="font-mono text-sm font-bold text-foreground">
                             {order.orderNumber}
                           </span>
@@ -245,7 +295,7 @@ export default function CustomerOrdersPage() {
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <Button
                           asChild
                           variant="outline"
@@ -308,7 +358,7 @@ export default function CustomerOrdersPage() {
                       </div>
 
                       {/* Address & Total */}
-                      <div className="md:col-span-4 flex items-center justify-between md:justify-end gap-6 text-xs border-t md:border-t-0 pt-3 md:pt-0">
+                      <div className="md:col-span-4 flex flex-wrap items-center justify-between md:justify-end gap-4 sm:gap-6 text-xs border-t md:border-t-0 pt-3 md:pt-0">
                         <div className="text-right">
                           <span className="text-[11px] text-muted-foreground block">
                             Destination

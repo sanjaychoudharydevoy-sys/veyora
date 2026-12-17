@@ -9,13 +9,17 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { useWishlist } from "@/lib/hooks/use-wishlist";
 import { useCart } from "@/lib/hooks/use-cart";
 import { useUIStore } from "@/stores/ui-store";
-import { Heart, ShoppingBag, Trash2, ArrowRight } from "lucide-react";
+import { Heart, ShoppingBag, Trash2, ArrowRight, RefreshCw } from "lucide-react";
 
 export default function WishlistPage() {
   const {
+    wishlist,
     items,
     itemCount,
     isLoading,
+    isError,
+    error,
+    refetch,
     removeItem,
     clearWishlist,
     isRemovingFromWishlist,
@@ -89,7 +93,32 @@ export default function WishlistPage() {
         </div>
 
         {/* Content */}
-        {items.length === 0 ? (
+        {isError && !wishlist ? (
+          <div
+            className="py-16 rounded-3xl border border-dashed border-destructive/40 bg-destructive/5"
+            data-testid="wishlist-error-state"
+          >
+            <EmptyState
+              icon={<Heart className="h-8 w-8 text-destructive" />}
+              title="Unable to load your saved pieces"
+              description={
+                error instanceof Error
+                  ? error.message
+                  : "We could not reach the server to retrieve your wishlist. Please try again."
+              }
+              action={
+                <Button
+                  type="button"
+                  onClick={() => refetch()}
+                  className="rounded-full px-6 text-xs font-semibold gap-2"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Try Again
+                </Button>
+              }
+            />
+          </div>
+        ) : items.length === 0 ? (
           <div className="py-16 rounded-3xl border border-dashed border-border/80 bg-muted/20">
             <EmptyState
               icon={<Heart className="h-8 w-8 text-muted-foreground" />}
@@ -123,7 +152,7 @@ export default function WishlistPage() {
                         src={item.image}
                         alt={item.title}
                         fill
-                        className="object-cover object-center transition-transform duration-500 group-hover:scale-105"
+                        className="object-cover object-top transition-transform duration-500 group-hover:scale-105"
                         sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 25vw"
                       />
                     ) : (
@@ -139,7 +168,7 @@ export default function WishlistPage() {
                     size="icon"
                     disabled={isRemovingFromWishlist}
                     onClick={() => removeItem(item.productId)}
-                    className="absolute right-3 top-3 z-10 h-8 w-8 rounded-full border border-white/20 bg-black/40 text-white backdrop-blur-md hover:bg-destructive hover:text-white transition-all"
+                    className="absolute right-3 top-3 z-10 h-8 w-8 rounded-full border border-white/20 bg-black/50 text-white backdrop-blur-md hover:bg-destructive hover:text-white transition-all after:absolute after:-inset-1.5"
                     aria-label={`Remove ${item.title} from wishlist`}
                   >
                     <Trash2 className="h-3.5 w-3.5" />

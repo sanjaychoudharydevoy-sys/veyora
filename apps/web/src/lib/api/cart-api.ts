@@ -8,8 +8,8 @@ import {
 } from "@veyora/types";
 
 export const cartApi = {
-  getCart(): Promise<CartDto> {
-    return apiClient.get<CartDto>("/cart");
+  getCart(options?: { signal?: AbortSignal }): Promise<CartDto> {
+    return apiClient.get<CartDto>("/cart", options);
   },
 
   addToCart(payload: AddToCartPayload): Promise<CartDto> {

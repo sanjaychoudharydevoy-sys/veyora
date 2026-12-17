@@ -53,7 +53,7 @@ export function AnnouncementBar({ className }: { className?: string }) {
             variant="ghost"
             size="icon"
             onClick={dismissAnnouncement}
-            className="h-5 w-5 text-background/70 hover:bg-background/10 hover:text-background"
+            className="h-7 w-7 shrink-0 text-background/70 hover:bg-background/10 hover:text-background"
             aria-label="Dismiss announcement banner"
           >
             <X className="h-3.5 w-3.5" />

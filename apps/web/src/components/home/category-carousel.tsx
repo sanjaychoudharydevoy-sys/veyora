@@ -101,30 +101,30 @@ export function CategoryCarousel({
   const showControls = canPrev || canNext;
 
   return (
-    <section aria-label={title} className="bg-background py-10 sm:py-14">
+    <section aria-label={title} className="bg-background py-8 sm:py-12 lg:py-14">
       <Container size="xl">
         {/* Section Header */}
-        <div className="mb-7 flex items-end justify-between gap-4 sm:mb-8">
-          <div>
-            <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
+        <div className="mb-6 flex items-end justify-between gap-3 sm:mb-7 sm:gap-4">
+          <div className="min-w-0">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground sm:text-[11px]">
               {eyebrow}
             </p>
-            <h2 className="mt-1.5 text-2xl font-semibold tracking-tight text-foreground sm:text-[28px]">
+            <h2 className="mt-1.5 font-heading text-[18px] font-semibold leading-tight tracking-tight text-foreground sm:text-[26px] lg:text-[28px]">
               {title}
             </h2>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex shrink-0 items-center gap-3">
             <Link
               href={viewAllHref}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground transition-colors hover:text-primary"
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-foreground transition-colors hover:text-primary"
             >
               <span>View All</span>
-              <ArrowRight className="h-3.5 w-3.5" />
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" />
             </Link>
 
             {showControls ? (
-              <div className="flex items-center gap-1.5">
+              <div className="hidden items-center gap-1.5 sm:flex">
                 <Button
                   type="button"
                   variant="outline"
@@ -132,7 +132,7 @@ export function CategoryCarousel({
                   onClick={() => api?.scrollPrev()}
                   disabled={!canPrev}
                   aria-label="Previous categories"
-                  className="h-8 w-8 rounded-full border-border bg-background text-foreground shadow-none hover:bg-accent disabled:opacity-40"
+                  className="h-9 w-9 rounded-full border-border bg-background text-foreground shadow-none hover:bg-accent disabled:opacity-40"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
                 </Button>
@@ -143,7 +143,7 @@ export function CategoryCarousel({
                   onClick={() => api?.scrollNext()}
                   disabled={!canNext}
                   aria-label="Next categories"
-                  className="h-8 w-8 rounded-full border-border bg-background text-foreground shadow-none hover:bg-accent disabled:opacity-40"
+                  className="h-9 w-9 rounded-full border-border bg-background text-foreground shadow-none hover:bg-accent disabled:opacity-40"
                 >
                   <ArrowRight className="h-3.5 w-3.5" />
                 </Button>
@@ -171,7 +171,7 @@ export function CategoryCarousel({
               >
                 <Link
                   href={`/category/${category.slug}`}
-                  className="group flex flex-col items-center text-center outline-none"
+                  className="group flex w-full min-w-0 flex-col items-center text-center outline-none"
                 >
                   <div
                     className={cn(
@@ -196,8 +196,8 @@ export function CategoryCarousel({
                     </div>
                   </div>
 
-                  <span className="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-foreground transition-colors group-hover:text-primary sm:mt-3.5 sm:text-[13px]">
-                    <span className="truncate">{category.name}</span>
+                  <span className="mt-2.5 flex w-full max-w-full items-center justify-center gap-1 px-0.5 text-[11px] font-semibold text-foreground transition-colors group-hover:text-primary sm:mt-3.5 sm:text-[13px]">
+                    <span className="min-w-0 truncate">{category.name}</span>
                     <ArrowRight className="h-3 w-3 shrink-0 transition-transform duration-200 group-hover:translate-x-0.5" />
                   </span>
 

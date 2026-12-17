@@ -7,6 +7,60 @@ import { BadRequestError, NotFoundError } from "@veyora/utils";
 
 export class WishlistService {
   /**
+   * Idempotently merge a guest wishlist into an authenticated user's wishlist on login/verification.
+   * Uses an atomic claim on the guest wishlist to prevent concurrent duplication, and restores
+   * the guestId if persistence fails.
+   */
+  public async mergeGuestWishlistToUser(userId: string, guestId: string): Promise<void> {
+    if (!mongoose.Types.ObjectId.isValid(userId) || !guestId) {
+      return;
+    }
+
+    const claimToken = `merging:${guestId}`;
+    const claimedGuestWishlist = await Wishlist.findOneAndUpdate(
+      { guestId, userId: null },
+      { $set: { guestId: claimToken } },
+      { new: true }
+    );
+
+    if (!claimedGuestWishlist) {
+      return;
+    }
+
+    try {
+      const userObjId = new Types.ObjectId(userId);
+      const userWishlist = await Wishlist.findOne({ userId: userObjId });
+
+      if (!userWishlist) {
+        claimedGuestWishlist.userId = userObjId;
+        claimedGuestWishlist.guestId = null;
+        await claimedGuestWishlist.save();
+        return;
+      }
+
+      const existingProductIds = new Set(
+        userWishlist.items.map((item) => item.productId.toString())
+      );
+
+      for (const guestItem of claimedGuestWishlist.items) {
+        if (!existingProductIds.has(guestItem.productId.toString())) {
+          userWishlist.items.push(guestItem);
+          existingProductIds.add(guestItem.productId.toString());
+        }
+      }
+
+      await userWishlist.save();
+      await Wishlist.deleteOne({ _id: claimedGuestWishlist._id });
+    } catch (err) {
+      await Wishlist.updateOne(
+        { _id: claimedGuestWishlist._id, guestId: claimToken },
+        { $set: { guestId } }
+      ).catch(() => undefined);
+      throw err;
+    }
+  }
+
+  /**
    * Find or create active wishlist for user or guest
    */
   public async getOrCreateWishlist(userId?: string, guestId?: string): Promise<IWishlist> {

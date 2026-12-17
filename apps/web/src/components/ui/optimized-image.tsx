@@ -77,11 +77,20 @@ export function OptimizedImage({
 }: OptimizedImageProps) {
   const [error, setError] = React.useState(false);
   const [loaded, setLoaded] = React.useState(false);
+  const imgRef = React.useRef<HTMLImageElement | null>(null);
+  const prevSrcRef = React.useRef(src);
 
   React.useEffect(() => {
-    setError(false);
-    setLoaded(false);
-  }, [src]);
+    if (prevSrcRef.current !== src) {
+      prevSrcRef.current = src;
+      setError(false);
+      setLoaded(false);
+    }
+
+    if (imgRef.current && imgRef.current.complete && imgRef.current.naturalWidth > 0) {
+      setLoaded(true);
+    }
+  }, [src, error]);
 
   // If no source or error occurs and no fallback
   const isInvalid = !src || error;
@@ -110,6 +119,7 @@ export function OptimizedImage({
             </div>
           )}
           <Image
+            ref={imgRef}
             src={fallbackSrc}
             alt={alt || "Image preview"}
             className={cn(
@@ -172,6 +182,7 @@ export function OptimizedImage({
       )}
       <Image
         {...props}
+        ref={imgRef}
         src={optimizedSrc}
         alt={alt || "Product image"}
         className={cn(

@@ -16,6 +16,7 @@ import { pricingService } from "../../pricing/pricing.service";
 import { notificationService } from "../../notification/services/notification.service";
 import { emailService } from "../../email/email.service";
 import { eventPublisher } from "../../../infrastructure/events/event-publisher";
+import { guestOrderRecoveryService } from "./guest-order-recovery.service";
 import {
   AddressDto,
   CreateAddressPayload,
@@ -30,7 +31,15 @@ import {
   ApiOrderCode,
 } from "@veyora/types";
 import { CreateOrderCheckoutInput } from "@veyora/validators";
-import { AppError, BadRequestError, ConflictError, NotFoundError, logger } from "@veyora/utils";
+import {
+  AppError,
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  UnauthorizedError,
+  logger,
+} from "@veyora/utils";
 import { env } from "../../../config/env";
 
 /**
@@ -1091,7 +1100,8 @@ export class CheckoutService {
     orderIdOrNumber: string,
     userId?: string,
     guestId?: string,
-    isAdmin = false
+    isAdmin = false,
+    recoveryToken?: string
   ): Promise<OrderDto> {
     const isObjectId = mongoose.Types.ObjectId.isValid(orderIdOrNumber);
     const query: Record<string, any> = isObjectId
@@ -1117,16 +1127,98 @@ export class CheckoutService {
         if (!userId || order.userId.toString() !== userId) {
           throw new NotFoundError("Order not found.", undefined, ApiOrderCode.ORDER_NOT_FOUND);
         }
-      } else if (order.guestId) {
-        if (!guestId || order.guestId !== guestId) {
+      } else {
+        const hasGuestMatch = Boolean(guestId && order.guestId && order.guestId === guestId);
+        const recoveryClaims = recoveryToken
+          ? guestOrderRecoveryService.verifyRecoveryToken(recoveryToken)
+          : null;
+        const hasRecoveryMatch = Boolean(
+          recoveryClaims &&
+          recoveryClaims.orderId === order._id.toString() &&
+          recoveryClaims.email === order.customerEmail.toLowerCase()
+        );
+
+        if (!hasGuestMatch && !hasRecoveryMatch) {
           throw new NotFoundError("Order not found.", undefined, ApiOrderCode.ORDER_NOT_FOUND);
         }
-      } else {
-        throw new NotFoundError("Order not found.", undefined, ApiOrderCode.ORDER_NOT_FOUND);
       }
     }
 
     return this.toOrderDto(order);
+  }
+
+  /**
+   * Idempotently claim eligible guest orders (userId === null) onto an authenticated
+   * customer account based on verified email, active signed guest session, or recovery token.
+   */
+  public async claimGuestOrders(
+    user: { id: string; email: string; isEmailVerified?: boolean },
+    options?: { guestId?: string; orderNumber?: string; recoveryToken?: string }
+  ): Promise<{ claimedCount: number; orders: OrderDto[] }> {
+    if (!user.id || !mongoose.Types.ObjectId.isValid(user.id)) {
+      throw new UnauthorizedError("Authentication required to claim orders.");
+    }
+
+    if (user.isEmailVerified === false) {
+      throw new ForbiddenError(
+        "Please verify your email address before claiming guest orders.",
+        undefined,
+        "EMAIL_NOT_VERIFIED"
+      );
+    }
+
+    const cleanEmail = user.email.trim().toLowerCase();
+    const ownershipMatchers: Record<string, any>[] = [{ customerEmail: cleanEmail }];
+
+    if (options?.guestId) {
+      ownershipMatchers.push({ guestId: options.guestId });
+    }
+
+    if (options?.recoveryToken) {
+      const claims = guestOrderRecoveryService.verifyRecoveryToken(options.recoveryToken);
+      if (
+        claims &&
+        claims.email === cleanEmail &&
+        mongoose.Types.ObjectId.isValid(claims.orderId)
+      ) {
+        ownershipMatchers.push({ _id: new Types.ObjectId(claims.orderId) });
+      }
+    }
+
+    const filter: Record<string, any> = {
+      userId: null,
+      $or: ownershipMatchers,
+    };
+
+    if (options?.orderNumber) {
+      filter.orderNumber = options.orderNumber.trim().toUpperCase();
+    }
+
+    const eligibleOrders = await Order.find(filter);
+    if (eligibleOrders.length === 0) {
+      return { claimedCount: 0, orders: [] };
+    }
+
+    const eligibleIds = eligibleOrders.map((o) => o._id);
+    const updateResult = await Order.updateMany(
+      { _id: { $in: eligibleIds }, userId: null },
+      { $set: { userId: new Types.ObjectId(user.id) } }
+    );
+
+    const claimedOrders = await Order.find({
+      _id: { $in: eligibleIds },
+      userId: new Types.ObjectId(user.id),
+    }).sort({ createdAt: -1 });
+
+    logger.info("ORDER_CLAIMED", "Guest orders claimed by authenticated customer", {
+      userId: user.id,
+      claimedCount: updateResult.modifiedCount ?? claimedOrders.length,
+    });
+
+    return {
+      claimedCount: updateResult.modifiedCount ?? claimedOrders.length,
+      orders: claimedOrders.map((o) => this.toOrderDto(o)),
+    };
   }
 
   public async listOrders(userId?: string, guestId?: string): Promise<OrderDto[]> {

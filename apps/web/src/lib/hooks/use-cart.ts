@@ -2,24 +2,33 @@
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { cartApi } from "../api/cart-api";
-import { cartKeys } from "../api/query-keys";
+import { cartKeys, getAuthQueryScope } from "../api/query-keys";
 import { CartDto, AddToCartPayload, ApplyCouponPayload } from "@veyora/types";
 import { notifyApiError, notifyApiSuccess } from "@/lib/notifications";
+import { useAuthStore } from "@/stores/auth-store";
 
 export function useCart() {
   const queryClient = useQueryClient();
+  const status = useAuthStore((s) => s.status);
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const userId = useAuthStore((s) => s.user?.id);
+
+  const isAuthSettled = status !== "initializing" && status !== "refreshing";
+  const authScope = getAuthQueryScope(isAuthenticated, userId);
+  const queryKey = cartKeys.current(authScope);
 
   const cartQuery = useQuery<CartDto>({
-    queryKey: cartKeys.current(),
-    queryFn: () => cartApi.getCart(),
+    queryKey,
+    queryFn: ({ signal }) => cartApi.getCart({ signal }),
+    enabled: isAuthSettled && status !== "error",
     staleTime: 1000 * 30, // 30 seconds
   });
 
   const addToCartMutation = useMutation({
     mutationFn: (payload: AddToCartPayload) => cartApi.addToCart(payload),
     onSuccess: (updatedCart) => {
-      queryClient.setQueryData(cartKeys.current(), updatedCart);
-      queryClient.invalidateQueries({ queryKey: cartKeys.current() });
+      queryClient.setQueryData(queryKey, updatedCart);
+      queryClient.invalidateQueries({ queryKey: cartKeys.all });
       notifyApiSuccess(updatedCart);
     },
     onError: (error: Error) => {
@@ -31,8 +40,8 @@ export function useCart() {
     mutationFn: ({ itemId, quantity }: { itemId: string; quantity: number }) =>
       cartApi.updateCartItem(itemId, { quantity }),
     onSuccess: (updatedCart) => {
-      queryClient.setQueryData(cartKeys.current(), updatedCart);
-      queryClient.invalidateQueries({ queryKey: cartKeys.current() });
+      queryClient.setQueryData(queryKey, updatedCart);
+      queryClient.invalidateQueries({ queryKey: cartKeys.all });
     },
     onError: (error: Error) => {
       notifyApiError(error);
@@ -42,8 +51,8 @@ export function useCart() {
   const removeItemMutation = useMutation({
     mutationFn: (itemId: string) => cartApi.removeCartItem(itemId),
     onSuccess: (updatedCart) => {
-      queryClient.setQueryData(cartKeys.current(), updatedCart);
-      queryClient.invalidateQueries({ queryKey: cartKeys.current() });
+      queryClient.setQueryData(queryKey, updatedCart);
+      queryClient.invalidateQueries({ queryKey: cartKeys.all });
       notifyApiSuccess(updatedCart);
     },
     onError: (error: Error) => {
@@ -54,8 +63,8 @@ export function useCart() {
   const clearCartMutation = useMutation({
     mutationFn: () => cartApi.clearCart(),
     onSuccess: (updatedCart) => {
-      queryClient.setQueryData(cartKeys.current(), updatedCart);
-      queryClient.invalidateQueries({ queryKey: cartKeys.current() });
+      queryClient.setQueryData(queryKey, updatedCart);
+      queryClient.invalidateQueries({ queryKey: cartKeys.all });
       notifyApiSuccess(updatedCart);
     },
     onError: (error: Error) => {
@@ -66,8 +75,8 @@ export function useCart() {
   const applyCouponMutation = useMutation({
     mutationFn: (payload: ApplyCouponPayload) => cartApi.applyCoupon(payload),
     onSuccess: (updatedCart) => {
-      queryClient.setQueryData(cartKeys.current(), updatedCart);
-      queryClient.invalidateQueries({ queryKey: cartKeys.current() });
+      queryClient.setQueryData(queryKey, updatedCart);
+      queryClient.invalidateQueries({ queryKey: cartKeys.all });
       notifyApiSuccess(updatedCart);
     },
     onError: (error: Error) => {
@@ -78,8 +87,8 @@ export function useCart() {
   const removeCouponMutation = useMutation({
     mutationFn: () => cartApi.removeCoupon(),
     onSuccess: (updatedCart) => {
-      queryClient.setQueryData(cartKeys.current(), updatedCart);
-      queryClient.invalidateQueries({ queryKey: cartKeys.current() });
+      queryClient.setQueryData(queryKey, updatedCart);
+      queryClient.invalidateQueries({ queryKey: cartKeys.all });
       notifyApiSuccess(updatedCart);
     },
     onError: (error: Error) => {
@@ -104,7 +113,7 @@ export function useCart() {
     cart,
     items,
     totals,
-    isLoading: cartQuery.isLoading,
+    isLoading: !isAuthSettled || cartQuery.isLoading,
     isError: cartQuery.isError,
     error: cartQuery.error,
     refetch: cartQuery.refetch,

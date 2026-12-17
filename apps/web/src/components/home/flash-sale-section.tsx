@@ -51,22 +51,22 @@ export function FlashSaleSection({
   const time = formatRemaining(remainingMs);
 
   return (
-    <section className="py-10 sm:py-14 bg-muted/30 border-y border-border/50">
+    <section className="border-y border-border/50 bg-muted/30 py-10 sm:py-12 lg:py-14">
       <Container size="xl">
-        <div className="mb-7 flex flex-wrap items-end justify-between gap-4">
+        <div className="mb-6 flex flex-wrap items-end justify-between gap-4 sm:mb-7">
           <div className="space-y-1.5">
-            <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.2em] text-primary">
+            <p className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.2em] text-primary sm:text-[11px]">
               <Zap className="h-3.5 w-3.5" />
               {eyebrow}
             </p>
-            <h2 className="font-heading text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
+            <h2 className="font-heading text-[18px] font-semibold tracking-tight text-foreground sm:text-[26px] lg:text-3xl">
               {title || flashSale.name}
             </h2>
           </div>
 
-          <div className="flex flex-wrap items-center gap-4">
-            <div className="inline-flex items-center gap-2 rounded-full border border-border bg-card px-4 py-1.5 text-xs font-semibold tabular-nums">
-              <Clock className="h-3.5 w-3.5 text-primary" />
+          <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+            <div className="inline-flex items-center gap-2 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-semibold tabular-nums sm:px-4">
+              <Clock className="h-3.5 w-3.5 shrink-0 text-primary" />
               <span>Ends in</span>
               {time.days > 0 ? <span>{time.days}d :</span> : null}
               <span>
@@ -75,15 +75,15 @@ export function FlashSaleSection({
             </div>
             <Link
               href={viewAllHref}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-foreground hover:text-primary transition-colors"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-semibold text-foreground transition-colors hover:text-primary"
             >
               View All
-              <ArrowRight className="h-3.5 w-3.5" />
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" />
             </Link>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
           {products.slice(0, 8).map((product) => (
             <ProductCard key={product.id} product={product} className="h-full" />
           ))}
