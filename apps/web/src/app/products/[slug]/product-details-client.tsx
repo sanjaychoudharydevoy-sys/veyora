@@ -14,6 +14,8 @@ import { VariantSelector } from "@/components/storefront/variant-selector";
 import { StockBadge } from "@/components/storefront/stock-badge";
 import { WishlistButton } from "@/components/storefront/wishlist-button";
 import { ProductReviews } from "@/components/storefront/product-reviews";
+import { ProductDeliveryChecker } from "@/components/storefront/product-delivery-checker";
+import { RecentlyViewedSection } from "@/components/home/recently-viewed-section";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ProductGridSkeleton } from "@/components/ui/skeletons";
 import { useRelatedProducts, useCategories } from "@/hooks/use-catalog";
@@ -66,6 +68,24 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
   );
   const [quantity, setQuantity] = React.useState(1);
   const [addedSuccess, setAddedSuccess] = React.useState(false);
+  const [descExpanded, setDescExpanded] = React.useState(false);
+  const [showStickyBar, setShowStickyBar] = React.useState(false);
+  const primaryCtaRef = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    const el = primaryCtaRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry) {
+          setShowStickyBar(!entry.isIntersecting);
+        }
+      },
+      { threshold: 0.1 }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const basePrice = selectedVariant?.price ?? product.price;
   const currentSku = selectedVariant?.sku ?? product.sku;
@@ -278,9 +298,41 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
 
             {/* Description Preview */}
             {product.description ? (
-              <p className="text-sm leading-relaxed text-muted-foreground line-clamp-3">
-                {product.description}
-              </p>
+              <div className="space-y-1">
+                <p
+                  className={
+                    descExpanded
+                      ? "text-sm leading-relaxed text-muted-foreground whitespace-pre-line"
+                      : "text-sm leading-relaxed text-muted-foreground line-clamp-3"
+                  }
+                >
+                  {product.description}
+                </p>
+                {product.description.length > 180 && (
+                  <button
+                    type="button"
+                    onClick={() => setDescExpanded((prev) => !prev)}
+                    className="text-xs font-semibold text-primary hover:underline"
+                  >
+                    {descExpanded ? "Show less" : "Read more"}
+                  </button>
+                )}
+              </div>
+            ) : null}
+
+            {/* Product Highlights (from real attributes) */}
+            {product.attributes?.length ? (
+              <div className="flex flex-wrap gap-2">
+                {product.attributes.slice(0, 6).map((attr) => (
+                  <div
+                    key={`${attr.name}-${attr.value}`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-muted/30 px-2.5 py-1 text-[11px]"
+                  >
+                    <span className="text-muted-foreground">{attr.name}:</span>
+                    <span className="font-semibold text-foreground">{attr.value}</span>
+                  </div>
+                ))}
+              </div>
             ) : null}
 
             {/* Variants */}
@@ -308,7 +360,7 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
             </div>
 
             {/* Quantity + Wishlist + Primary CTAs */}
-            <div className="space-y-3">
+            <div ref={primaryCtaRef} className="space-y-3">
               <div className="flex items-center gap-3">
                 <div className="flex h-11 items-center rounded-full border border-border bg-card px-1">
                   <Button
@@ -376,6 +428,13 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
                 </Button>
               </div>
             </div>
+
+            {/* Delivery & Pincode Checker */}
+            <ProductDeliveryChecker
+              productId={product.id}
+              price={sellingPrice}
+              quantity={quantity}
+            />
 
             {/* Trust Highlights */}
             <div className="grid grid-cols-3 gap-2 rounded-2xl border border-border/60 bg-card/60 p-3 sm:gap-3 sm:p-4">
@@ -498,34 +557,40 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
             </p>
           )}
         </section>
+        {/* Recently Viewed Products */}
+        <div className="mt-10">
+          <RecentlyViewedSection limit={8} excludeProductId={product.id} />
+        </div>
       </Container>
 
-      {/* Sticky Mobile Purchase Bar */}
-      <div className="fixed inset-x-0 bottom-14 z-30 border-t border-border/70 bg-background/95 px-4 py-2.5 backdrop-blur-md md:hidden">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-[10px] text-muted-foreground">Total</p>
-            <div className="flex items-baseline gap-1.5">
-              <p className="text-sm font-bold text-foreground tabular-nums">
-                {formatInr(sellingPrice * quantity)}
-              </p>
-              {strikePrice !== null ? (
-                <p className="text-[11px] text-muted-foreground line-through tabular-nums">
-                  {formatInr(strikePrice * quantity)}
+      {/* Sticky Mobile Purchase Bar (visible when main CTA scrolls out of view) */}
+      {showStickyBar && (
+        <div className="fixed inset-x-0 bottom-14 z-30 border-t border-border/70 bg-background/95 px-4 py-2.5 backdrop-blur-md md:hidden">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[10px] text-muted-foreground">Total</p>
+              <div className="flex items-baseline gap-1.5">
+                <p className="text-sm font-bold text-foreground tabular-nums">
+                  {formatInr(sellingPrice * quantity)}
                 </p>
-              ) : null}
+                {strikePrice !== null ? (
+                  <p className="text-[11px] text-muted-foreground line-through tabular-nums">
+                    {formatInr(strikePrice * quantity)}
+                  </p>
+                ) : null}
+              </div>
             </div>
+            <Button
+              className="h-11 flex-1 max-w-xs rounded-full text-xs font-semibold"
+              disabled={currentStock <= 0 || isAddingToCart}
+              onClick={handleAddToCart}
+            >
+              <ShoppingBag className=" h-4 w-4" />
+              {currentStock <= 0 ? "Out of Stock" : "Add to Bag"}
+            </Button>
           </div>
-          <Button
-            className="h-11 flex-1 max-w-xs rounded-full text-xs font-semibold"
-            disabled={currentStock <= 0 || isAddingToCart}
-            onClick={handleAddToCart}
-          >
-            <ShoppingBag className=" h-4 w-4" />
-            {currentStock <= 0 ? "Out of Stock" : "Add to Bag"}
-          </Button>
         </div>
-      </div>
+      )}
     </div>
   );
 }

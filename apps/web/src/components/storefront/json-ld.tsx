@@ -78,6 +78,11 @@ interface ProductJsonLdProps {
 export function ProductJsonLd({ product, url }: ProductJsonLdProps) {
   const canonicalUrl = url ? getCanonicalUrl(url) : getCanonicalUrl(`/products/${product.slug}`);
 
+  const isDiscounted = Boolean(
+    product.hasActiveDiscount && product.discount?.isActive && product.discount.value > 0
+  );
+  const effectivePrice = isDiscounted ? (product.effectivePrice ?? product.price) : product.price;
+
   const schema: Record<string, any> = {
     "@context": "https://schema.org",
     "@type": "Product",
@@ -94,7 +99,7 @@ export function ProductJsonLd({ product, url }: ProductJsonLdProps) {
       "@type": "Offer",
       url: canonicalUrl,
       priceCurrency: "INR",
-      price: product.price,
+      price: effectivePrice,
       availability:
         product.stock > 0 ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
       itemCondition: "https://schema.org/NewCondition",

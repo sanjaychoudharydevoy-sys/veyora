@@ -28,10 +28,12 @@ export function RecentlyViewedSection({
   eyebrow = "PICK UP WHERE YOU LEFT OFF",
   title = "Recently Viewed",
   limit = 8,
+  excludeProductId,
 }: {
   eyebrow?: string;
   title?: string;
   limit?: number;
+  excludeProductId?: string;
 }) {
   const { isAuthenticated } = useAuthStore();
   const [products, setProducts] = React.useState<Product[]>([]);
@@ -77,11 +79,18 @@ export function RecentlyViewedSection({
     };
   }, [isAuthenticated, limit]);
 
+  const visibleProducts = React.useMemo(
+    () => (excludeProductId ? products.filter((p) => p.id !== excludeProductId) : products),
+    [products, excludeProductId]
+  );
+
   if (isLoading) {
     return <ProductCarouselSectionShimmer label={title} />;
   }
 
-  if (products.length === 0) return null;
+  if (visibleProducts.length === 0) return null;
 
-  return <ProductCarouselSection eyebrow={eyebrow} title={title} products={products} showArrows />;
+  return (
+    <ProductCarouselSection eyebrow={eyebrow} title={title} products={visibleProducts} showArrows />
+  );
 }
