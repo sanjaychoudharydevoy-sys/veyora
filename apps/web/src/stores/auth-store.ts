@@ -41,6 +41,26 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       error: null,
     });
 
+    // Clear guest checkout bypass flag & invalidate customer-scoped caches so merged data is freshly fetched
+    if (typeof window !== "undefined") {
+      try {
+        window.sessionStorage.removeItem("veyora_checkout_guest_mode");
+      } catch {
+        // Ignore storage errors
+      }
+      const qc = getQueryClient();
+      for (const key of [
+        ["cart"],
+        ["wishlist"],
+        ["addresses"],
+        ["checkout"],
+        ["orders"],
+        ["profile"],
+      ]) {
+        qc.invalidateQueries({ queryKey: key });
+      }
+    }
+
     // Notify other browser tabs that an active session was established
     if (typeof window !== "undefined" && typeof BroadcastChannel !== "undefined") {
       try {

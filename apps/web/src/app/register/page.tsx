@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { registerSchema, RegisterInput } from "@veyora/validators";
@@ -21,9 +21,16 @@ import {
 import { notifyApiError, notifyApiSuccess } from "@/lib/notifications";
 import { ApiClientError } from "@/lib/api/api-client";
 import { UserPlus, Loader, Eye, EyeOff } from "lucide-react";
+import { getSafeRedirectUrl } from "@veyora/utils";
 
-export default function RegisterPage() {
+function RegisterForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const rawRedirect = searchParams.get("redirect");
+  const redirectPath = React.useMemo(() => {
+    const safe = getSafeRedirectUrl(rawRedirect, "/");
+    return safe === "/register" || safe === "/login" ? "/" : safe;
+  }, [rawRedirect]);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [showPassword, setShowPassword] = React.useState(false);
 
@@ -43,7 +50,11 @@ export default function RegisterPage() {
       const response = await authApi.register(values);
       notifyApiSuccess(response);
       const otpQuery = response.otp ? `&otp=${encodeURIComponent(response.otp)}` : "";
-      router.push(`/verify-otp?email=${encodeURIComponent(values.email)}${otpQuery}`);
+      const redirectQuery =
+        redirectPath !== "/" ? `&redirect=${encodeURIComponent(redirectPath)}` : "";
+      router.push(
+        `/verify-otp?email=${encodeURIComponent(values.email)}${otpQuery}${redirectQuery}`
+      );
     } catch (err) {
       if (err instanceof ApiClientError) {
         notifyApiError(err);
@@ -63,7 +74,14 @@ export default function RegisterPage() {
       footer={
         <div>
           Already have an account?{" "}
-          <Link href="/login" className="font-semibold text-primary hover:underline">
+          <Link
+            href={
+              redirectPath !== "/"
+                ? `/login?redirect=${encodeURIComponent(redirectPath)}`
+                : "/login"
+            }
+            className="font-semibold text-primary hover:underline"
+          >
             Sign in
           </Link>
         </div>
@@ -173,6 +191,8 @@ export default function RegisterPage() {
                 <Loader className="h-4 w-4 animate-spin" />
                 Creating account...
               </>
+            ) : redirectPath === "/checkout" || redirectPath.startsWith("/checkout?") ? (
+              "Create Account & Continue"
             ) : (
               "Create Account"
             )}
@@ -180,5 +200,15 @@ export default function RegisterPage() {
         </form>
       </Form>
     </AuthCardShell>
+  );
+}
+
+export default function RegisterPage() {
+  return (
+    <React.Suspense
+      fallback={<div className="flex min-h-[50vh] items-center justify-center">Loading...</div>}
+    >
+      <RegisterForm />
+    </React.Suspense>
   );
 }

@@ -23,6 +23,7 @@ import { cartKeys, orderKeys, paymentKeys } from "@/lib/api/query-keys";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuthStore } from "@/stores/auth-store";
 import { useSocket } from "@/providers/socket-provider";
+import { CheckoutIdentityGate } from "@/components/checkout/checkout-identity-gate";
 import { SOCKET_EVENTS } from "@veyora/config";
 import type { VerifyPaymentPayload } from "@veyora/types";
 import {
@@ -78,9 +79,9 @@ type CheckoutPaymentPhase =
 
 export default function CheckoutPage() {
   const queryClient = useQueryClient();
-  const { user, isAuthenticated } = useAuthStore();
+  const { user, isAuthenticated, status: authStatus } = useAuthStore();
   const { socket, isConnected } = useSocket();
-  const { items: cartItems, totals: cartTotals } = useCart();
+  const { items: cartItems, totals: cartTotals, isLoading: isCartLoading } = useCart();
   const [shippingMethod, setShippingMethod] = React.useState<"standard" | "express">("standard");
 
   const {
@@ -98,6 +99,7 @@ export default function CheckoutPage() {
   const { addresses, createAddressAsync } = useAddresses();
 
   const [mounted, setMounted] = React.useState(false);
+  const [guestCheckoutChosen, setGuestCheckoutChosen] = React.useState(false);
   const [completedOrder, setCompletedOrder] = React.useState<OrderDto | null>(null);
   const [pendingPaymentOrder, setPendingPaymentOrder] = React.useState<OrderDto | null>(null);
   const [isProcessingPayment, setIsProcessingPayment] = React.useState(false);
@@ -149,9 +151,16 @@ export default function CheckoutPage() {
 
   React.useEffect(() => {
     setMounted(true);
-    // Initialize idempotency key
+    // Initialize idempotency key & restore guest checkout choice
     if (typeof window !== "undefined") {
       setIdempotencyKey(crypto.randomUUID());
+      try {
+        if (window.sessionStorage.getItem("veyora_checkout_guest_mode") === "true") {
+          setGuestCheckoutChosen(true);
+        }
+      } catch {
+        // Ignore storage errors
+      }
     }
   }, []);
 
@@ -800,6 +809,37 @@ export default function CheckoutPage() {
     );
   }
 
+  const handleContinueAsGuest = () => {
+    setGuestCheckoutChosen(true);
+    if (typeof window !== "undefined") {
+      try {
+        window.sessionStorage.setItem("veyora_checkout_guest_mode", "true");
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  };
+
+  // Loading View while auth/cart hydrates
+  if (
+    !mounted ||
+    authStatus === "initializing" ||
+    authStatus === "refreshing" ||
+    (isCartLoading && cartItems.length === 0 && !completedOrder && !pendingPaymentOrder)
+  ) {
+    return (
+      <div className="py-12" data-testid="checkout-loading">
+        <Container size="xl" className="space-y-6">
+          <div className="h-8 w-48 rounded-lg bg-muted animate-pulse" />
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+            <div className="lg:col-span-7 h-96 rounded-2xl bg-muted/40 animate-pulse" />
+            <div className="lg:col-span-5 h-72 rounded-2xl bg-muted/40 animate-pulse" />
+          </div>
+        </Container>
+      </div>
+    );
+  }
+
   // Empty Bag View
   if (cartItems.length === 0) {
     return (
@@ -823,6 +863,17 @@ export default function CheckoutPage() {
     );
   }
 
+  // Checkout Identity Selection Gate for unauthenticated guests
+  if (!isAuthenticated && !guestCheckoutChosen) {
+    return (
+      <CheckoutIdentityGate
+        itemCount={cartTotals.itemCount}
+        subtotal={cartTotals.subtotal}
+        onContinueAsGuest={handleContinueAsGuest}
+      />
+    );
+  }
+
   return (
     <div className="py-8 md:py-14 space-y-6 sm:space-y-8">
       <Container size="xl" className="space-y-6 sm:space-y-8">
@@ -836,9 +887,19 @@ export default function CheckoutPage() {
             <span>Return to Shopping Bag</span>
           </Link>
 
-          <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-            <Lock className="h-3.5 w-3.5 text-primary shrink-0" />
-            <span>Secure checkout and payment processing</span>
+          <div className="flex flex-wrap items-center gap-3 text-xs font-medium text-muted-foreground">
+            {!isAuthenticated && (
+              <Link
+                href="/login?redirect=%2Fcheckout"
+                className="text-primary hover:underline font-semibold"
+              >
+                Sign in to use saved details
+              </Link>
+            )}
+            <span className="inline-flex items-center gap-2">
+              <Lock className="h-3.5 w-3.5 text-primary shrink-0" />
+              <span>Secure checkout and payment processing</span>
+            </span>
           </div>
         </div>
 

@@ -65,7 +65,9 @@ function LoginForm() {
 
         if (isEmailNotVerified) {
           notifyApiError(err);
-          router.push(`/verify-otp?email=${encodeURIComponent(values.email)}`);
+          const redirectQuery =
+            redirectPath !== "/" ? `&redirect=${encodeURIComponent(redirectPath)}` : "";
+          router.push(`/verify-otp?email=${encodeURIComponent(values.email)}${redirectQuery}`);
           return;
         }
         notifyApiError(err);
@@ -85,7 +87,14 @@ function LoginForm() {
       footer={
         <div>
           Don&apos;t have an account?{" "}
-          <Link href="/register" className="font-semibold text-primary hover:underline">
+          <Link
+            href={
+              redirectPath !== "/"
+                ? `/register?redirect=${encodeURIComponent(redirectPath)}`
+                : "/register"
+            }
+            className="font-semibold text-primary hover:underline"
+          >
             Create an account
           </Link>
         </div>
@@ -163,6 +172,8 @@ function LoginForm() {
                 <Loader strokeWidth={3} className="h-5 w-5 animate-spin" />
                 Signing in...
               </>
+            ) : redirectPath === "/checkout" || redirectPath.startsWith("/checkout?") ? (
+              "Log In & Continue"
             ) : (
               "Sign in"
             )}

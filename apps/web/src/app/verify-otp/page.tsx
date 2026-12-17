@@ -22,12 +22,18 @@ import {
 import { notifyApiError, notifyApiSuccess, notifyWarning } from "@/lib/notifications";
 import { ApiClientError } from "@/lib/api/api-client";
 import { KeyRound, Loader, RefreshCw } from "lucide-react";
+import { getSafeRedirectUrl } from "@veyora/utils";
 
 function VerifyOtpForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const emailParam = searchParams.get("email") || "";
   const otpParam = searchParams.get("otp") || "";
+  const rawRedirect = searchParams.get("redirect");
+  const redirectPath = React.useMemo(() => {
+    const safe = getSafeRedirectUrl(rawRedirect, "/");
+    return safe === "/verify-otp" || safe === "/login" || safe === "/register" ? "/" : safe;
+  }, [rawRedirect]);
   const { setAuth } = useAuthStore();
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [isResending, setIsResending] = React.useState(false);
@@ -65,7 +71,7 @@ function VerifyOtpForm() {
       const response = await authApi.verifyEmail(values);
       setAuth(response.user, response.accessToken);
       notifyApiSuccess(response);
-      router.push("/");
+      router.push(redirectPath);
     } catch (err) {
       if (err instanceof ApiClientError) {
         notifyApiError(err);
