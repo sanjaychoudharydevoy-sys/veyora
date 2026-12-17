@@ -99,7 +99,7 @@ export function ProductCarouselSection({
                 {eyebrow}
               </p>
             ) : null}
-            <h2 className="mt-1.5 font-heading text-[22px] font-semibold leading-tight tracking-tight text-foreground sm:text-[28px]">
+            <h2 className="mt-1.5 font-heading text-[18px] font-semibold leading-tight tracking-tight text-foreground sm:text-[26px] lg:text-[28px]">
               {title}
             </h2>
           </div>

@@ -51,7 +51,7 @@ export function SearchDialog({ open, onOpenChange, className }: SearchDialogProp
       <DialogContent
         showCloseButton={false}
         className={cn(
-          "sm:max-w-2xl p-0 gap-0 overflow-hidden border-border/80 shadow-2xl rounded-2xl bg-card text-card-foreground max-h-[85vh] flex flex-col",
+          "w-[calc(100%-1.5rem)] sm:w-full sm:max-w-2xl p-0 sm:p-0 gap-0 overflow-hidden border-border/80 shadow-2xl rounded-2xl bg-card text-card-foreground max-h-[82dvh] sm:max-h-[85vh] flex flex-col",
           className
         )}
       >
@@ -71,7 +71,7 @@ export function SearchDialog({ open, onOpenChange, className }: SearchDialogProp
 
         {/* Scrollable Results & Suggestions Body */}
         <div
-          className="flex-1 overflow-y-auto p-4 space-y-5"
+          className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-4 sm:space-y-5"
           role="region"
           aria-label="Search results and recommendations"
         >

@@ -109,7 +109,7 @@ export function CategoryCarousel({
             <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground sm:text-[11px]">
               {eyebrow}
             </p>
-            <h2 className="mt-1.5 font-heading text-[22px] font-semibold leading-tight tracking-tight text-foreground sm:text-[28px]">
+            <h2 className="mt-1.5 font-heading text-[18px] font-semibold leading-tight tracking-tight text-foreground sm:text-[26px] lg:text-[28px]">
               {title}
             </h2>
           </div>
@@ -171,7 +171,7 @@ export function CategoryCarousel({
               >
                 <Link
                   href={`/category/${category.slug}`}
-                  className="group flex flex-col items-center text-center outline-none"
+                  className="group flex w-full min-w-0 flex-col items-center text-center outline-none"
                 >
                   <div
                     className={cn(
@@ -196,8 +196,8 @@ export function CategoryCarousel({
                     </div>
                   </div>
 
-                  <span className="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-foreground transition-colors group-hover:text-primary sm:mt-3.5 sm:text-[13px]">
-                    <span className="truncate">{category.name}</span>
+                  <span className="mt-2.5 flex w-full max-w-full items-center justify-center gap-1 px-0.5 text-[11px] font-semibold text-foreground transition-colors group-hover:text-primary sm:mt-3.5 sm:text-[13px]">
+                    <span className="min-w-0 truncate">{category.name}</span>
                     <ArrowRight className="h-3 w-3 shrink-0 transition-transform duration-200 group-hover:translate-x-0.5" />
                   </span>
 

@@ -59,7 +59,7 @@ export function FlashSaleSection({
               <Zap className="h-3.5 w-3.5" />
               {eyebrow}
             </p>
-            <h2 className="font-heading text-[22px] font-semibold tracking-tight text-foreground sm:text-[28px] lg:text-3xl">
+            <h2 className="font-heading text-[18px] font-semibold tracking-tight text-foreground sm:text-[26px] lg:text-3xl">
               {title || flashSale.name}
             </h2>
           </div>

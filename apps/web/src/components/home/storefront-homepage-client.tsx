@@ -173,7 +173,7 @@ export function StorefrontHomepageClient({ initialData }: StorefrontHomepageClie
                         {section.eyebrow}
                       </p>
                     ) : null}
-                    <h2 className="mt-1.5 font-heading text-[22px] font-semibold tracking-tight text-foreground sm:text-[28px]">
+                    <h2 className="mt-1.5 font-heading text-[18px] font-semibold tracking-tight text-foreground sm:text-[26px] lg:text-[28px]">
                       {section.title || "Featured Ateliers"}
                     </h2>
                   </div>
