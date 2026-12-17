@@ -217,8 +217,8 @@ export default function CustomerOrdersPage() {
                   >
                     {/* Card Header */}
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border/60 pb-4">
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
                           <span className="font-mono text-sm font-bold text-foreground">
                             {order.orderNumber}
                           </span>
@@ -245,7 +245,7 @@ export default function CustomerOrdersPage() {
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <Button
                           asChild
                           variant="outline"
@@ -308,7 +308,7 @@ export default function CustomerOrdersPage() {
                       </div>
 
                       {/* Address & Total */}
-                      <div className="md:col-span-4 flex items-center justify-between md:justify-end gap-6 text-xs border-t md:border-t-0 pt-3 md:pt-0">
+                      <div className="md:col-span-4 flex flex-wrap items-center justify-between md:justify-end gap-4 sm:gap-6 text-xs border-t md:border-t-0 pt-3 md:pt-0">
                         <div className="text-right">
                           <span className="text-[11px] text-muted-foreground block">
                             Destination

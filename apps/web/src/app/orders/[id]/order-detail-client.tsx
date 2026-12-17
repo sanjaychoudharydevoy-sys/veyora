@@ -277,7 +277,7 @@ export function CustomerOrderDetailClient({ orderId }: { orderId: string }) {
                 <ArrowLeft className="h-3.5 w-3.5" />
                 <span>Back to All Orders</span>
               </Link>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
                 <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-foreground font-mono">
                   {order.orderNumber}
                 </h1>
@@ -320,21 +320,21 @@ export function CustomerOrderDetailClient({ orderId }: { orderId: string }) {
 
           {/* Visual Fulfillment Tracker (when not cancelled) */}
           {order.status !== "cancelled" && (
-            <div className="rounded-3xl border border-border/80 bg-card p-6 shadow-xs space-y-4">
+            <div className="rounded-3xl border border-border bg-card p-4 sm:p-6 space-y-4">
               <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground block">
                 Atelier Fulfillment Progress
               </span>
-              <div className="grid grid-cols-5 gap-2 relative">
+              <div className="grid grid-cols-5 gap-1.5 sm:gap-2 relative">
                 {ORDER_STEPS.map((step, idx) => {
                   const isPassed = activeStep >= idx;
                   const isCurrent = activeStep === idx;
                   return (
                     <div
                       key={step.status}
-                      className="flex flex-col items-center text-center space-y-2 relative"
+                      className="flex flex-col items-center text-center space-y-1.5 sm:space-y-2 relative"
                     >
                       <div
-                        className={`flex h-9 w-9 items-center justify-center rounded-full text-xs font-bold transition-all ${
+                        className={`flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-full text-xs font-bold transition-all ${
                           isCurrent
                             ? "bg-primary text-primary-foreground ring-4 ring-primary/20 scale-105"
                             : isPassed
@@ -349,7 +349,7 @@ export function CustomerOrderDetailClient({ orderId }: { orderId: string }) {
                         )}
                       </div>
                       <span
-                        className={`text-[11px] font-medium ${
+                        className={`text-[10px] sm:text-[11px] font-medium leading-tight ${
                           isCurrent
                             ? "text-primary font-bold"
                             : isPassed

@@ -123,7 +123,7 @@ export default function WishlistPage() {
                         src={item.image}
                         alt={item.title}
                         fill
-                        className="object-cover object-center transition-transform duration-500 group-hover:scale-105"
+                        className="object-cover object-top transition-transform duration-500 group-hover:scale-105"
                         sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 25vw"
                       />
                     ) : (
@@ -139,7 +139,7 @@ export default function WishlistPage() {
                     size="icon"
                     disabled={isRemovingFromWishlist}
                     onClick={() => removeItem(item.productId)}
-                    className="absolute right-3 top-3 z-10 h-8 w-8 rounded-full border border-white/20 bg-black/40 text-white backdrop-blur-md hover:bg-destructive hover:text-white transition-all"
+                    className="absolute right-3 top-3 z-10 h-8 w-8 rounded-full border border-white/20 bg-black/50 text-white backdrop-blur-md hover:bg-destructive hover:text-white transition-all after:absolute after:-inset-1.5"
                     aria-label={`Remove ${item.title} from wishlist`}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
