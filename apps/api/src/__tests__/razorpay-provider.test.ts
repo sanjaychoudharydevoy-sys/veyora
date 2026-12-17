@@ -19,6 +19,7 @@ const {
   mockPaymentsFetchRefund: vi.fn(),
   mockEnv: {
     NODE_ENV: "test",
+    LOG_LEVEL: "silent",
     PAYMENT_PROVIDER: "razorpay",
     RAZORPAY_MODE: "test",
     RAZORPAY_KEY_ID: "rzp_test_key_123",

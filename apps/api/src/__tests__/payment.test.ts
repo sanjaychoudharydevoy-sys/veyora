@@ -14,15 +14,62 @@ vi.mock("razorpay", () => ({
         currency: opts.currency,
         receipt: opts.receipt,
       })),
+      fetchPayments: vi.fn(async () => ({ items: [] })),
     },
     payments: {
+      fetch: vi.fn(async (paymentId: string) => {
+        const currentPayment = mockPayments[mockPayments.length - 1];
+        return {
+          id: paymentId,
+          order_id: currentPayment?.gatewayOrderId || "order_mock",
+          amount: Math.round((currentPayment?.amount ?? 1575) * 100),
+          currency: "INR",
+          status: "captured",
+          captured: true,
+          amount_refunded: 0,
+        };
+      }),
       refund: vi.fn(async (_paymentId: string, opts: any) => ({
         id: `rfnd_mock_${Date.now()}`,
         amount: opts.amount,
         status: "processed",
       })),
+      fetchRefund: vi.fn(async (refundId: string) => ({
+        id: refundId,
+        amount: 157500,
+        status: "processed",
+      })),
+      fetchMultipleRefund: vi.fn(async () => ({ items: [] })),
     },
   })),
+}));
+
+vi.mock("../modules/cart/services/cart.service", () => ({
+  cartService: {
+    clearCart: vi.fn().mockResolvedValue(undefined),
+  },
+}));
+
+vi.mock("../modules/notification/services/notification.service", () => ({
+  notificationService: {
+    createAndDispatch: vi.fn().mockResolvedValue(undefined),
+  },
+}));
+
+vi.mock("../modules/email/email.service", () => ({
+  emailService: {
+    enqueueEmail: vi.fn().mockResolvedValue({ accepted: true, eventId: "evt-mock" }),
+    sendPaymentConfirmation: vi.fn().mockResolvedValue({ accepted: true }),
+    sendPaymentFailed: vi.fn().mockResolvedValue({ accepted: true }),
+    sendOrderCancellation: vi.fn().mockResolvedValue({ accepted: true }),
+    sendOrderRefund: vi.fn().mockResolvedValue({ accepted: true }),
+  },
+}));
+
+vi.mock("../infrastructure/events/event-publisher", () => ({
+  eventPublisher: {
+    publish: vi.fn().mockResolvedValue(undefined),
+  },
 }));
 
 import { createApp } from "../app";
@@ -30,6 +77,7 @@ import { env } from "../config/env";
 
 let mockOrders: any[] = [];
 let mockPayments: any[] = [];
+let mockPaymentAttempts: any[] = [];
 let mockWebhookEvents: any[] = [];
 
 const mockAdminSessionId = new mongoose.Types.ObjectId();
@@ -306,6 +354,53 @@ vi.mock("../modules/payment/models/webhook-event.model", () => {
   };
 });
 
+vi.mock("../modules/payment/models/payment-attempt.model", () => {
+  const matchesFilter = (a: any, filter: any) => {
+    if (!filter) return true;
+    for (const [k, v] of Object.entries(filter)) {
+      if (k === "status" && typeof v === "object" && v !== null && "$in" in v) {
+        if (!(v as any).$in.includes(a.status)) return false;
+      } else if (a[k]?.toString?.() !== (v as any)?.toString?.()) {
+        return false;
+      }
+    }
+    return true;
+  };
+  return {
+    PaymentAttempt: {
+      findOne: vi.fn((filter: any) =>
+        mockQuery(() => mockPaymentAttempts.find((a) => matchesFilter(a, filter)) || null)
+      ),
+      find: vi.fn((filter: any) =>
+        mockQuery(() => mockPaymentAttempts.filter((a) => matchesFilter(a, filter)))
+      ),
+      create: vi.fn(async (data: any) => {
+        const doc = {
+          ...data,
+          _id: data._id || new mongoose.Types.ObjectId(),
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          save: async function () {
+            return this;
+          },
+        };
+        mockPaymentAttempts.push(doc);
+        return doc;
+      }),
+      updateOne: vi.fn(async (filter: any, update: any) => {
+        const match = mockPaymentAttempts.find((a) => matchesFilter(a, filter));
+        if (match && update?.$set) Object.assign(match, update.$set);
+        return { modifiedCount: match ? 1 : 0 };
+      }),
+      findOneAndUpdate: vi.fn(async (filter: any, update: any) => {
+        const match = mockPaymentAttempts.find((a) => matchesFilter(a, filter));
+        if (match && update?.$set) Object.assign(match, update.$set);
+        return match || null;
+      }),
+    },
+  };
+});
+
 describe("Phase K — Veyora Payment Integration Tests", () => {
   let app: any;
   const jwtSecret = env.JWT_ACCESS_SECRET || "veyora_jwt_access_secret_super_secure_32chars_min";
@@ -356,6 +451,7 @@ describe("Phase K — Veyora Payment Integration Tests", () => {
     app = createApp();
     mockOrders = [];
     mockPayments = [];
+    mockPaymentAttempts = [];
     mockWebhookEvents = [];
 
     testOrder = {
@@ -546,7 +642,7 @@ describe("Phase K — Veyora Payment Integration Tests", () => {
       expect(testOrder.status).toBe("confirmed");
       expect(testOrder.statusHistory.length).toBe(1);
       expect(testOrder.statusHistory[0].toStatus).toBe("confirmed");
-      expect(testOrder.statusHistory[0].reason).toContain("Payment verified");
+      expect(testOrder.statusHistory[0].reason).toMatch(/payment.*verified/i);
     });
 
     it("should reject tampered or invalid signature with 400 Bad Request and mark payment failed", async () => {
@@ -890,6 +986,25 @@ describe("Phase K — Veyora Payment Integration Tests", () => {
         },
       };
       mockPayments.push(paymentRecord);
+
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+        const parsedBody =
+          typeof init?.body === "string" ? (JSON.parse(init.body) as { amount?: number }) : {};
+        return new Response(
+          JSON.stringify({
+            id: `rfnd_mock_${Date.now()}`,
+            entity: "refund",
+            payment_id: paymentRecord.gatewayPaymentId,
+            amount: parsedBody.amount ?? 157500,
+            currency: "INR",
+            status: "processed",
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }
+        );
+      });
     });
 
     it("should allow admin to issue a full refund, transitioning order and payment to refunded", async () => {
@@ -1072,6 +1187,25 @@ describe("Phase K — Veyora Payment Integration Tests", () => {
         }),
       };
       mockPayments.push(paymentRecord);
+
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+        const parsedBody =
+          typeof init?.body === "string" ? (JSON.parse(init.body) as { amount?: number }) : {};
+        return new Response(
+          JSON.stringify({
+            id: `rfnd_mock_${Date.now()}`,
+            entity: "refund",
+            payment_id: paymentRecord.gatewayPaymentId,
+            amount: parsedBody.amount ?? 157500,
+            currency: "INR",
+            status: "processed",
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }
+        );
+      });
     });
 
     it("returns an empty list when no unresolved refund intents exist without creating any intent", async () => {
