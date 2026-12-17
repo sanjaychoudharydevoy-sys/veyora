@@ -26,10 +26,7 @@ export function FooterLinks({ className }: FooterLinksProps) {
   return (
     <nav
       aria-label="Footer navigation"
-      className={cn(
-        "grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-4",
-        className
-      )}
+      className={cn("grid grid-cols-1 gap-2 md:grid-cols-2 md:gap-6 lg:grid-cols-4", className)}
     >
       {footerLinkColumns.map((column) => (
         <FooterColumn
@@ -71,7 +68,7 @@ function FooterColumn({ id, title, links, open, onToggle }: FooterColumnProps) {
         type="button"
         id={`${id}-footer-heading`}
         onClick={onToggle}
-        className="flex w-full items-center justify-between py-2 text-left text-xs font-semibold uppercase tracking-[0.14em] text-foreground md:pointer-events-none"
+        className="flex min-h-11 w-full items-center justify-between py-2.5 text-left text-xs font-semibold uppercase tracking-[0.14em] text-foreground md:min-h-0 md:py-1.5 md:pointer-events-none"
         aria-expanded={open}
         aria-controls={`${id}-footer-links`}
       >
