@@ -49,7 +49,7 @@ export function WishlistButton({
         "group/wishlist rounded-full transition-all duration-200 ease-out active:scale-95",
         isOverlay
           ? cn(
-              "h-8 w-8 border border-border bg-background/90 backdrop-blur-md hover:scale-105 hover:border-foreground/30 hover:bg-accent",
+              "relative h-8 w-8 border border-border bg-background/90 backdrop-blur-md hover:scale-105 hover:border-foreground/30 hover:bg-accent after:absolute after:-inset-1.5",
               active ? "text-red-600 hover:text-red-600" : "text-foreground hover:text-red-600"
             )
           : cn(
