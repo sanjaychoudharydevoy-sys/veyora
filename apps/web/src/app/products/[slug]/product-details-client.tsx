@@ -159,7 +159,7 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
   };
 
   return (
-    <div className="bg-background pb-24 md:pb-16">
+    <div className="bg-background pb-36 md:pb-16">
       <Container size="xl" className="py-6 sm:py-8">
         {/* Breadcrumb */}
         <nav
@@ -224,7 +224,7 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
               </div>
 
               {/* Title */}
-              <h1 className="font-heading text-2xl font-bold tracking-tight text-foreground sm:text-3xl lg:text-[34px] lg:leading-[1.15]">
+              <h1 className="font-heading text-[26px] font-bold tracking-tight text-foreground sm:text-3xl lg:text-[34px] lg:leading-[1.15]">
                 {product.title}
               </h1>
 
@@ -298,7 +298,7 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
             ) : null}
 
             {/* Stock & SKU */}
-            <div className="flex items-center justify-between border-y border-border/60 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-y border-border/60 py-3">
               <StockBadge
                 stock={currentStock}
                 trackQuantity={product.trackQuantity}
@@ -378,7 +378,7 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
             </div>
 
             {/* Trust Highlights */}
-            <div className="grid grid-cols-3 gap-2 rounded-2xl border border-border/60 bg-card/60 p-4">
+            <div className="grid grid-cols-3 gap-2 rounded-2xl border border-border/60 bg-card/60 p-3 sm:gap-3 sm:p-4">
               {[
                 { icon: Truck, title: "Fast Delivery", text: "Pan-India shipping" },
                 { icon: RotateCcw, title: "Easy Returns", text: "7-day exchange" },
@@ -469,14 +469,14 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
               <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
                 CURATED FOR YOU
               </p>
-              <h2 className="mt-1.5 font-heading text-2xl font-bold tracking-tight text-foreground sm:text-3xl">
+              <h2 className="mt-1.5 font-heading text-[18px] font-semibold tracking-tight text-foreground sm:text-[26px] lg:text-3xl">
                 You May Also Like
               </h2>
             </div>
             {categorySlug ? (
               <Link
                 href={`/category/${categorySlug}`}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-foreground hover:text-primary transition-colors"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-semibold text-foreground hover:text-primary transition-colors"
               >
                 Explore {categoryName}
                 <ArrowRight className="h-3.5 w-3.5" />
@@ -487,7 +487,7 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
           {relatedLoading ? (
             <ProductGridSkeleton count={4} columns={4} />
           ) : relatedProducts.length > 0 ? (
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-5 md:grid-cols-3 lg:grid-cols-4 lg:gap-6">
               {relatedProducts.slice(0, 4).map((related) => (
                 <ProductCard key={related.id} product={related} categoryName={categoryName} />
               ))}

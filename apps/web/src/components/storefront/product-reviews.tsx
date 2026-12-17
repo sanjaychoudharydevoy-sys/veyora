@@ -284,7 +284,7 @@ export function ProductReviews({ productId, productTitle }: ProductReviewsProps)
         {/* Filter & Sorting Controls */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border/60 pb-4">
           <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0">
-            <span className="text-xs text-muted-foreground font-medium mr-1">Sort:</span>
+            <span className="shrink-0 text-xs text-muted-foreground font-medium mr-1">Sort:</span>
             {[
               { id: "newest", label: "Most Recent" },
               { id: "highest", label: "Highest Rated" },
@@ -297,7 +297,7 @@ export function ProductReviews({ productId, productTitle }: ProductReviewsProps)
                   setSortBy(option.id as "newest" | "highest" | "lowest" | "most_helpful");
                   setPage(1);
                 }}
-                className={`text-xs px-3 py-1.5 rounded-full font-medium transition-colors ${
+                className={`shrink-0 whitespace-nowrap text-xs px-3 py-1.5 rounded-full font-medium transition-colors ${
                   sortBy === option.id
                     ? "bg-foreground text-background shadow-xs font-semibold"
                     : "bg-muted/50 text-muted-foreground hover:bg-muted"

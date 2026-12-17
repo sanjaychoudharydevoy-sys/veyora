@@ -81,7 +81,7 @@ export function ProductGallery({
       )}
 
       <div
-        className="order-1 relative aspect-4/5 w-full overflow-hidden rounded-md border border-border bg-muted/30 lg:order-2"
+        className="group order-1 relative aspect-4/5 w-full overflow-hidden rounded-md border border-border bg-muted/30 lg:order-2"
         role="region"
         aria-roledescription="carousel"
         aria-label="Product image gallery"
@@ -105,7 +105,7 @@ export function ProductGallery({
             alt={currentImage.alt || title}
             fill
             priority
-            className="object-cover object-center"
+            className="object-cover object-top"
             sizes="(max-width: 1024px) 100vw, 44vw"
           />
         ) : (
@@ -132,7 +132,7 @@ export function ProductGallery({
               variant="ghost"
               size="icon"
               onClick={handlePrev}
-              className="absolute left-3 top-1/2 -translate-y-1/2 h-9 w-9 rounded-full bg-background/80 backdrop-blur-md opacity-0 group-hover:opacity-100 transition-opacity shadow-sm hover:bg-background"
+              className="absolute left-3 top-1/2 -translate-y-1/2 h-9 w-9 rounded-full bg-background/85 backdrop-blur-md opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity shadow-sm hover:bg-background"
               aria-label="Previous image"
             >
               <ChevronLeft className="h-4 w-4" />
@@ -142,7 +142,7 @@ export function ProductGallery({
               variant="ghost"
               size="icon"
               onClick={handleNext}
-              className="absolute right-3 top-1/2 -translate-y-1/2 h-9 w-9 rounded-full bg-background/80 backdrop-blur-md opacity-0 group-hover:opacity-100 transition-opacity shadow-sm hover:bg-background"
+              className="absolute right-3 top-1/2 -translate-y-1/2 h-9 w-9 rounded-full bg-background/85 backdrop-blur-md opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity shadow-sm hover:bg-background"
               aria-label="Next image"
             >
               <ChevronRight className="h-4 w-4" />
@@ -159,7 +159,7 @@ export function ProductGallery({
       </div>
 
       <Dialog open={zoomOpen} onOpenChange={setZoomOpen}>
-        <DialogContent className="h-[90vh] max-w-5xl overflow-hidden p-2 sm:p-3">
+        <DialogContent className="h-[85dvh] sm:h-[90vh] max-w-5xl overflow-hidden p-2 sm:p-3">
           <DialogTitle className="sr-only">{title} image viewer</DialogTitle>
           <DialogDescription className="sr-only">
             Full-size product image viewer with previous and next controls.
