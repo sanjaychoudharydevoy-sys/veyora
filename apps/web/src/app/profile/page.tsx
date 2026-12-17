@@ -70,9 +70,9 @@ function ProfileContent() {
   }
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-6 sm:space-y-8">
       {/* Top Banner & Avatar Header */}
-      <div className="rounded-3xl border border-border/70 bg-linear-to-r from-card via-card to-muted/20 p-6 sm:p-8 shadow-xs">
+      <div className="rounded-3xl border border-border bg-linear-to-r from-card via-card to-muted/20 p-5 sm:p-8">
         <ProfileAvatar
           avatar={profile.avatar}
           firstName={profile.firstName}
@@ -81,12 +81,12 @@ function ProfileContent() {
       </div>
 
       {/* Main Grid: Form & Meta Cards */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        <div className="lg:col-span-2">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 lg:gap-8">
+        <div className="lg:col-span-2 min-w-0">
           <ProfileForm profile={profile} />
         </div>
 
-        <div className="space-y-6">
+        <div className="space-y-6 min-w-0">
           <ProfileCompletionCard completion={profile.profileCompletion} />
           <AccountInfoCard profile={profile} />
         </div>
@@ -98,10 +98,10 @@ function ProfileContent() {
 export default function ProfilePage() {
   return (
     <ProtectedRoute>
-      <div className="min-h-screen bg-background py-10 sm:py-14">
-        <Container size="xl" className="space-y-8">
+      <div className="min-h-screen bg-background py-8 sm:py-12">
+        <Container size="xl" className="space-y-6 sm:space-y-8">
           {/* Breadcrumb / Top Title */}
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               <Link href="/" className="hover:text-foreground transition-colors">
                 Home
@@ -109,12 +109,12 @@ export default function ProfilePage() {
               <span>/</span>
               <span className="text-foreground font-medium">My Profile</span>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-foreground flex items-center gap-2.5">
-              <User className="h-6 w-6 text-primary" />
-              Patron Profile &amp; Preferences
+            <h1 className="text-xl sm:text-3xl font-extrabold tracking-tight text-foreground flex items-center gap-2 sm:gap-2.5">
+              <User className="h-5 w-5 sm:h-6 sm:w-6 shrink-0 text-primary" />
+              <span>My Profile</span>
             </h1>
             <p className="text-xs sm:text-sm text-muted-foreground">
-              Manage your personal information, delivery contact details, and sartorial profile.
+              Manage your personal details and delivery preferences.
             </p>
           </div>
 

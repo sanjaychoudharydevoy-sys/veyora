@@ -77,7 +77,7 @@ export function CustomerGrowthChart({ data, isLoading }: CustomerGrowthChartProp
               if (active && payload && payload.length && payload[0]) {
                 const count = payload[0].value;
                 return (
-                  <div className="rounded-xl border border-border/80 bg-background/95 p-2.5 shadow-lg backdrop-blur-md">
+                  <div className="rounded-xl border border-border/80 bg-background/95 p-2.5 backdrop-blur-md">
                     <div className="text-xs font-semibold text-muted-foreground">{label}</div>
                     <div className="mt-1 flex items-center gap-2 text-xs font-bold text-foreground">
                       <span>New Clients:</span>

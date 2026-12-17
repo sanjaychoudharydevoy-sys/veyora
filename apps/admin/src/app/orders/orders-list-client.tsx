@@ -468,7 +468,7 @@ export function OrdersListClient() {
         </div>
 
         {/* Orders Table */}
-        <div className="rounded-2xl border border-border/70 bg-card overflow-hidden shadow-xs">
+        <div className="rounded-2xl border border-border/70 bg-card overflow-hidden">
           <Table>
             <TableHeader className="bg-muted/40">
               <TableRow>
@@ -609,7 +609,7 @@ export function OrdersListClient() {
 
           {/* Pagination Footer */}
           {total > 20 && (
-            <div className="flex items-center justify-between p-4 border-t border-border/70 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center justify-between gap-2 p-4 border-t border-border/70 text-xs text-muted-foreground">
               <span>
                 Showing {orders.length} of {total} orders
               </span>

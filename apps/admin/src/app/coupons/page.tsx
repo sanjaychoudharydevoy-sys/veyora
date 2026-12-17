@@ -314,8 +314,8 @@ export default function AdminCouponsPage() {
         </div>
 
         {/* KPI Summary Cards */}
-        <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">
-          <Card className="border border-border/40 shadow-xs bg-card">
+        <div className="grid gap-3 sm:gap-4 grid-cols-2 lg:grid-cols-4">
+          <Card className="border border-border/40 bg-card">
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
               <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
                 Total Codes
@@ -328,7 +328,7 @@ export default function AdminCouponsPage() {
             </CardContent>
           </Card>
 
-          <Card className="border border-border/40 shadow-xs bg-card">
+          <Card className="border border-border/40 bg-card">
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
               <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
                 Active Campaigns
@@ -343,7 +343,7 @@ export default function AdminCouponsPage() {
             </CardContent>
           </Card>
 
-          <Card className="border border-border/40 shadow-xs bg-card">
+          <Card className="border border-border/40 bg-card">
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
               <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
                 Total Redemptions
@@ -356,7 +356,7 @@ export default function AdminCouponsPage() {
             </CardContent>
           </Card>
 
-          <Card className="border border-border/40 shadow-xs bg-card">
+          <Card className="border border-border/40 bg-card">
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
               <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
                 Discount Conceded
@@ -602,7 +602,7 @@ export default function AdminCouponsPage() {
             </DialogHeader>
 
             <div className="grid gap-4 py-4">
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <Label htmlFor="code">Privilege Code *</Label>
                   <Input
@@ -641,7 +641,7 @@ export default function AdminCouponsPage() {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <Label htmlFor="discountValue">
                     {formDiscountType === "percentage"
@@ -685,7 +685,7 @@ export default function AdminCouponsPage() {
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <Label htmlFor="usageLimit">Global Usage Limit (Optional)</Label>
                   <Input
@@ -709,7 +709,7 @@ export default function AdminCouponsPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <Label htmlFor="startDate">Start Date (Optional)</Label>
                   <Input
@@ -783,7 +783,7 @@ export default function AdminCouponsPage() {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <Label htmlFor="editDiscountType">Discount Type</Label>
                   <Select
@@ -812,7 +812,7 @@ export default function AdminCouponsPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <Label htmlFor="editMinOrderAmount">Minimum Spend (₹)</Label>
                   <Input
@@ -836,7 +836,7 @@ export default function AdminCouponsPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <Label htmlFor="editUsageLimit">Global Usage Limit</Label>
                   <Input
@@ -860,7 +860,7 @@ export default function AdminCouponsPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <Label htmlFor="editStartDate">Start Date</Label>
                   <Input

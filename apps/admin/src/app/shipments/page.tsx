@@ -350,28 +350,28 @@ export default function AdminShipmentsPage() {
 
         {/* Metric Cards */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <div className="rounded-xl border bg-card p-4 shadow-sm">
+          <div className="rounded-xl border bg-card p-4">
             <div className="flex items-center gap-2 text-muted-foreground text-xs uppercase tracking-wider font-medium">
               <Boxes className="h-4 w-4" />
               Total Shipments
             </div>
             <div className="text-2xl font-bold mt-2">{totalCount}</div>
           </div>
-          <div className="rounded-xl border bg-card p-4 shadow-sm">
+          <div className="rounded-xl border bg-card p-4">
             <div className="flex items-center gap-2 text-cyan-600 dark:text-cyan-400 text-xs uppercase tracking-wider font-medium">
               <Truck className="h-4 w-4" />
               In Transit
             </div>
             <div className="text-2xl font-bold mt-2">{inTransitCount}</div>
           </div>
-          <div className="rounded-xl border bg-card p-4 shadow-sm">
+          <div className="rounded-xl border bg-card p-4">
             <div className="flex items-center gap-2 text-purple-600 dark:text-purple-400 text-xs uppercase tracking-wider font-medium">
               <MapPin className="h-4 w-4" />
               Out for Delivery
             </div>
             <div className="text-2xl font-bold mt-2">{outForDeliveryCount}</div>
           </div>
-          <div className="rounded-xl border bg-card p-4 shadow-sm">
+          <div className="rounded-xl border bg-card p-4">
             <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400 text-xs uppercase tracking-wider font-medium">
               <CheckCircle2 className="h-4 w-4" />
               Delivered
@@ -569,7 +569,7 @@ export default function AdminShipmentsPage() {
 
           {/* Pagination */}
           {pagination.pages > 1 && (
-            <div className="flex items-center justify-between px-4 py-3 border-t bg-muted/10 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-t bg-muted/10 text-xs">
               <span className="text-muted-foreground">
                 Showing page {pagination.page} of {pagination.pages} ({pagination.total} shipments)
               </span>
@@ -901,7 +901,7 @@ export default function AdminShipmentsPage() {
               Mark order as physically dispatched (`shipped`) immediately & commit reserved stock
             </label>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <Label className="text-xs font-medium">Carrier</Label>
                 <Select value={selectedCarrier} onValueChange={(val) => setSelectedCarrier(val)}>

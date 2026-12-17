@@ -79,7 +79,7 @@ export default async function CollectionsPage() {
               <Sparkles className="h-3.5 w-3.5" />
               <span>Seasonal Lookbooks</span>
             </div>
-            <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight text-foreground">
+            <h1 className="font-heading text-2xl sm:text-4xl lg:text-5xl font-semibold tracking-tight text-foreground">
               Curated Collections
             </h1>
             <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">
@@ -105,21 +105,21 @@ export default async function CollectionsPage() {
               />
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6 lg:gap-8">
               {collections.map((c) => (
                 <Link
                   key={c.id}
                   href={`/collections/${c.slug}`}
-                  className="group relative flex flex-col overflow-hidden rounded-3xl border border-border/60 bg-card hover:border-primary/40 transition-all duration-300 hover:shadow-xl hover:-translate-y-1"
+                  className="group relative flex flex-col overflow-hidden rounded-xl border border-border bg-card hover:border-foreground/30 transition-colors duration-200"
                 >
-                  <div className="relative aspect-4/5 w-full overflow-hidden bg-muted/30">
+                  <div className="relative aspect-[16/10] w-full overflow-hidden bg-muted/30">
                     {c.image ? (
                       <OptimizedImage
                         src={c.image}
                         alt={c.name}
                         fill
-                        className="object-cover object-center transition-transform duration-700 ease-out group-hover:scale-105"
-                        sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
+                        className="object-cover object-top transition-transform duration-700 ease-out group-hover:scale-105"
+                        sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
                       />
                     ) : (
                       <div className="flex h-full w-full items-center justify-center bg-linear-to-br from-muted/60 to-muted">
@@ -128,30 +128,30 @@ export default async function CollectionsPage() {
                         </span>
                       </div>
                     )}
-                    <div className="absolute inset-0 bg-linear-to-t from-black/70 via-black/20 to-transparent" />
-                    <div className="absolute bottom-5 left-5 right-5 text-white space-y-1.5">
+                    <div className="absolute inset-0 bg-linear-to-t from-black/75 via-black/20 to-transparent" />
+                    <div className="absolute bottom-4 left-4 right-4 sm:bottom-5 sm:left-5 sm:right-5 text-white space-y-1">
                       {c.tagline && (
-                        <span className="text-[11px] font-semibold uppercase tracking-wider text-white/80 block">
+                        <span className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-white/85 block">
                           {c.tagline}
                         </span>
                       )}
-                      <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-white flex items-center justify-between">
-                        <span>{c.name}</span>
-                        <ArrowUpRight className="h-4 w-4 opacity-0 -translate-x-2 translate-y-2 group-hover:opacity-100 group-hover:translate-x-0 group-hover:translate-y-0 transition-all duration-300" />
+                      <h2 className="font-heading text-lg sm:text-xl font-semibold tracking-tight text-white flex items-center justify-between gap-2">
+                        <span className="truncate">{c.name}</span>
+                        <ArrowUpRight className="h-4 w-4 shrink-0 opacity-75 group-hover:opacity-100 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all duration-200" />
                       </h2>
                     </div>
                   </div>
-                  {c.description && (
-                    <div className="p-5 flex-1 flex flex-col justify-between">
+                  <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between gap-3">
+                    {c.description ? (
                       <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed">
                         {c.description}
                       </p>
-                      <div className="mt-4 pt-3 border-t border-border/40 flex items-center justify-between text-xs font-semibold text-primary">
-                        <span>View Ensembles</span>
-                        <ArrowRight className="h-3.5 w-3.5 group-hover:translate-x-1 transition-transform" />
-                      </div>
+                    ) : null}
+                    <div className="pt-3 border-t border-border/50 flex items-center justify-between text-xs font-semibold text-foreground group-hover:text-primary transition-colors">
+                      <span>Explore Collection</span>
+                      <ArrowRight className="h-3.5 w-3.5 group-hover:translate-x-1 transition-transform" />
                     </div>
-                  )}
+                  </div>
                 </Link>
               ))}
             </div>

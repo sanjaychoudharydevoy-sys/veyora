@@ -67,7 +67,7 @@ export function OrderStatusChart({ data, isLoading }: OrderStatusChartProps) {
                 if (active && payload && payload.length && payload[0]) {
                   const p = payload[0].payload as OrderStatusDistribution;
                   return (
-                    <div className="rounded-xl border border-border/80 bg-background/95 p-2.5 shadow-lg backdrop-blur-md">
+                    <div className="rounded-xl border border-border/80 bg-background/95 p-2.5 backdrop-blur-md">
                       <div className="flex items-center gap-2">
                         <span
                           className="h-2 w-2 rounded-full"

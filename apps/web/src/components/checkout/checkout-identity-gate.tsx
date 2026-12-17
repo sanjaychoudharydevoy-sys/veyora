@@ -55,7 +55,7 @@ export function CheckoutIdentityGate({
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-6">
           {/* 1. Returning Customer */}
-          <div className="flex flex-col justify-between rounded-2xl border border-border bg-card p-6 shadow-xs space-y-5">
+          <div className="flex flex-col justify-between rounded-2xl border border-border bg-card p-6 space-y-5">
             <div className="space-y-3">
               <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary">
                 <LogIn className="h-5 w-5" />
@@ -80,7 +80,7 @@ export function CheckoutIdentityGate({
           </div>
 
           {/* 2. New Customer */}
-          <div className="flex flex-col justify-between rounded-2xl border border-border bg-card p-6 shadow-xs space-y-5">
+          <div className="flex flex-col justify-between rounded-2xl border border-border bg-card p-6 space-y-5">
             <div className="space-y-3">
               <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-muted text-foreground">
                 <UserPlus className="h-5 w-5" />
@@ -109,7 +109,7 @@ export function CheckoutIdentityGate({
           </div>
 
           {/* 3. Guest Checkout */}
-          <div className="flex flex-col justify-between rounded-2xl border border-border bg-card p-6 shadow-xs space-y-5">
+          <div className="flex flex-col justify-between rounded-2xl border border-border bg-card p-6 space-y-5">
             <div className="space-y-3">
               <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-muted text-foreground">
                 <UserCheck className="h-5 w-5" />

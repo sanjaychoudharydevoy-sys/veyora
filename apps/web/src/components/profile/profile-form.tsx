@@ -75,7 +75,7 @@ export function ProfileForm({ profile }: ProfileFormProps) {
   return (
     <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
       {/* Personal Details Section */}
-      <Card className="rounded-2xl border-border/80 shadow-xs">
+      <Card className="rounded-2xl border border-border">
         <CardHeader className="pb-4">
           <CardTitle className="text-base font-bold">Personal Information</CardTitle>
           <CardDescription className="text-xs">
@@ -201,7 +201,7 @@ export function ProfileForm({ profile }: ProfileFormProps) {
       </Card>
 
       {/* Contact & Security Information */}
-      <Card className="rounded-2xl border-border/80 shadow-xs">
+      <Card className="rounded-2xl border border-border">
         <CardHeader className="pb-4">
           <CardTitle className="text-base font-bold">Contact Details</CardTitle>
           <CardDescription className="text-xs">
@@ -240,14 +240,14 @@ export function ProfileForm({ profile }: ProfileFormProps) {
       </Card>
 
       {/* Actions */}
-      <div className="flex items-center justify-end gap-3 pt-2">
+      <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5 sm:gap-3 pt-2">
         <Button
           type="button"
           variant="outline"
           size="sm"
           onClick={() => reset(defaultValues)}
           disabled={!isDirty || isSubmitting}
-          className="text-xs h-9 rounded-xl cursor-pointer"
+          className="w-full sm:w-auto text-xs h-10 sm:h-9 rounded-xl cursor-pointer"
         >
           <RotateCcw className="h-3.5 w-3.5 mr-1.5" />
           Reset Changes
@@ -257,7 +257,7 @@ export function ProfileForm({ profile }: ProfileFormProps) {
           type="submit"
           size="sm"
           disabled={!isDirty || isSubmitting}
-          className="text-xs h-9 rounded-xl px-5 cursor-pointer shadow-xs"
+          className="w-full sm:w-auto text-xs h-10 sm:h-9 rounded-xl px-5 cursor-pointer"
         >
           {isSubmitting ? (
             <>

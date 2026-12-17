@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Container } from "@/components/ui/container";
 import { ProductGrid } from "@/components/storefront/product-grid";
 import { Category } from "@veyora/types";
@@ -23,6 +24,7 @@ interface CategoryClientProps {
 }
 
 export function CategoryClient({ initialCategory }: CategoryClientProps) {
+  const router = useRouter();
   const { data: allCategories = [] } = useCategories();
   const [sortBy, setSortBy] = React.useState<"newest" | "price_asc" | "price_desc">("newest");
   const [inStockOnly, setInStockOnly] = React.useState(false);
@@ -65,37 +67,46 @@ export function CategoryClient({ initialCategory }: CategoryClientProps) {
           <span className="font-semibold text-foreground">{initialCategory.name}</span>
         </nav>
 
-        {/* Category Hero Banner */}
-        <div className="relative overflow-hidden rounded-3xl border border-border/60 bg-linear-to-r from-muted/60 via-card to-card p-5 sm:p-8 lg:p-12 shadow-xs">
-          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-6">
-            <div className="max-w-2xl space-y-3 sm:space-y-4">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-primary sm:text-xs">
-                Category Collection
-              </span>
-              <h1 className="text-[26px] sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-foreground">
-                {initialCategory.name}
-              </h1>
-              <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">
-                {initialCategory.description ||
-                  "Discover curated ethnic styles and heritage craftsmanship."}
-              </p>
-            </div>
-            {initialCategory.image ? (
-              <div className="relative h-36 w-36 sm:h-44 sm:w-44 shrink-0 overflow-hidden rounded-2xl border border-border/70 bg-muted shadow-sm">
-                <OptimizedImage
-                  src={initialCategory.image}
-                  alt={initialCategory.name}
-                  fill
-                  sizes="176px"
-                  className="object-cover object-top"
-                />
-              </div>
-            ) : null}
+        {/* Category Hero Banner (Split Editorial Stage matching Collections) */}
+        <div
+          className={`overflow-hidden rounded-2xl border border-border bg-card ${
+            initialCategory.image
+              ? "grid grid-cols-1 lg:grid-cols-12 items-stretch"
+              : "p-6 sm:p-10 lg:p-12"
+          }`}
+        >
+          <div
+            className={`flex flex-col justify-center space-y-3 sm:space-y-4 ${
+              initialCategory.image ? "lg:col-span-7 p-5 sm:p-8 lg:p-12" : "max-w-2xl"
+            }`}
+          >
+            <span className="inline-flex w-fit items-center rounded-md border border-border bg-muted/50 px-3 py-1 text-[11px] font-semibold uppercase tracking-widest text-foreground">
+              Category Collection
+            </span>
+            <h1 className="font-heading text-2xl sm:text-4xl lg:text-5xl font-semibold tracking-tight leading-tight text-foreground">
+              {initialCategory.name}
+            </h1>
+            <p className="text-xs sm:text-base text-muted-foreground leading-relaxed max-w-xl">
+              {initialCategory.description ||
+                "Discover curated ethnic styles and heritage craftsmanship."}
+            </p>
           </div>
+          {initialCategory.image ? (
+            <div className="relative aspect-[16/10] lg:aspect-auto lg:col-span-5 lg:min-h-[280px] overflow-hidden border-t lg:border-t-0 lg:border-l border-border bg-muted/30">
+              <OptimizedImage
+                src={initialCategory.image}
+                alt={initialCategory.name}
+                fill
+                priority
+                sizes="(max-width: 1024px) 100vw, 42vw"
+                className="object-cover object-top"
+              />
+            </div>
+          ) : null}
         </div>
 
-        {/* Department Quick Navigation Pills */}
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+        {/* Department Quick Navigation Pills (Mobile only; Desktop uses Select in toolbar) */}
+        <div className="flex md:hidden items-center gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <Button asChild variant="outline" size="sm" className="shrink-0 rounded-full text-xs">
             <Link href="/shop" className="inline-flex items-center gap-1.5">
               <ArrowLeft className="h-3 w-3" />
@@ -138,10 +149,30 @@ export function CategoryClient({ initialCategory }: CategoryClientProps) {
             </div>
 
             <Select
+              value={initialCategory.slug}
+              onValueChange={(slug) => router.push(slug === "all" ? "/shop" : `/category/${slug}`)}
+            >
+              <SelectTrigger
+                aria-label="Select category"
+                className="hidden md:flex w-[190px] rounded-lg text-xs font-medium border-border/60"
+              >
+                <SelectValue placeholder="All Categories" />
+              </SelectTrigger>
+              <SelectContent align="end">
+                <SelectItem value="all">All Categories</SelectItem>
+                {allCategories.map((c) => (
+                  <SelectItem key={c.id} value={c.slug}>
+                    {c.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <Select
               value={sortBy}
               onValueChange={(val: "newest" | "price_asc" | "price_desc") => setSortBy(val)}
             >
-              <SelectTrigger className="w-[155px] sm:w-44 rounded-xl text-xs font-medium border-border/60">
+              <SelectTrigger className="w-[155px] sm:w-44 rounded-lg text-xs font-medium border-border/60">
                 <SelectValue placeholder="Sort order" />
               </SelectTrigger>
               <SelectContent align="end">

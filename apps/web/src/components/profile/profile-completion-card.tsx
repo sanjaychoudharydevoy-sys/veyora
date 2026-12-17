@@ -14,7 +14,7 @@ export function ProfileCompletionCard({ completion }: ProfileCompletionCardProps
   const percentage = completion.percentage;
 
   return (
-    <Card className="rounded-2xl border-border/80 shadow-xs bg-linear-to-br from-card to-muted/20">
+    <Card className="rounded-2xl border border-border bg-linear-to-br from-card to-muted/20">
       <CardHeader className="pb-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">

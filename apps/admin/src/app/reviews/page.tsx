@@ -174,8 +174,8 @@ export default function AdminReviewsPage() {
       }
     >
       {/* 1. KPI Metric Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-6">
-        <div className="rounded-2xl border border-border/80 bg-card p-4 shadow-sm">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4 mb-6">
+        <div className="rounded-2xl border border-border/80 bg-card p-4">
           <div className="flex items-center justify-between text-muted-foreground mb-2">
             <span className="text-xs font-medium uppercase tracking-wider">Total Feedback</span>
             <MessageSquare className="h-4 w-4" />
@@ -185,7 +185,7 @@ export default function AdminReviewsPage() {
         </div>
 
         <div
-          className={`rounded-2xl border bg-card p-4 shadow-sm ${stats.pendingCount > 0 ? "border-amber-500/40 bg-amber-500/[0.02]" : "border-border/80"}`}
+          className={`rounded-2xl border bg-card p-4 ${stats.pendingCount > 0 ? "border-amber-500/40 bg-amber-500/[0.02]" : "border-border/80"}`}
         >
           <div className="flex items-center justify-between text-muted-foreground mb-2">
             <span className="text-xs font-medium uppercase tracking-wider text-amber-500">
@@ -201,7 +201,7 @@ export default function AdminReviewsPage() {
           </p>
         </div>
 
-        <div className="rounded-2xl border border-border/80 bg-card p-4 shadow-sm">
+        <div className="rounded-2xl border border-border/80 bg-card p-4">
           <div className="flex items-center justify-between text-muted-foreground mb-2">
             <span className="text-xs font-medium uppercase tracking-wider text-emerald-600">
               Approved
@@ -214,7 +214,7 @@ export default function AdminReviewsPage() {
           <p className="text-[11px] text-muted-foreground mt-1">Publicly displayed on storefront</p>
         </div>
 
-        <div className="rounded-2xl border border-border/80 bg-card p-4 shadow-sm">
+        <div className="rounded-2xl border border-border/80 bg-card p-4">
           <div className="flex items-center justify-between text-muted-foreground mb-2">
             <span className="text-xs font-medium uppercase tracking-wider text-rose-500">
               Rejected
@@ -227,7 +227,7 @@ export default function AdminReviewsPage() {
           <p className="text-[11px] text-muted-foreground mt-1">Flagged / Guideline violations</p>
         </div>
 
-        <div className="rounded-2xl border border-border/80 bg-card p-4 shadow-sm">
+        <div className="rounded-2xl border border-border/80 bg-card p-4">
           <div className="flex items-center justify-between text-muted-foreground mb-2">
             <span className="text-xs font-medium uppercase tracking-wider text-amber-500">
               Avg Rating
@@ -243,7 +243,7 @@ export default function AdminReviewsPage() {
       </div>
 
       {/* 2. Interactive Search & Filter Toolbar */}
-      <div className="rounded-2xl border border-border/80 bg-card p-4 mb-6 shadow-sm space-y-4">
+      <div className="rounded-2xl border border-border/80 bg-card p-4 mb-6 space-y-4">
         <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
           {/* Keyword Search */}
           <div className="relative flex-1 max-w-md">
@@ -277,7 +277,7 @@ export default function AdminReviewsPage() {
                 }}
                 className={`px-2.5 py-1 text-xs rounded-lg font-medium transition-colors ${
                   ratingFilter === opt.val
-                    ? "bg-primary text-primary-foreground shadow-sm"
+                    ? "bg-primary text-primary-foreground"
                     : "bg-muted/60 text-muted-foreground hover:bg-muted"
                 }`}
               >
@@ -304,7 +304,7 @@ export default function AdminReviewsPage() {
               }}
               className={`flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-xl font-medium transition-all ${
                 statusFilter === tab.id
-                  ? "bg-foreground text-background font-semibold shadow-sm"
+                  ? "bg-foreground text-background font-semibold"
                   : "bg-muted/40 text-muted-foreground hover:bg-muted/80 hover:text-foreground"
               }`}
             >
@@ -324,7 +324,7 @@ export default function AdminReviewsPage() {
       </div>
 
       {/* 3. Review Management Table */}
-      <div className="rounded-2xl border border-border/80 bg-card overflow-hidden shadow-sm">
+      <div className="rounded-2xl border border-border/80 bg-card overflow-hidden">
         <Table>
           <TableHeader>
             <TableRow className="text-xs bg-muted/30">

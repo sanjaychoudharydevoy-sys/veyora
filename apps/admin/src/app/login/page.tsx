@@ -76,7 +76,7 @@ function AdminLoginForm() {
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-muted/30 py-12 px-4 sm:px-6 lg:px-8">
-      <Card className="w-full max-w-md shadow-xl border-border">
+      <Card className="w-full max-w-md border-border">
         <CardHeader className="space-y-1 text-center">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 mb-2">
             <Shield className="h-6 w-6 text-primary" />

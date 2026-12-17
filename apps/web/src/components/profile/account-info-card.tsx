@@ -16,13 +16,13 @@ export function AccountInfoCard({ profile }: AccountInfoCardProps) {
     : "Recent";
 
   return (
-    <Card className="rounded-2xl border-border/80 shadow-xs">
+    <Card className="rounded-2xl border border-border">
       <CardHeader className="pb-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle className="text-sm font-bold tracking-tight">Account Overview</CardTitle>
           <Badge
             variant="outline"
-            className="text-[10px] uppercase font-bold tracking-wider bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
+            className="shrink-0 whitespace-nowrap text-[10px] uppercase font-bold tracking-wider bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20"
           >
             {profile.isActive ? "Active Account" : "Suspended"}
           </Badge>
@@ -30,10 +30,10 @@ export function AccountInfoCard({ profile }: AccountInfoCardProps) {
       </CardHeader>
 
       <CardContent className="space-y-3.5 text-xs">
-        <div className="flex items-center justify-between py-1 border-b border-border/40">
-          <span className="text-muted-foreground flex items-center gap-1.5">
-            <Mail className="h-3.5 w-3.5" />
-            Email Verification
+        <div className="flex items-center justify-between gap-2 py-1 border-b border-border/40">
+          <span className="text-muted-foreground flex items-center gap-1.5 min-w-0">
+            <Mail className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Email Verification</span>
           </span>
           {profile.isEmailVerified ? (
             <span className="flex items-center gap-1 font-semibold text-emerald-600 dark:text-emerald-400">

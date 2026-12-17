@@ -28,6 +28,19 @@ export function VariantSelector({
   className,
 }: VariantSelectorProps) {
   const [sizeGuideOpen, setSizeGuideOpen] = React.useState(false);
+  const [sizeUnit, setSizeUnit] = React.useState<"in" | "cm">("in");
+
+  const SIZE_CHART_IN = [
+    { size: "XS", bust: "32", waist: "26", hip: "35", shoulder: "13.5" },
+    { size: "S", bust: "34", waist: "28", hip: "37", shoulder: "14.0" },
+    { size: "M", bust: "36", waist: "30", hip: "39", shoulder: "14.5" },
+    { size: "L", bust: "38", waist: "32", hip: "41", shoulder: "15.0" },
+    { size: "XL", bust: "40", waist: "34", hip: "43", shoulder: "15.5" },
+    { size: "XXL", bust: "42", waist: "36", hip: "45", shoulder: "16.0" },
+  ];
+
+  const formatMeasurement = (valIn: string) =>
+    sizeUnit === "in" ? `${valIn}"` : `${Math.round(Number(valIn) * 2.54)}`;
 
   // Extract distinct colors
   const colors = React.useMemo(() => {
@@ -198,16 +211,89 @@ export function VariantSelector({
                   <span>Size &amp; Fit Guide</span>
                 </Button>
               </DialogTrigger>
-              <DialogContent className="max-w-md rounded-3xl p-5 sm:p-6">
+              <DialogContent className="max-w-lg rounded-2xl border border-border p-5 sm:p-6">
                 <DialogHeader>
-                  <DialogTitle className="text-lg font-bold">Size &amp; Fit Guide</DialogTitle>
-                  <DialogDescription className="text-xs text-muted-foreground">
-                    Brand-specific measurement data is not currently available.
-                  </DialogDescription>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
+                    <div>
+                      <DialogTitle className="font-heading text-lg font-semibold">
+                        Size &amp; Fit Guide
+                      </DialogTitle>
+                      <DialogDescription className="text-xs text-muted-foreground mt-0.5">
+                        Standard Indian garment body measurements. Select your regular size.
+                      </DialogDescription>
+                    </div>
+                    <div
+                      role="group"
+                      aria-label="Measurement unit"
+                      className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5 text-[11px] font-semibold"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setSizeUnit("in")}
+                        className={cn(
+                          "rounded-md px-2.5 py-1 transition-colors",
+                          sizeUnit === "in"
+                            ? "bg-background text-foreground border border-border"
+                            : "text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        Inches
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSizeUnit("cm")}
+                        className={cn(
+                          "rounded-md px-2.5 py-1 transition-colors",
+                          sizeUnit === "cm"
+                            ? "bg-background text-foreground border border-border"
+                            : "text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        cm
+                      </button>
+                    </div>
+                  </div>
                 </DialogHeader>
-                <div className="rounded-md border border-border/70 bg-muted/30 p-4 text-xs text-muted-foreground">
-                  Use the garment label and the available size options before ordering. Measurements
-                  and fit guidance should be confirmed from the product details supplied by Veyora.
+
+                <div className="overflow-x-auto rounded-xl border border-border">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-muted/50 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      <tr>
+                        <th className="px-3 py-2.5">Size</th>
+                        <th className="px-3 py-2.5">Bust</th>
+                        <th className="px-3 py-2.5">Waist</th>
+                        <th className="px-3 py-2.5">Hip</th>
+                        <th className="px-3 py-2.5">Shoulder</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/60 tabular-nums">
+                      {SIZE_CHART_IN.map((row) => {
+                        const isCurrent = selectedVariant?.size?.toUpperCase() === row.size;
+                        return (
+                          <tr
+                            key={row.size}
+                            className={cn(
+                              "transition-colors",
+                              isCurrent
+                                ? "bg-primary/10 font-semibold text-foreground"
+                                : "hover:bg-muted/30"
+                            )}
+                          >
+                            <td className="px-3 py-2 font-semibold">{row.size}</td>
+                            <td className="px-3 py-2">{formatMeasurement(row.bust)}</td>
+                            <td className="px-3 py-2">{formatMeasurement(row.waist)}</td>
+                            <td className="px-3 py-2">{formatMeasurement(row.hip)}</td>
+                            <td className="px-3 py-2">{formatMeasurement(row.shoulder)}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="rounded-lg border border-border bg-muted/30 p-3 text-[11px] text-muted-foreground leading-relaxed">
+                  <strong className="text-foreground">Fit Tip:</strong> If you are between sizes or
+                  prefer a more relaxed ethnic silhouette, we recommend sizing up.
                 </div>
               </DialogContent>
             </Dialog>

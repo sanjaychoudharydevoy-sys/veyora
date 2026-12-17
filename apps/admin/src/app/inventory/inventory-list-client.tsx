@@ -182,7 +182,7 @@ export function InventoryListClient() {
       }
     >
       {/* 1. Summary Metrics */}
-      <div className="grid gap-4 md:grid-cols-5 mb-6">
+      <div className="grid gap-3 sm:gap-4 grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 mb-6">
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-sm font-medium">Tracked SKUs</CardTitle>
@@ -479,7 +479,7 @@ export function InventoryListClient() {
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-2">
                 <label className="text-sm font-medium">Reference ID</label>
                 <Input

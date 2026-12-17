@@ -240,7 +240,7 @@ export default function RolesManagementPage() {
         </div>
 
         <div className="flex items-center gap-3">
-          <Button onClick={handleOpenCreate} className="gap-2 shadow-sm">
+          <Button onClick={handleOpenCreate} className="gap-2">
             <Plus className="h-4 w-4" />
             <span>Create Custom Role</span>
           </Button>
@@ -248,8 +248,8 @@ export default function RolesManagementPage() {
       </div>
 
       {/* Summary KPI Strip */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card className="border-border shadow-sm">
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+        <Card className="border-border">
           <CardContent className="p-4 flex items-center gap-3.5">
             <div className="p-2.5 rounded-xl bg-primary/10 text-primary">
               <ShieldCheck className="h-5 w-5" />
@@ -261,7 +261,7 @@ export default function RolesManagementPage() {
           </CardContent>
         </Card>
 
-        <Card className="border-border shadow-sm">
+        <Card className="border-border">
           <CardContent className="p-4 flex items-center gap-3.5">
             <div className="p-2.5 rounded-xl bg-purple-500/10 text-purple-600 dark:text-purple-400">
               <Key className="h-5 w-5" />
@@ -273,7 +273,7 @@ export default function RolesManagementPage() {
           </CardContent>
         </Card>
 
-        <Card className="border-border shadow-sm">
+        <Card className="border-border">
           <CardContent className="p-4 flex items-center gap-3.5">
             <div className="p-2.5 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
               <Users className="h-5 w-5" />
@@ -287,7 +287,7 @@ export default function RolesManagementPage() {
           </CardContent>
         </Card>
 
-        <Card className="border-border shadow-sm">
+        <Card className="border-border">
           <CardContent className="p-4 flex items-center gap-3.5">
             <div className="p-2.5 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400">
               <Lock className="h-5 w-5" />
@@ -341,7 +341,7 @@ export default function RolesManagementPage() {
             return (
               <Card
                 key={role.id}
-                className="border-border hover:border-primary/50 transition-all flex flex-col justify-between shadow-sm"
+                className="border-border hover:border-primary/50 transition-all flex flex-col justify-between"
               >
                 <CardHeader className="pb-3">
                   <div className="flex items-start justify-between gap-2">

@@ -179,7 +179,7 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
   };
 
   return (
-    <div className="bg-background pb-36 md:pb-16">
+    <div className="bg-background">
       <Container size="xl" className="py-6 sm:py-8">
         {/* Breadcrumb */}
         <nav
@@ -558,17 +558,19 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
           )}
         </section>
         {/* Recently Viewed Products */}
-        <div className="mt-10">
-          <RecentlyViewedSection limit={8} excludeProductId={product.id} />
+        <div className="mt-12 border-t border-border/70 pt-8">
+          <RecentlyViewedSection limit={8} excludeProductId={product.id} contained={false} />
         </div>
       </Container>
 
       {/* Sticky Mobile Purchase Bar (visible when main CTA scrolls out of view) */}
       {showStickyBar && (
-        <div className="fixed inset-x-0 bottom-14 z-30 border-t border-border/70 bg-background/95 px-4 py-2.5 backdrop-blur-md md:hidden">
-          <div className="flex items-center justify-between gap-3">
+        <div className="fixed inset-x-0 bottom-14 z-30 border-t border-border/70 bg-background/95 px-4 py-2 shadow-[0_-4px_16px_-6px_rgba(0,0,0,0.08)] backdrop-blur-md md:hidden">
+          <div className="mx-auto flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-[10px] text-muted-foreground">Total</p>
+              <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground leading-tight">
+                Total
+              </p>
               <div className="flex items-baseline gap-1.5">
                 <p className="text-sm font-bold text-foreground tabular-nums">
                   {formatInr(sellingPrice * quantity)}
@@ -581,11 +583,12 @@ export function ProductDetailsClient({ initialProduct }: ProductDetailsClientPro
               </div>
             </div>
             <Button
-              className="h-11 flex-1 max-w-xs rounded-full text-xs font-semibold"
+              size="sm"
+              className="relative h-9 shrink-0 rounded-full px-5 mb-1 text-xs font-semibold after:absolute after:-inset-y-1.5 after:inset-x-0"
               disabled={currentStock <= 0 || isAddingToCart}
               onClick={handleAddToCart}
             >
-              <ShoppingBag className=" h-4 w-4" />
+              <ShoppingBag className="h-3.5 w-3.5" />
               {currentStock <= 0 ? "Out of Stock" : "Add to Bag"}
             </Button>
           </div>

@@ -265,7 +265,7 @@ export default function StaffManagementPage() {
         </div>
 
         <div className="flex items-center gap-3">
-          <Button onClick={handleOpenCreate} className="gap-2 shadow-sm">
+          <Button onClick={handleOpenCreate} className="gap-2">
             <UserPlus className="h-4 w-4" />
             <span>Enroll Staff Member</span>
           </Button>
@@ -273,8 +273,8 @@ export default function StaffManagementPage() {
       </div>
 
       {/* KPI Cards Strip */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card className="border-border shadow-sm">
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+        <Card className="border-border">
           <CardContent className="p-4 flex items-center gap-3.5">
             <div className="p-2.5 rounded-xl bg-primary/10 text-primary">
               <UserCheck className="h-5 w-5" />
@@ -286,7 +286,7 @@ export default function StaffManagementPage() {
           </CardContent>
         </Card>
 
-        <Card className="border-border shadow-sm">
+        <Card className="border-border">
           <CardContent className="p-4 flex items-center gap-3.5">
             <div className="p-2.5 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
               <ShieldCheck className="h-5 w-5" />
@@ -300,7 +300,7 @@ export default function StaffManagementPage() {
           </CardContent>
         </Card>
 
-        <Card className="border-border shadow-sm">
+        <Card className="border-border">
           <CardContent className="p-4 flex items-center gap-3.5">
             <div className="p-2.5 rounded-xl bg-purple-500/10 text-purple-600 dark:text-purple-400">
               <Shield className="h-5 w-5" />
@@ -314,7 +314,7 @@ export default function StaffManagementPage() {
           </CardContent>
         </Card>
 
-        <Card className="border-border shadow-sm">
+        <Card className="border-border">
           <CardContent className="p-4 flex items-center gap-3.5">
             <div className="p-2.5 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400">
               <Key className="h-5 w-5" />
@@ -368,7 +368,7 @@ export default function StaffManagementPage() {
       </div>
 
       {/* Staff Table */}
-      <Card className="border-border shadow-sm overflow-hidden">
+      <Card className="border-border overflow-hidden">
         <Table>
           <TableHeader>
             <TableRow className="bg-muted/30">

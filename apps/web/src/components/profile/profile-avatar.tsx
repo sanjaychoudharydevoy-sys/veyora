@@ -71,7 +71,7 @@ export function ProfileAvatar({ avatar, firstName = "", lastName = "" }: Profile
     <div className="flex flex-col gap-4">
       <div className="flex flex-col sm:flex-row items-center gap-6">
         <div className="relative group">
-          <div className="relative h-28 w-28 sm:h-32 sm:w-32 rounded-full overflow-hidden ring-4 ring-border/80 bg-muted flex items-center justify-center shadow-md">
+          <div className="relative h-28 w-28 sm:h-32 sm:w-32 rounded-full overflow-hidden ring-4 ring-border/80 bg-muted flex items-center justify-center">
             {avatar?.secureUrl ? (
               <Image
                 src={avatar.secureUrl}
@@ -99,7 +99,7 @@ export function ProfileAvatar({ avatar, firstName = "", lastName = "" }: Profile
             onClick={() => fileInputRef.current?.click()}
             disabled={isLoading}
             aria-label="Upload profile image"
-            className="absolute bottom-0 right-0 h-9 w-9 rounded-full bg-primary text-primary-foreground flex items-center justify-center shadow-lg hover:bg-primary/90 transition-transform active:scale-95 disabled:opacity-50 cursor-pointer"
+            className="absolute bottom-0 right-0 h-9 w-9 rounded-full border border-background bg-primary text-primary-foreground flex items-center justify-center hover:bg-primary/90 transition-transform active:scale-95 disabled:opacity-50 cursor-pointer"
           >
             <Camera className="h-4 w-4" />
           </button>

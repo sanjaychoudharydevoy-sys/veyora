@@ -11,9 +11,9 @@ export default function AdminNotFound() {
       aria-describedby="admin-not-found-desc"
       className="flex min-h-[70vh] items-center justify-center p-6 focus:outline-hidden"
     >
-      <Card className="max-w-md w-full border-border/80 shadow-lg text-center">
+      <Card className="max-w-md w-full border-border/80 text-center">
         <CardHeader className="space-y-2 pb-4">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-muted/60 text-muted-foreground border border-border/80 shadow-xs">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-muted/60 text-muted-foreground border border-border/80">
             <Compass className="h-7 w-7" aria-hidden="true" />
           </div>
           <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground block">
