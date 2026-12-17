@@ -37,30 +37,37 @@ export const catalogKeys = {
   suggestions: (q: string) => ["catalog", "suggestions", q] as const,
 };
 
+export function getAuthQueryScope(isAuthenticated: boolean, userId?: unknown): string {
+  return isAuthenticated && typeof userId === "string" && userId.length > 0
+    ? `user:${userId}`
+    : "guest";
+}
+
 export const cartKeys = {
   all: ["cart"] as const,
-  current: () => ["cart", "current"] as const,
+  current: (scope = "guest") => ["cart", "current", scope] as const,
 };
 
 export const wishlistKeys = {
   all: ["wishlist"] as const,
-  current: () => ["wishlist", "current"] as const,
+  current: (scope = "guest") => ["wishlist", "current", scope] as const,
 };
 
 export const addressKeys = {
   all: ["addresses"] as const,
-  list: () => ["addresses", "list"] as const,
+  list: (scope = "guest") => ["addresses", "list", scope] as const,
 };
 
 export const checkoutKeys = {
   all: ["checkout"] as const,
-  validation: (method?: string) => ["checkout", "validation", method ?? "standard"] as const,
+  validation: (method?: string, scope = "guest") =>
+    ["checkout", "validation", method ?? "standard", scope] as const,
 };
 
 export const orderKeys = {
   all: ["orders"] as const,
-  list: () => ["orders", "list"] as const,
-  detail: (id: string) => ["orders", "detail", id] as const,
+  list: (scope = "guest") => ["orders", "list", scope] as const,
+  detail: (id: string, scope = "guest") => ["orders", "detail", id, scope] as const,
 };
 
 export const paymentKeys = {
@@ -70,8 +77,8 @@ export const paymentKeys = {
 
 export const profileKeys = {
   all: ["profile"] as const,
-  current: () => ["profile", "current"] as const,
-  completion: () => ["profile", "completion"] as const,
+  current: (scope = "guest") => ["profile", "current", scope] as const,
+  completion: (scope = "guest") => ["profile", "completion", scope] as const,
 };
 
 export const notificationKeys = {

@@ -2,13 +2,9 @@
 
 import * as React from "react";
 import { useAuthStore } from "@/stores/auth-store";
-import { authApi } from "@/lib/api/auth-api";
-import { ApiClientError } from "@/lib/api/api-client";
+import { apiClient } from "@/lib/api/api-client";
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const setAuth = useAuthStore((s) => s.setAuth);
-  const setUnauthenticated = useAuthStore((s) => s.setUnauthenticated);
-  const setError = useAuthStore((s) => s.setError);
   const setStatus = useAuthStore((s) => s.setStatus);
   const initRef = React.useRef(false);
 
@@ -23,30 +19,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       setStatus("initializing");
-
-      try {
-        const response = await authApi.refreshToken();
-        if (response && response.user && response.accessToken) {
-          setAuth(response.user, response.accessToken);
-          return;
-        }
-        setUnauthenticated();
-      } catch (err) {
-        if (err instanceof ApiClientError) {
-          // 401 or 403 means genuinely unauthenticated, revoked, or expired session
-          if (err.statusCode === 401 || err.statusCode === 403) {
-            setUnauthenticated();
-            return;
-          }
-          // Network errors (statusCode === 0), rate-limit (429), or server outages (5xx)
-          if (err.statusCode === 0 || err.statusCode === 429 || err.statusCode >= 500) {
-            setError(err.message || "Unable to connect to authentication service.");
-            return;
-          }
-        }
-        // Fallback for unhandled unexpected errors
-        setUnauthenticated();
-      }
+      // Uses ApiClient's single-flight refresh mutex so concurrent 401 retries
+      // never trigger a duplicate /auth/refresh rotation race.
+      await apiClient.refreshSession();
     }
 
     restoreSession();
@@ -68,7 +43,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         channel.close();
       };
     }
-  }, [setAuth, setUnauthenticated, setError, setStatus]);
+  }, [setStatus]);
 
   return <>{children}</>;
 }

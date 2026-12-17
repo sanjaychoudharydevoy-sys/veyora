@@ -1,8 +1,8 @@
 import { create } from "zustand";
 import { AuthUser } from "@veyora/types";
-import { apiClient } from "@/lib/api/api-client";
+import { apiClient, ApiClientError } from "@/lib/api/api-client";
 import { authApi } from "@/lib/api/auth-api";
-import { clearQueryClient } from "@/lib/api/query-client";
+import { clearQueryClient, getQueryClient } from "@/lib/api/query-client";
 
 export type AuthStatus =
   "initializing" | "authenticated" | "unauthenticated" | "refreshing" | "error";
@@ -79,7 +79,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   setUnauthenticated: () => {
-    clearQueryClient();
+    const qc = getQueryClient();
+    // Cancel & clear authenticated-only queries without wiping guest/public storefront cache
+    for (const key of [["orders"], ["addresses"], ["profile"], ["notifications"], ["checkout"]]) {
+      qc.cancelQueries({ queryKey: key });
+      qc.removeQueries({ queryKey: key });
+    }
     set({
       status: "unauthenticated",
       user: null,
@@ -122,7 +127,9 @@ apiClient.setAuthTokenProvider(() => useAuthStore.getState().accessToken);
 
 // Wire ApiClient session expiration handler
 apiClient.setOnSessionExpired(() => {
-  useAuthStore.getState().clearAuth();
+  if (useAuthStore.getState().status !== "error") {
+    useAuthStore.getState().clearAuth();
+  }
 });
 
 // Wire ApiClient refresh token handler
@@ -133,10 +140,19 @@ apiClient.setRefreshTokenHandler(async () => {
       useAuthStore.getState().setAuth(res.user, res.accessToken);
       return res.accessToken;
     }
-    useAuthStore.getState().clearAuth();
+    useAuthStore.getState().setUnauthenticated();
     return null;
-  } catch {
-    useAuthStore.getState().clearAuth();
+  } catch (err) {
+    if (
+      err instanceof ApiClientError &&
+      (err.statusCode === 0 || err.statusCode === 429 || err.statusCode >= 500)
+    ) {
+      useAuthStore
+        .getState()
+        .setError(err.message || "Unable to connect to authentication service.");
+      return null;
+    }
+    useAuthStore.getState().setUnauthenticated();
     return null;
   }
 });

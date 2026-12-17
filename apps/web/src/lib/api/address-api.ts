@@ -2,8 +2,8 @@ import { apiClient } from "./api-client";
 import { AddressDto, CreateAddressPayload, UpdateAddressPayload } from "@veyora/types";
 
 export const addressApi = {
-  listAddresses(): Promise<AddressDto[]> {
-    return apiClient.get<AddressDto[]>("/addresses");
+  listAddresses(options?: { signal?: AbortSignal }): Promise<AddressDto[]> {
+    return apiClient.get<AddressDto[]>("/addresses", options);
   },
 
   createAddress(payload: CreateAddressPayload): Promise<AddressDto> {

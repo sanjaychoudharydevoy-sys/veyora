@@ -19,6 +19,7 @@ import { ProtectedRoute } from "@/components/common/protected-route";
 import { useOrders } from "@/lib/hooks/use-orders";
 import { OrderDto, OrderStatus } from "@veyora/types";
 import {
+  AlertCircle,
   ShoppingBag,
   Clock,
   Sparkles,
@@ -80,7 +81,8 @@ const STATUS_CONFIG: Record<
 };
 
 export default function CustomerOrdersPage() {
-  const { orders, isLoading, cancelOrderAsync, isCancelling } = useOrders();
+  const { orders, isLoading, isError, error, refetch, cancelOrderAsync, isCancelling } =
+    useOrders();
   const [search, setSearch] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<string>("all");
 
@@ -183,6 +185,31 @@ export default function CustomerOrdersPage() {
                   className="h-40 rounded-3xl bg-muted/40 animate-pulse border border-border/60"
                 />
               ))}
+            </div>
+          ) : isError ? (
+            <div
+              className="py-16 text-center rounded-3xl border border-dashed border-destructive/40 bg-destructive/5 space-y-4"
+              data-testid="orders-error-state"
+            >
+              <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-destructive/10 text-destructive">
+                <AlertCircle className="h-8 w-8" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-lg font-bold">Unable to load your orders</h3>
+                <p className="text-xs text-muted-foreground max-w-sm mx-auto">
+                  {error instanceof Error
+                    ? error.message
+                    : "We could not retrieve your order history right now. Please try again."}
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => refetch()}
+                className="rounded-full px-6 text-xs font-semibold"
+              >
+                Try Again
+              </Button>
             </div>
           ) : filteredOrders.length === 0 ? (
             <div className="py-20 text-center rounded-3xl border border-dashed border-border/80 bg-muted/10 space-y-4">

@@ -2,23 +2,31 @@
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { addressApi } from "../api/address-api";
-import { addressKeys } from "../api/query-keys";
+import { addressKeys, getAuthQueryScope } from "../api/query-keys";
 import { AddressDto, CreateAddressPayload, UpdateAddressPayload } from "@veyora/types";
 import { notifyApiError, notifyApiSuccess } from "@/lib/notifications";
+import { useAuthStore } from "@/stores/auth-store";
 
 export function useAddresses() {
   const queryClient = useQueryClient();
+  const status = useAuthStore((s) => s.status);
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const userId = useAuthStore((s) => s.user?.id);
+
+  const isAuthSettled = status !== "initializing" && status !== "refreshing";
+  const authScope = getAuthQueryScope(isAuthenticated, userId);
 
   const addressesQuery = useQuery<AddressDto[]>({
-    queryKey: addressKeys.list(),
-    queryFn: () => addressApi.listAddresses(),
+    queryKey: addressKeys.list(authScope),
+    queryFn: ({ signal }) => addressApi.listAddresses({ signal }),
+    enabled: isAuthSettled && status !== "error",
     staleTime: 1000 * 60 * 2, // 2 minutes
   });
 
   const createAddressMutation = useMutation({
     mutationFn: (payload: CreateAddressPayload) => addressApi.createAddress(payload),
     onSuccess: (address) => {
-      queryClient.invalidateQueries({ queryKey: addressKeys.list() });
+      queryClient.invalidateQueries({ queryKey: addressKeys.all });
       notifyApiSuccess(address);
     },
     onError: (error: unknown) => {
@@ -30,7 +38,7 @@ export function useAddresses() {
     mutationFn: ({ addressId, payload }: { addressId: string; payload: UpdateAddressPayload }) =>
       addressApi.updateAddress(addressId, payload),
     onSuccess: (address) => {
-      queryClient.invalidateQueries({ queryKey: addressKeys.list() });
+      queryClient.invalidateQueries({ queryKey: addressKeys.all });
       notifyApiSuccess(address);
     },
     onError: (error: unknown) => {
@@ -41,7 +49,7 @@ export function useAddresses() {
   const deleteAddressMutation = useMutation({
     mutationFn: (addressId: string) => addressApi.deleteAddress(addressId),
     onSuccess: (address) => {
-      queryClient.invalidateQueries({ queryKey: addressKeys.list() });
+      queryClient.invalidateQueries({ queryKey: addressKeys.all });
       notifyApiSuccess(address);
     },
     onError: (error: unknown) => {
@@ -52,7 +60,7 @@ export function useAddresses() {
   const setDefaultAddressMutation = useMutation({
     mutationFn: (addressId: string) => addressApi.setDefaultAddress(addressId),
     onSuccess: (address) => {
-      queryClient.invalidateQueries({ queryKey: addressKeys.list() });
+      queryClient.invalidateQueries({ queryKey: addressKeys.all });
       notifyApiSuccess(address);
     },
     onError: (error: unknown) => {
@@ -66,7 +74,7 @@ export function useAddresses() {
   return {
     addresses,
     defaultAddress,
-    isLoading: addressesQuery.isLoading,
+    isLoading: !isAuthSettled || addressesQuery.isLoading,
     isError: addressesQuery.isError,
     error: addressesQuery.error,
     refetch: addressesQuery.refetch,

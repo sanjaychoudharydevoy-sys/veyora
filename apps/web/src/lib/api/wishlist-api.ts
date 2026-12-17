@@ -2,8 +2,8 @@ import { apiClient } from "./api-client";
 import { WishlistDto, AddToWishlistPayload } from "@veyora/types";
 
 export const wishlistApi = {
-  getWishlist(): Promise<WishlistDto> {
-    return apiClient.get<WishlistDto>("/wishlist");
+  getWishlist(options?: { signal?: AbortSignal }): Promise<WishlistDto> {
+    return apiClient.get<WishlistDto>("/wishlist", options);
   },
 
   addToWishlist(payload: AddToWishlistPayload): Promise<WishlistDto> {
