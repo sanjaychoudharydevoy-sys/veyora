@@ -263,7 +263,7 @@ export default function CustomerOrdersPage() {
                 return (
                   <div
                     key={order.id}
-                    className="rounded-3xl border border-border/80 bg-card p-5 sm:p-6 shadow-xs hover:border-border transition-all space-y-4"
+                    className="rounded-3xl border border-border bg-card p-5 sm:p-6 hover:border-foreground/20 transition-all space-y-4"
                   >
                     {/* Card Header */}
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border/60 pb-4">

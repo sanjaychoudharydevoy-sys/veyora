@@ -8,10 +8,10 @@ import { Input } from "@/components/ui/input";
 import { OptimizedImage } from "@/components/ui/optimized-image";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Separator } from "@/components/ui/separator";
+import { Stepper, StepperItem } from "@/components/ui/stepper";
 import { RecentlyViewedSection } from "@/components/home/recently-viewed-section";
 import { useCart } from "@/lib/hooks/use-cart";
 import { useWishlist } from "@/lib/hooks/use-wishlist";
-import { cn } from "@/lib/utils";
 import {
   Minus,
   Plus,
@@ -28,15 +28,7 @@ import {
   Loader,
   ChevronRight,
   Heart,
-  Check,
 } from "lucide-react";
-
-const CHECKOUT_STEPS = [
-  { id: "cart", label: "Cart", active: true },
-  { id: "address", label: "Address", active: false },
-  { id: "payment", label: "Payment", active: false },
-  { id: "confirmation", label: "Confirmation", active: false },
-] as const;
 
 export default function CartPage() {
   const {
@@ -160,7 +152,7 @@ export default function CartPage() {
   );
 
   return (
-    <div className="py-8 md:py-14 pb-36 lg:pb-16 space-y-8">
+    <div className="py-8 md:py-14  space-y-8">
       <Container size="xl" className="space-y-6 sm:space-y-8">
         {/* Breadcrumb */}
         <nav
@@ -176,41 +168,23 @@ export default function CartPage() {
 
         {/* Checkout Progress Indicator */}
         {items.length > 0 && (
-          <nav
-            aria-label="Checkout progress"
-            className="rounded-2xl border border-border bg-card px-4 py-3 sm:px-6"
-          >
-            <ol className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              {CHECKOUT_STEPS.map((step, idx) => (
-                <li
-                  key={step.id}
-                  aria-current={step.active ? "step" : undefined}
-                  className={cn(
-                    "flex items-center gap-2",
-                    step.active ? "font-semibold text-foreground" : "text-muted-foreground"
-                  )}
-                >
-                  <span
-                    className={cn(
-                      "flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold",
-                      step.active
-                        ? "bg-foreground text-background"
-                        : "border border-border bg-muted/40 text-muted-foreground"
-                    )}
-                  >
-                    {step.active ? <Check className="h-3 w-3" aria-hidden="true" /> : idx + 1}
-                  </span>
-                  <span>{step.label}</span>
-                  {idx < CHECKOUT_STEPS.length - 1 && (
-                    <ChevronRight
-                      className="hidden sm:inline h-3.5 w-3.5 text-muted-foreground/50 ml-1"
-                      aria-hidden="true"
-                    />
-                  )}
-                </li>
-              ))}
-            </ol>
-          </nav>
+          <Stepper label="Checkout progress">
+            <StepperItem stepNumber={1} title="Cart" mobileTitle="Cart" status="active" />
+            <StepperItem
+              stepNumber={2}
+              title="Address & Delivery"
+              mobileTitle="Address"
+              status="upcoming"
+            />
+            <StepperItem stepNumber={3} title="Payment" mobileTitle="Payment" status="upcoming" />
+            <StepperItem
+              stepNumber={4}
+              title="Confirmation"
+              mobileTitle="Done"
+              status="upcoming"
+              isLast
+            />
+          </Stepper>
         )}
 
         {/* Header */}
@@ -267,7 +241,7 @@ export default function CartPage() {
               />
             </div>
 
-            <RecentlyViewedSection limit={8} />
+            <RecentlyViewedSection limit={8} contained={false} />
           </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
@@ -596,17 +570,19 @@ export default function CartPage() {
 
         {items.length > 0 && (
           <div className="pt-4">
-            <RecentlyViewedSection limit={8} />
+            <RecentlyViewedSection limit={8} contained={false} />
           </div>
         )}
       </Container>
 
       {/* Sticky Mobile / Tablet Checkout Bar */}
       {items.length > 0 && showStickyCheckout && (
-        <div className="fixed inset-x-0 bottom-14 md:bottom-0 z-30 border-t border-border/80 bg-background/95 px-4 py-2.5 backdrop-blur-md lg:hidden">
+        <div className="fixed inset-x-0 bottom-14 md:bottom-0 z-30 border-t border-border/80 bg-background/95 px-4 py-2 shadow-[0_-4px_16px_-6px_rgba(0,0,0,0.08)] backdrop-blur-md lg:hidden">
           <div className="mx-auto flex max-w-350 items-center justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-[10px] text-muted-foreground">Total ({totalCount} items)</p>
+              <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground leading-tight">
+                Total ({totalCount} {totalCount === 1 ? "item" : "items"})
+              </p>
               <p className="text-sm font-bold text-foreground tabular-nums">
                 ₹{orderTotal.toFixed(2)}
               </p>
@@ -614,15 +590,21 @@ export default function CartPage() {
             {hasUnavailableItems ? (
               <Button
                 type="button"
+                size="sm"
                 disabled
-                className="h-11 flex-1 max-w-xs rounded-full text-xs font-semibold"
+                className="relative h-9 shrink-0 rounded-full px-4 text-xs font-semibold after:absolute after:-inset-y-1.5 after:inset-x-0"
               >
-                Unavailable Items in Bag
+                Unavailable Items
               </Button>
             ) : (
-              <Button asChild className="h-11 flex-1 max-w-xs rounded-full text-xs font-semibold">
-                <Link href="/checkout" className="inline-flex items-center justify-center gap-2">
-                  <span>Proceed to Checkout</span>
+              <Button
+                asChild
+                size="sm"
+                className="relative h-9 shrink-0 rounded-full px-5 text-xs font-semibold after:absolute after:-inset-y-1.5 after:inset-x-0"
+              >
+                <Link href="/checkout" className="inline-flex items-center justify-center gap-1.5">
+                  <span className="sm:hidden">Checkout</span>
+                  <span className="hidden sm:inline">Proceed to Checkout</span>
                   <ArrowRight className="h-3.5 w-3.5" />
                 </Link>
               </Button>

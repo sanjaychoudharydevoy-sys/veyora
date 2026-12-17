@@ -199,8 +199,8 @@ export function CustomersListClient() {
         </div>
 
         {/* KPI Metrics Summary Cards */}
-        <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">
-          <Card className="border border-border/40 shadow-xs bg-card">
+        <div className="grid gap-3 sm:gap-4 grid-cols-2 lg:grid-cols-4">
+          <Card className="border border-border/40 bg-card">
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
               <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
                 Total Patrons
@@ -213,7 +213,7 @@ export function CustomersListClient() {
             </CardContent>
           </Card>
 
-          <Card className="border border-border/40 shadow-xs bg-card">
+          <Card className="border border-border/40 bg-card">
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
               <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
                 Active Clients
@@ -228,7 +228,7 @@ export function CustomersListClient() {
             </CardContent>
           </Card>
 
-          <Card className="border border-border/40 shadow-xs bg-card">
+          <Card className="border border-border/40 bg-card">
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
               <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
                 Cumulative Spend
@@ -247,7 +247,7 @@ export function CustomersListClient() {
             </CardContent>
           </Card>
 
-          <Card className="border border-border/40 shadow-xs bg-card">
+          <Card className="border border-border/40 bg-card">
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
               <CardTitle className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
                 Average Lifetime Value
@@ -451,7 +451,7 @@ export function CustomersListClient() {
 
           {/* Pagination Controls */}
           {totalPages > 1 && (
-            <div className="flex items-center justify-between p-4 border-t border-border/40 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center justify-between gap-2 p-4 border-t border-border/40 text-xs text-muted-foreground">
               <span>
                 Showing page {page} of {totalPages} ({totalCount} total patrons)
               </span>

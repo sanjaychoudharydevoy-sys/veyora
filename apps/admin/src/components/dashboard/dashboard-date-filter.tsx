@@ -71,7 +71,7 @@ export function DashboardDateFilter({
             <ChevronDown className="h-3.5 w-3.5 opacity-60" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-48 rounded-xl p-1 shadow-xl">
+        <DropdownMenuContent align="end" className="w-48 rounded-xl p-1">
           {(["today", "7d", "30d", "90d", "12m", "ytd", "custom"] as AnalyticsPeriod[]).map((p) => (
             <DropdownMenuItem
               key={p}

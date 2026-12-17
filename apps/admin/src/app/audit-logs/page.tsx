@@ -181,7 +181,7 @@ export default function AuditLogsPage() {
       </div>
 
       {/* Audit Log Table */}
-      <Card className="border-border shadow-sm overflow-hidden">
+      <Card className="border-border overflow-hidden">
         <Table>
           <TableHeader>
             <TableRow className="bg-muted/30">
@@ -316,7 +316,7 @@ export default function AuditLogsPage() {
 
           {inspectLog && (
             <div className="space-y-4 py-2">
-              <div className="grid grid-cols-2 gap-3 text-xs bg-muted/40 p-3 rounded-xl border border-border/60">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-muted/40 p-3 rounded-xl border border-border/60">
                 <div>
                   <span className="text-muted-foreground block text-[11px]">Actor:</span>
                   <span className="font-bold text-foreground">{inspectLog.actorEmail}</span>{" "}

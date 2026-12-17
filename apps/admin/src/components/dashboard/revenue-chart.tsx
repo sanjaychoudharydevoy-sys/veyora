@@ -79,7 +79,7 @@ export function RevenueChart({ data, isLoading }: RevenueChartProps) {
               if (active && payload && payload.length && payload[0]) {
                 const p = payload[0].payload as RevenueTimelinePoint;
                 return (
-                  <div className="rounded-xl border border-border/80 bg-background/95 p-3 shadow-lg backdrop-blur-md">
+                  <div className="rounded-xl border border-border/80 bg-background/95 p-3 backdrop-blur-md">
                     <div className="text-xs font-semibold text-muted-foreground">{label}</div>
                     <div className="mt-1.5 space-y-1">
                       <div className="flex items-center justify-between gap-4 text-xs font-bold text-foreground">

@@ -60,7 +60,7 @@ export function TopProductsChart({ data, isLoading }: TopProductsChartProps) {
               if (active && payload && payload.length && payload[0]) {
                 const p = payload[0].payload as TopSellingProductDto;
                 return (
-                  <div className="rounded-xl border border-border/80 bg-background/95 p-3 shadow-lg backdrop-blur-md max-w-xs">
+                  <div className="rounded-xl border border-border/80 bg-background/95 p-3 backdrop-blur-md max-w-xs">
                     <div className="text-xs font-bold text-foreground line-clamp-1">{p.title}</div>
                     <div className="text-[11px] text-muted-foreground font-mono">SKU: {p.sku}</div>
                     <div className="mt-2 space-y-1">

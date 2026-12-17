@@ -194,11 +194,7 @@ export function DashboardClient() {
             Sync Metrics
           </Button>
 
-          <Button
-            asChild
-            size="sm"
-            className="h-9 gap-1.5 rounded-xl text-xs font-semibold shadow-xs"
-          >
+          <Button asChild size="sm" className="h-9 gap-1.5 rounded-xl text-xs font-semibold">
             <Link href="/products/new">
               <Plus className="h-3.5 w-3.5" />
               Add Garment
@@ -208,9 +204,9 @@ export function DashboardClient() {
       }
     >
       {/* 1. EXECUTIVE KPI SUMMARY CARDS */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5 mb-8">
+      <div className="grid gap-3 sm:gap-4 grid-cols-2 lg:grid-cols-5 mb-8">
         {/* Card 1: Revenue Overview */}
-        <Card className="rounded-2xl border-border/80 shadow-xs hover:border-emerald-500/30 transition-all">
+        <Card className="rounded-2xl border-border/80 hover:border-emerald-500/30 transition-all">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               Total Revenue
@@ -249,7 +245,7 @@ export function DashboardClient() {
         </Card>
 
         {/* Card 2: Orders Overview */}
-        <Card className="rounded-2xl border-border/80 shadow-xs hover:border-primary/30 transition-all">
+        <Card className="rounded-2xl border-border/80 hover:border-primary/30 transition-all">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               Orders Volume
@@ -288,7 +284,7 @@ export function DashboardClient() {
         </Card>
 
         {/* Card 3: Customers Overview */}
-        <Card className="rounded-2xl border-border/80 shadow-xs hover:border-purple-500/30 transition-all">
+        <Card className="rounded-2xl border-border/80 hover:border-purple-500/30 transition-all">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               Client Base
@@ -313,7 +309,7 @@ export function DashboardClient() {
         </Card>
 
         {/* Card 4: Products Overview */}
-        <Card className="rounded-2xl border-border/80 shadow-xs hover:border-indigo-500/30 transition-all">
+        <Card className="rounded-2xl border-border/80 hover:border-indigo-500/30 transition-all">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               Catalog Items
@@ -336,7 +332,7 @@ export function DashboardClient() {
         </Card>
 
         {/* Card 5: Inventory Overview */}
-        <Card className="rounded-2xl border-border/80 shadow-xs hover:border-amber-500/30 transition-all">
+        <Card className="rounded-2xl border-border/80 hover:border-amber-500/30 transition-all">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               Inventory Health
@@ -385,7 +381,7 @@ export function DashboardClient() {
         {/* Tab 1: Revenue & Fulfillment Charts */}
         <TabsContent value="revenue" className="space-y-6">
           <div className="grid gap-6 lg:grid-cols-12">
-            <Card className="lg:col-span-8 rounded-2xl border-border/80 shadow-xs">
+            <Card className="lg:col-span-8 rounded-2xl border-border/80">
               <CardHeader className="flex flex-row items-center justify-between pb-2">
                 <div>
                   <CardTitle className="text-sm font-bold text-foreground">Revenue Trend</CardTitle>
@@ -402,7 +398,7 @@ export function DashboardClient() {
               </CardContent>
             </Card>
 
-            <Card className="lg:col-span-4 rounded-2xl border-border/80 shadow-xs">
+            <Card className="lg:col-span-4 rounded-2xl border-border/80">
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm font-bold text-foreground">
                   Fulfillment Status
@@ -421,7 +417,7 @@ export function DashboardClient() {
         {/* Tab 2: Product Performance */}
         <TabsContent value="products" className="space-y-6">
           <div className="grid gap-6 lg:grid-cols-12">
-            <Card className="lg:col-span-6 rounded-2xl border-border/80 shadow-xs">
+            <Card className="lg:col-span-6 rounded-2xl border-border/80">
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm font-bold text-foreground">
                   Top Garments by Revenue
@@ -435,7 +431,7 @@ export function DashboardClient() {
               </CardContent>
             </Card>
 
-            <Card className="lg:col-span-6 rounded-2xl border-border/80 shadow-xs">
+            <Card className="lg:col-span-6 rounded-2xl border-border/80">
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm font-bold text-foreground">
                   Bestseller Inventory Matrix
@@ -507,7 +503,7 @@ export function DashboardClient() {
         {/* Tab 3: Customer Cohorts */}
         <TabsContent value="customers" className="space-y-6">
           <div className="grid gap-6 lg:grid-cols-12">
-            <Card className="lg:col-span-6 rounded-2xl border-border/80 shadow-xs">
+            <Card className="lg:col-span-6 rounded-2xl border-border/80">
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm font-bold text-foreground">
                   New Client Acquisition
@@ -524,7 +520,7 @@ export function DashboardClient() {
               </CardContent>
             </Card>
 
-            <Card className="lg:col-span-6 rounded-2xl border-border/80 shadow-xs">
+            <Card className="lg:col-span-6 rounded-2xl border-border/80">
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm font-bold text-foreground">Top VIP Clients</CardTitle>
                 <p className="text-xs text-muted-foreground">
@@ -607,7 +603,7 @@ export function DashboardClient() {
             </Button>
           </div>
 
-          <div className="rounded-2xl border border-border/80 bg-card overflow-hidden shadow-xs">
+          <div className="rounded-2xl border border-border/80 bg-card overflow-hidden">
             <Table>
               <TableHeader className="bg-muted/30">
                 <TableRow className="border-border/60">
@@ -704,7 +700,7 @@ export function DashboardClient() {
             </Button>
           </div>
 
-          <div className="rounded-2xl border border-border/80 bg-card overflow-hidden shadow-xs">
+          <div className="rounded-2xl border border-border/80 bg-card overflow-hidden">
             <div className="p-3 bg-amber-500/5 border-b border-border/60 flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
               <span className="text-xs font-semibold text-foreground">

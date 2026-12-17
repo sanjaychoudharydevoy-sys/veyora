@@ -24,6 +24,7 @@ interface ProductCarouselSectionProps {
   isLoading?: boolean;
   isError?: boolean;
   onRetry?: () => void;
+  contained?: boolean;
 }
 
 export function ProductCarouselSection({
@@ -35,6 +36,7 @@ export function ProductCarouselSection({
   isLoading = false,
   isError = false,
   onRetry,
+  contained = true,
 }: ProductCarouselSectionProps) {
   const [api, setApi] = React.useState<CarouselApi>();
   const [canPrev, setCanPrev] = React.useState(false);
@@ -88,85 +90,90 @@ export function ProductCarouselSection({
 
   const hasScrollableControls = showArrows && (canPrev || canNext);
 
+  const wrapContainer = (node: React.ReactNode) =>
+    contained ? <Container size="xl">{node}</Container> : <>{node}</>;
+
   return (
-    <section aria-label={title} className="py-8 sm:py-12">
-      <Container size="xl">
-        {/* Section Header */}
-        <div className="mb-6 flex items-end justify-between gap-3 sm:mb-7 sm:gap-4">
-          <div className="min-w-0">
-            {eyebrow ? (
-              <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground sm:text-[11px]">
-                {eyebrow}
-              </p>
-            ) : null}
-            <h2 className="mt-1.5 font-heading text-[18px] font-semibold leading-tight tracking-tight text-foreground sm:text-[26px] lg:text-[28px]">
-              {title}
-            </h2>
+    <section aria-label={title} className={contained ? "py-8 sm:py-12" : "py-4 sm:py-6"}>
+      {wrapContainer(
+        <>
+          {/* Section Header */}
+          <div className="mb-6 flex items-end justify-between gap-3 sm:mb-7 sm:gap-4">
+            <div className="min-w-0">
+              {eyebrow ? (
+                <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground sm:text-[11px]">
+                  {eyebrow}
+                </p>
+              ) : null}
+              <h2 className="mt-1.5 font-heading text-[18px] font-semibold leading-tight tracking-tight text-foreground sm:text-[26px] lg:text-[28px]">
+                {title}
+              </h2>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-3">
+              {viewAllHref ? (
+                <Link
+                  href={viewAllHref}
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-foreground transition-colors hover:text-primary"
+                >
+                  <span>View All</span>
+                  <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+                </Link>
+              ) : null}
+
+              {hasScrollableControls ? (
+                <div className="hidden items-center gap-1.5 sm:flex">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    onClick={() => api?.scrollPrev()}
+                    disabled={!canPrev}
+                    aria-label={`Previous ${title}`}
+                    className="h-9 w-9 rounded-full border-border bg-background text-foreground shadow-none hover:bg-accent disabled:opacity-40"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    onClick={() => api?.scrollNext()}
+                    disabled={!canNext}
+                    aria-label={`Next ${title}`}
+                    className="h-9 w-9 rounded-full border-border bg-background text-foreground shadow-none hover:bg-accent disabled:opacity-40"
+                  >
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              ) : null}
+            </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-3">
-            {viewAllHref ? (
-              <Link
-                href={viewAllHref}
-                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-foreground transition-colors hover:text-primary"
-              >
-                <span>View All</span>
-                <ArrowRight className="h-3.5 w-3.5 shrink-0" />
-              </Link>
-            ) : null}
-
-            {hasScrollableControls ? (
-              <div className="hidden items-center gap-1.5 sm:flex">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon"
-                  onClick={() => api?.scrollPrev()}
-                  disabled={!canPrev}
-                  aria-label={`Previous ${title}`}
-                  className="h-9 w-9 rounded-full border-border bg-background text-foreground shadow-none hover:bg-accent disabled:opacity-40"
+          {/* Product Carousel */}
+          <Carousel
+            setApi={setApi}
+            opts={{
+              align: "start",
+              containScroll: "trimSnaps",
+              slidesToScroll: 1,
+              duration: 28,
+            }}
+            className="w-full"
+          >
+            <CarouselContent className="-ml-3 py-2 sm:-ml-4">
+              {products.map((product) => (
+                <CarouselItem
+                  key={product.id}
+                  className="basis-[68%] pl-3 sm:basis-1/2 sm:pl-4 md:basis-1/3 lg:basis-1/4 2xl:basis-1/5"
                 >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon"
-                  onClick={() => api?.scrollNext()}
-                  disabled={!canNext}
-                  aria-label={`Next ${title}`}
-                  className="h-9 w-9 rounded-full border-border bg-background text-foreground shadow-none hover:bg-accent disabled:opacity-40"
-                >
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            ) : null}
-          </div>
-        </div>
-
-        {/* Product Carousel */}
-        <Carousel
-          setApi={setApi}
-          opts={{
-            align: "start",
-            containScroll: "trimSnaps",
-            slidesToScroll: 1,
-            duration: 28,
-          }}
-          className="w-full"
-        >
-          <CarouselContent className="-ml-3 py-2 sm:-ml-4">
-            {products.map((product) => (
-              <CarouselItem
-                key={product.id}
-                className="basis-[68%] pl-3 sm:basis-1/2 sm:pl-4 md:basis-1/3 lg:basis-1/4 2xl:basis-1/5"
-              >
-                <ProductCard product={product} className="h-full" />
-              </CarouselItem>
-            ))}
-          </CarouselContent>
-        </Carousel>
-      </Container>
+                  <ProductCard product={product} className="h-full" />
+                </CarouselItem>
+              ))}
+            </CarouselContent>
+          </Carousel>
+        </>
+      )}
     </section>
   );
 }

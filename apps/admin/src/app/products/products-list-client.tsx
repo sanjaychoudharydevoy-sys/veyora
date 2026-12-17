@@ -178,7 +178,7 @@ export function ProductsListClient() {
       }
     >
       {/* 1. Summary Metric Cards */}
-      <div className="grid gap-4 md:grid-cols-4 mb-6">
+      <div className="grid gap-3 sm:gap-4 grid-cols-2 lg:grid-cols-4 mb-6">
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-sm font-medium">Total Products</CardTitle>
@@ -251,7 +251,7 @@ export function ProductsListClient() {
                   setPage(1);
                 }}
               >
-                <SelectTrigger className="w-[150px]">
+                <SelectTrigger className="w-full sm:w-[150px]">
                   <SelectValue placeholder="Status" />
                 </SelectTrigger>
                 <SelectContent>
@@ -456,7 +456,7 @@ export function ProductsListClient() {
             </TableBody>
           </Table>
           {totalPages > 1 && (
-            <div className="flex items-center justify-between border-t px-4 py-3 text-sm text-muted-foreground">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3 text-sm text-muted-foreground">
               <span>
                 Page {page} of {totalPages} ({totalItems} products)
               </span>

@@ -39,6 +39,52 @@ import { cn } from "@/lib/utils";
 
 type SortOption = "newest" | "price_asc" | "price_desc" | "rating" | "title";
 
+const COLOR_SWATCH_MAP: Record<string, string> = {
+  plum: "#6B2D5C",
+  "royal navy": "#1B2A4A",
+  navy: "#1B2A4A",
+  mustard: "#D4A017",
+  ivory: "#F8F4EC",
+  cream: "#F5F0E1",
+  maroon: "#6E1D2A",
+  burgundy: "#6E1D2A",
+  wine: "#722F37",
+  emerald: "#0F5E46",
+  blush: "#E8A7B3",
+  rose: "#D97B8F",
+  pink: "#E68AA1",
+  lavender: "#B8A2D4",
+  sage: "#8FA893",
+  black: "#18181B",
+  white: "#FFFFFF",
+  red: "#B91C1C",
+  blue: "#2563EB",
+  "azure blue": "#2563EB",
+  green: "#15803D",
+  gold: "#C9A227",
+  beige: "#D6C5A9",
+  peach: "#F2B89B",
+  teal: "#0F766E",
+  yellow: "#EAB308",
+  orange: "#EA580C",
+  purple: "#7E22CE",
+  grey: "#71717A",
+  gray: "#71717A",
+  brown: "#6B4423",
+  coral: "#E06D53",
+  turquoise: "#14B8A6",
+  magenta: "#A21CAF",
+};
+
+function resolveColorSwatch(colorName: string): string {
+  const normalized = colorName.trim().toLowerCase();
+  if (COLOR_SWATCH_MAP[normalized]) return COLOR_SWATCH_MAP[normalized];
+  for (const [key, hex] of Object.entries(COLOR_SWATCH_MAP)) {
+    if (normalized.includes(key)) return hex;
+  }
+  return normalized;
+}
+
 export function ShopClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -357,13 +403,13 @@ export function ShopClient() {
           Search Catalog
         </label>
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
             id="shop-search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Kurti, lehenga, SKU..."
-            className="h-9 rounded-full pl-8 pr-8 text-xs"
+            className="h-9 rounded-md pl-9 pr-8 text-xs"
           />
           {search ? (
             <button
@@ -464,7 +510,7 @@ export function ShopClient() {
                   updateUrl({ minPrice: preset.min, maxPrice: preset.max, page: 1 });
                 }}
                 className={cn(
-                  "rounded-full border px-3 py-1 text-[11px] transition-colors",
+                  "rounded-md border px-2.5 py-1 text-[11px] transition-colors",
                   isPresetActive
                     ? "border-foreground bg-foreground font-semibold text-background"
                     : "border-border text-muted-foreground hover:border-primary hover:text-foreground"
@@ -475,12 +521,7 @@ export function ShopClient() {
             );
           })}
         </div>
-        <Button
-          type="submit"
-          variant="outline"
-          size="sm"
-          className="w-full h-8 text-xs rounded-full"
-        >
+        <Button type="submit" variant="outline" size="sm" className="w-full h-8 text-xs rounded-md">
           Apply Price
         </Button>
       </form>
@@ -500,7 +541,7 @@ export function ShopClient() {
                   type="button"
                   onClick={() => updateUrl({ size: active ? "" : size, page: 1 })}
                   className={cn(
-                    "min-w-9 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors",
+                    "min-w-9 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
                     active
                       ? "border-foreground bg-foreground text-background"
                       : "border-border bg-card text-foreground hover:border-primary"
@@ -520,23 +561,26 @@ export function ShopClient() {
           <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             Color
           </h3>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap gap-2.5 pt-0.5">
             {facets.colors.map((color) => {
               const active = urlColor.toLowerCase() === color.toLowerCase();
+              const swatch = resolveColorSwatch(color);
               return (
                 <button
                   key={color}
                   type="button"
+                  title={color}
+                  aria-label={`Filter by color ${color}`}
+                  aria-pressed={active}
                   onClick={() => updateUrl({ color: active ? "" : color, page: 1 })}
+                  style={{ backgroundColor: swatch }}
                   className={cn(
-                    "rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors",
+                    "h-7 w-7 rounded-full border border-border/80 transition-all cursor-pointer",
                     active
-                      ? "border-foreground bg-foreground text-background"
-                      : "border-border bg-card text-foreground hover:border-primary"
+                      ? "ring-2 ring-foreground ring-offset-2 ring-offset-card scale-105"
+                      : "hover:scale-105 hover:border-foreground/50"
                   )}
-                >
-                  {color}
-                </button>
+                />
               );
             })}
           </div>
@@ -701,9 +745,9 @@ export function ShopClient() {
           </p>
         </header>
 
-        {/* Horizontal Category Discovery Strip */}
+        {/* Horizontal Category Discovery Strip (Mobile & Tablet only; Desktop uses Filter Sidebar) */}
         {activeCategories.length > 0 ? (
-          <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+          <div className="flex lg:hidden items-center gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             <button
               type="button"
               onClick={() => updateUrl({ category: "all", page: 1 })}
@@ -738,11 +782,11 @@ export function ShopClient() {
         ) : null}
 
         {/* Two-Column Catalog Layout */}
-        <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-[260px_1fr]">
+        <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-[272px_1fr]">
           {/* Desktop Sticky Filter Sidebar */}
-          <aside className="hidden lg:block sticky top-24 rounded-2xl border border-border bg-card shadow-none p-5 max-h-[calc(100vh-7rem)] overflow-y-auto">
-            <div className="mb-4 flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-foreground">Filters</h2>
+          <aside className="hidden lg:block sticky top-24 rounded-lg border border-border bg-card p-5 max-h-[calc(100vh-7rem)] overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div className="mb-5 flex items-center justify-between border-b border-border/60 pb-3.5">
+              <h2 className="text-sm font-semibold tracking-tight text-foreground">Filters</h2>
               {activeFilterChips.length > 0 ? (
                 <button
                   type="button"
@@ -1014,7 +1058,7 @@ export function ShopClient() {
 
         {/* Recently Viewed Products */}
         <div className="pt-6">
-          <RecentlyViewedSection limit={8} />
+          <RecentlyViewedSection limit={8} contained={false} />
         </div>
       </Container>
     </div>

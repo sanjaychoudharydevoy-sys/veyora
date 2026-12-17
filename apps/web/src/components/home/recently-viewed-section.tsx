@@ -29,11 +29,13 @@ export function RecentlyViewedSection({
   title = "Recently Viewed",
   limit = 8,
   excludeProductId,
+  contained = true,
 }: {
   eyebrow?: string;
   title?: string;
   limit?: number;
   excludeProductId?: string;
+  contained?: boolean;
 }) {
   const { isAuthenticated } = useAuthStore();
   const [products, setProducts] = React.useState<Product[]>([]);
@@ -91,6 +93,12 @@ export function RecentlyViewedSection({
   if (visibleProducts.length === 0) return null;
 
   return (
-    <ProductCarouselSection eyebrow={eyebrow} title={title} products={visibleProducts} showArrows />
+    <ProductCarouselSection
+      eyebrow={eyebrow}
+      title={title}
+      products={visibleProducts}
+      showArrows
+      contained={contained}
+    />
   );
 }

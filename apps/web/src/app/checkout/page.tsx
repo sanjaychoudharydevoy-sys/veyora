@@ -24,6 +24,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useAuthStore } from "@/stores/auth-store";
 import { useSocket } from "@/providers/socket-provider";
 import { CheckoutIdentityGate } from "@/components/checkout/checkout-identity-gate";
+import { Stepper, StepperItem } from "@/components/ui/stepper";
 import { SOCKET_EVENTS } from "@veyora/config";
 import type { VerifyPaymentPayload } from "@veyora/types";
 import {
@@ -40,8 +41,6 @@ import {
   ShoppingBag,
   RefreshCw,
   ChevronDown,
-  ChevronRight,
-  Check,
 } from "lucide-react";
 import { notifyApiError, notifyInfo, notifySuccess, notifyWarning } from "@/lib/notifications";
 import {
@@ -904,45 +903,23 @@ export default function CheckoutPage() {
         </div>
 
         {/* Checkout Progress Indicator */}
-        <nav
-          aria-label="Checkout progress"
-          className="rounded-2xl border border-border bg-card px-4 py-3 sm:px-6"
-        >
-          <ol className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            {[
-              { id: "cart", label: "Cart", status: "done" as const },
-              { id: "address", label: "Address & Delivery", status: "active" as const },
-              { id: "payment", label: "Payment", status: "upcoming" as const },
-              { id: "confirmation", label: "Confirmation", status: "upcoming" as const },
-            ].map((step, idx, arr) => (
-              <li
-                key={step.id}
-                aria-current={step.status === "active" ? "step" : undefined}
-                className={`flex items-center gap-2 ${
-                  step.status === "upcoming"
-                    ? "text-muted-foreground"
-                    : "font-semibold text-foreground"
-                }`}
-              >
-                <span
-                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
-                    step.status === "done"
-                      ? "bg-emerald-600 text-white"
-                      : step.status === "active"
-                        ? "bg-foreground text-background"
-                        : "border border-border bg-muted/40 text-muted-foreground"
-                  }`}
-                >
-                  {step.status === "done" ? <Check className="h-3 w-3" /> : idx + 1}
-                </span>
-                <span>{step.label}</span>
-                {idx < arr.length - 1 && (
-                  <ChevronRight className="hidden sm:inline h-3.5 w-3.5 text-muted-foreground/50 ml-1" />
-                )}
-              </li>
-            ))}
-          </ol>
-        </nav>
+        <Stepper label="Checkout progress">
+          <StepperItem stepNumber={1} title="Cart" mobileTitle="Cart" status="done" />
+          <StepperItem
+            stepNumber={2}
+            title="Address & Delivery"
+            mobileTitle="Address"
+            status="active"
+          />
+          <StepperItem stepNumber={3} title="Payment" mobileTitle="Payment" status="upcoming" />
+          <StepperItem
+            stepNumber={4}
+            title="Confirmation"
+            mobileTitle="Done"
+            status="upcoming"
+            isLast
+          />
+        </Stepper>
 
         {/* Mobile Collapsible Order Summary */}
         <div className="lg:hidden rounded-2xl border border-border bg-card overflow-hidden">
@@ -950,21 +927,23 @@ export default function CheckoutPage() {
             type="button"
             onClick={() => setMobileSummaryOpen((prev) => !prev)}
             aria-expanded={mobileSummaryOpen}
-            className="flex w-full items-center justify-between px-4 py-3.5 text-left text-xs font-semibold text-foreground"
+            className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-xs font-semibold text-foreground"
           >
-            <span className="inline-flex items-center gap-2">
-              <ShoppingBag className="h-4 w-4 text-primary" />
-              <span>
+            <span className="inline-flex min-w-0 items-center gap-2">
+              <ShoppingBag className="h-4 w-4 shrink-0 text-primary" />
+              <span className="truncate">
                 {mobileSummaryOpen ? "Hide" : "Show"} Order Summary (
-                {cartItems.reduce((acc, i) => acc + i.quantity, 0)} items)
+                {cartItems.reduce((acc, i) => acc + i.quantity, 0)})
               </span>
+            </span>
+            <span className="inline-flex shrink-0 items-center gap-1.5">
+              <span className="text-sm font-bold tabular-nums">₹{total.toFixed(2)}</span>
               <ChevronDown
                 className={`h-4 w-4 text-muted-foreground transition-transform ${
                   mobileSummaryOpen ? "rotate-180" : ""
                 }`}
               />
             </span>
-            <span className="text-sm font-bold tabular-nums">₹{total.toFixed(2)}</span>
           </button>
 
           {mobileSummaryOpen && (
@@ -1027,14 +1006,14 @@ export default function CheckoutPage() {
             <div className="lg:col-span-7 min-w-0 space-y-6 sm:space-y-8">
               {/* 1. Contact Information */}
               <div className="rounded-3xl border border-border bg-card p-4 sm:p-6 space-y-4">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-base font-bold tracking-tight text-foreground">
                     1. Contact Information
                   </h2>
                   {isAuthenticated && (
                     <Badge
                       variant="outline"
-                      className="text-[10px] font-mono border-primary/30 text-primary"
+                      className="shrink-0 whitespace-nowrap text-[10px] font-mono border-primary/30 text-primary"
                     >
                       AUTHENTICATED PATRON
                     </Badge>
@@ -1538,7 +1517,7 @@ export default function CheckoutPage() {
                   isProcessingPayment ||
                   (validation !== undefined && !isCheckoutValid)
                 }
-                className="w-full rounded-2xl font-bold text-sm  border-border h-13"
+                className="w-full rounded-2xl font-bold text-xs sm:text-sm border-border h-11 sm:h-12 px-4"
               >
                 {isPlacingOrder || isProcessingPayment ? (
                   <span className="flex items-center gap-2">
@@ -1550,7 +1529,12 @@ export default function CheckoutPage() {
                     </span>
                   </span>
                 ) : (
-                  `Proceed to Secure Payment • ₹${total.toFixed(2)}`
+                  <>
+                    <span className="sm:hidden">Pay Now · ₹{total.toFixed(2)}</span>
+                    <span className="hidden sm:inline">
+                      Proceed to Secure Payment • ₹{total.toFixed(2)}
+                    </span>
+                  </>
                 )}
               </Button>
             </div>

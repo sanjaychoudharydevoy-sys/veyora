@@ -37,9 +37,9 @@ export default function AdminError({ error, reset }: ErrorProps) {
       aria-describedby="admin-error-description"
       className="flex min-h-[70vh] items-center justify-center p-6 focus:outline-hidden"
     >
-      <Card className="max-w-md w-full border-border/80 shadow-lg">
+      <Card className="max-w-md w-full border-border/80">
         <CardHeader className="text-center space-y-2 pb-4">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-destructive/10 text-destructive border border-destructive/20 shadow-xs">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-destructive/10 text-destructive border border-destructive/20">
             {renderIcon()}
           </div>
           <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground block">

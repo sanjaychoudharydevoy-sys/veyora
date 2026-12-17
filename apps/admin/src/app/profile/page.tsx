@@ -180,12 +180,12 @@ export default function AdminProfilePage() {
     >
       <div className="space-y-8 max-w-5xl">
         {/* Profile Header Card */}
-        <Card className="rounded-2xl border-border/80 shadow-xs overflow-hidden">
+        <Card className="rounded-2xl border-border/80 overflow-hidden">
           <CardContent className="p-6 sm:p-8">
             <div className="flex flex-col sm:flex-row items-center sm:items-start gap-6">
               {/* Avatar Photo Frame */}
               <div className="relative group shrink-0">
-                <div className="relative h-24 w-24 sm:h-28 sm:w-28 rounded-2xl overflow-hidden ring-4 ring-border/80 bg-muted flex items-center justify-center shadow-md">
+                <div className="relative h-24 w-24 sm:h-28 sm:w-28 rounded-2xl overflow-hidden ring-4 ring-border/80 bg-muted flex items-center justify-center">
                   {profile.avatar?.secureUrl ? (
                     <Image
                       src={profile.avatar.secureUrl}
@@ -213,7 +213,7 @@ export default function AdminProfilePage() {
                   onClick={() => fileInputRef.current?.click()}
                   disabled={isAvatarLoading}
                   aria-label="Upload administrator avatar"
-                  className="absolute -bottom-1 -right-1 h-8 w-8 rounded-xl bg-primary text-primary-foreground flex items-center justify-center shadow-md hover:bg-primary/90 transition-transform active:scale-95 disabled:opacity-50 cursor-pointer"
+                  className="absolute -bottom-1 -right-1 h-8 w-8 rounded-xl bg-primary text-primary-foreground flex items-center justify-center hover:bg-primary/90 transition-transform active:scale-95 disabled:opacity-50 cursor-pointer"
                 >
                   <Camera className="h-3.5 w-3.5" />
                 </button>
@@ -304,7 +304,7 @@ export default function AdminProfilePage() {
           {/* Main Edit Form */}
           <div className="lg:col-span-2">
             <form onSubmit={handleSubmit(onProfileSubmit)} className="space-y-6">
-              <Card className="rounded-2xl border-border/80 shadow-xs">
+              <Card className="rounded-2xl border-border/80">
                 <CardHeader className="pb-4">
                   <CardTitle className="text-base font-bold">
                     Personal &amp; Contact Information
@@ -431,14 +431,14 @@ export default function AdminProfilePage() {
               </Card>
 
               {/* Form Buttons */}
-              <div className="flex items-center justify-end gap-3">
+              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5 sm:gap-3">
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
                   onClick={() => reset(defaultValues)}
                   disabled={!isDirty || isSaving}
-                  className="text-xs h-9 rounded-xl cursor-pointer"
+                  className="w-full sm:w-auto text-xs h-10 sm:h-9 rounded-xl cursor-pointer"
                 >
                   <RotateCcw className="h-3.5 w-3.5 mr-1.5" />
                   Discard
@@ -448,7 +448,7 @@ export default function AdminProfilePage() {
                   type="submit"
                   size="sm"
                   disabled={!isDirty || isSaving}
-                  className="text-xs h-9 rounded-xl px-5 cursor-pointer shadow-xs"
+                  className="w-full sm:w-auto text-xs h-10 sm:h-9 rounded-xl px-5 cursor-pointer"
                 >
                   {isSaving ? (
                     <>
@@ -469,7 +469,7 @@ export default function AdminProfilePage() {
           {/* Right Column: Governance Overview & Profile Completion */}
           <div className="space-y-6">
             {/* Completion Card */}
-            <Card className="rounded-2xl border-border/80 shadow-xs bg-linear-to-br from-card to-muted/20">
+            <Card className="rounded-2xl border-border/80 bg-linear-to-br from-card to-muted/20">
               <CardHeader className="pb-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -518,7 +518,7 @@ export default function AdminProfilePage() {
             </Card>
 
             {/* Read-Only Governance Card */}
-            <Card className="rounded-2xl border-border/80 shadow-xs">
+            <Card className="rounded-2xl border-border/80">
               <CardHeader className="pb-3">
                 <div className="flex items-center gap-2">
                   <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
