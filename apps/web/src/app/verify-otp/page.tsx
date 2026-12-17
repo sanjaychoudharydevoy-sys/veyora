@@ -10,14 +10,7 @@ import { authApi } from "@/lib/api/auth-api";
 import { useAuthStore } from "@/stores/auth-store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  Card,
-  CardHeader,
-  CardTitle,
-  CardDescription,
-  CardContent,
-  CardFooter,
-} from "@/components/ui/card";
+import { AuthCardShell } from "@/components/auth/auth-card-shell";
 import {
   Form,
   FormControl,
@@ -108,105 +101,99 @@ function VerifyOtpForm() {
   }
 
   return (
-    <div className="flex min-h-[calc(100vh-12rem)] items-center justify-center py-12 px-4 sm:px-6 lg:px-8">
-      <Card className="w-full max-w-md shadow-lg border-border">
-        <CardHeader className="space-y-1 text-center">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 mb-2">
-            <KeyRound className="h-6 w-6 text-primary" />
-          </div>
-          <CardTitle className="text-2xl font-bold tracking-tight">Verify your email</CardTitle>
-          <CardDescription>
-            Enter the 6-digit verification code sent to your email address
-          </CardDescription>
-        </CardHeader>
+    <AuthCardShell
+      icon={<KeyRound className="h-6 w-6" />}
+      title="Verify your email"
+      description="Enter the 6-digit verification code sent to your email address"
+      footer={
+        <div>
+          Need to change your account?{" "}
+          <Link href="/login" className="font-semibold text-primary hover:underline">
+            Back to Sign In
+          </Link>
+        </div>
+      }
+    >
+      <Form {...form}>
+        <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+          <FormField
+            control={form.control}
+            name="email"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>Email Address</FormLabel>
+                <FormControl>
+                  <Input
+                    placeholder="you@example.com"
+                    type="email"
+                    autoComplete="email"
+                    disabled={isSubmitting || Boolean(emailParam)}
+                    {...field}
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
 
-        <CardContent>
-          <Form {...form}>
-            <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
-              <FormField
-                control={form.control}
-                name="email"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Email Address</FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder="you@example.com"
-                        type="email"
-                        disabled={isSubmitting || Boolean(emailParam)}
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+          <FormField
+            control={form.control}
+            name="otp"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>6-Digit Code</FormLabel>
+                <FormControl>
+                  <Input
+                    placeholder="123456"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    className="text-center tracking-widest text-lg font-mono"
+                    disabled={isSubmitting}
+                    {...field}
+                    onChange={(e) => field.onChange(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  />
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
 
-              <FormField
-                control={form.control}
-                name="otp"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>6-Digit Code</FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder="123456"
-                        maxLength={6}
-                        className="text-center tracking-widest text-lg font-mono"
-                        disabled={isSubmitting}
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+          <Button type="submit" className="w-full mt-2" disabled={isSubmitting}>
+            {isSubmitting ? (
+              <>
+                <Loader className="h-4 w-4 animate-spin" />
+                Verifying...
+              </>
+            ) : (
+              "Verify & Sign in"
+            )}
+          </Button>
+        </form>
+      </Form>
 
-              <Button type="submit" className="w-full mt-2" disabled={isSubmitting}>
-                {isSubmitting ? (
-                  <>
-                    <Loader className=" h-4 w-4 animate-spin" />
-                    Verifying...
-                  </>
-                ) : (
-                  "Verify & Sign in"
-                )}
-              </Button>
-            </form>
-          </Form>
-
-          <div className="mt-4 flex items-center justify-center">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={handleResendOtp}
-              disabled={isResending || resendCooldown > 0}
-              className="text-xs text-muted-foreground hover:text-foreground"
-            >
-              {isResending ? (
-                <>
-                  <RefreshCw className="mr-1 h-3 w-3 animate-spin" />
-                  Sending code...
-                </>
-              ) : resendCooldown > 0 ? (
-                `Resend code in ${resendCooldown}s`
-              ) : (
-                "Didn't receive code? Resend"
-              )}
-            </Button>
-          </div>
-        </CardContent>
-
-        <CardFooter className="flex flex-col space-y-2 border-t pt-4 text-center text-sm text-muted-foreground">
-          <div>
-            Need to change your account?{" "}
-            <Link href="/login" className="font-semibold text-primary hover:underline">
-              Back to Sign In
-            </Link>
-          </div>
-        </CardFooter>
-      </Card>
-    </div>
+      <div className="mt-4 flex items-center justify-center">
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={handleResendOtp}
+          disabled={isResending || resendCooldown > 0}
+          className="text-xs text-muted-foreground hover:text-foreground"
+        >
+          {isResending ? (
+            <>
+              <RefreshCw className="mr-1 h-3 w-3 animate-spin" />
+              Sending code...
+            </>
+          ) : resendCooldown > 0 ? (
+            `Resend code in ${resendCooldown}s`
+          ) : (
+            "Didn't receive code? Resend"
+          )}
+        </Button>
+      </div>
+    </AuthCardShell>
   );
 }
 
