@@ -58,13 +58,13 @@ export default function NewArrivalsPage() {
         </nav>
 
         {/* Hero Banner */}
-        <div className="relative overflow-hidden rounded-3xl border border-border bg-linear-to-r from-muted/50 via-card to-card p-8 sm:p-12">
+        <div className="relative overflow-hidden rounded-3xl border border-border bg-linear-to-r from-muted/50 via-card to-card p-5 sm:p-8 lg:p-12">
           <div className="max-w-2xl space-y-3">
             <div className="inline-flex items-center gap-2 rounded-full border border-primary/20 bg-primary/10 px-3 py-1 text-xs font-semibold text-primary">
               <Flame className="h-3.5 w-3.5 text-amber-500" />
               <span>Season 2026 Ready-to-Wear</span>
             </div>
-            <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight text-foreground">
+            <h1 className="text-[26px] sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-foreground">
               New Arrivals
             </h1>
             <p className="text-sm sm:text-base text-muted-foreground leading-relaxed">
@@ -81,7 +81,7 @@ export default function NewArrivalsPage() {
             variant={selectedCategory === "all" ? "default" : "outline"}
             size="sm"
             onClick={() => setSelectedCategory("all")}
-            className="rounded-full text-xs font-semibold"
+            className="shrink-0 rounded-full text-xs font-semibold"
           >
             All New Garments
           </Button>
@@ -94,7 +94,7 @@ export default function NewArrivalsPage() {
               size="sm"
               onClick={() => setSelectedCategory(c.id)}
               className={cn(
-                "rounded-full text-xs font-semibold",
+                "shrink-0 rounded-full text-xs font-semibold",
                 selectedCategory !== c.id && "border border-border/60"
               )}
             >
@@ -104,12 +104,12 @@ export default function NewArrivalsPage() {
         </div>
 
         {/* Filter and Sort Toolbar */}
-        <div className="flex items-center justify-between gap-4 border-b border-border/60 pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-4">
           <span className="text-xs text-muted-foreground">
             Showing <strong className="text-foreground">{products.length}</strong> new releases
           </span>
 
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-3 sm:gap-4">
             <div className="flex items-center gap-2">
               <label
                 htmlFor="new-instock-toggle"

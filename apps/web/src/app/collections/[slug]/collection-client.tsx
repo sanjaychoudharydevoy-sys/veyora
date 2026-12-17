@@ -67,7 +67,7 @@ export function CollectionClient({ initialCollection }: CollectionClientProps) {
         </nav>
 
         {/* Collection Hero Stage */}
-        <div className="relative overflow-hidden rounded-4xl border border-border/80 bg-zinc-950 p-8 sm:p-14 text-white shadow-2xl">
+        <div className="relative overflow-hidden rounded-3xl sm:rounded-4xl border border-border/80 bg-zinc-950 p-5 sm:p-10 lg:p-14 text-white shadow-2xl">
           {activeCollection.image && (
             <OptimizedImage
               src={activeCollection.image}
@@ -85,7 +85,7 @@ export function CollectionClient({ initialCollection }: CollectionClientProps) {
               <Sparkles className="h-3 w-3" />
               <span>{activeCollection.season || "Seasonal Lookbook"}</span>
             </div>
-            <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight leading-tight">
+            <h1 className="text-[26px] sm:text-4xl lg:text-5xl font-extrabold tracking-tight leading-tight">
               {activeCollection.name}
             </h1>
             <p className="text-sm sm:text-base text-zinc-300 leading-relaxed">
@@ -97,7 +97,7 @@ export function CollectionClient({ initialCollection }: CollectionClientProps) {
         </div>
 
         {/* Back and count toolbar */}
-        <div className="flex items-center justify-between border-b border-border/60 pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-4">
           <Button asChild variant="outline" size="sm" className="rounded-full text-xs">
             <Link href="/collections" className="inline-flex items-center gap-1.5">
               <ArrowLeft className="h-3.5 w-3.5" />

@@ -322,13 +322,13 @@ export function ProductCard({
 
         {/* Bottom Pricing, Stock Telemetry & Add to Cart CTA */}
         <div className="mt-auto pt-2.5 sm:pt-3">
-          <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1.5 border-t border-border/50 pt-2.5">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 tabular-nums">
-              <span className="text-sm font-bold tracking-tight text-foreground sm:text-[15px]">
+              <span className="text-[13px] font-bold tracking-tight text-foreground sm:text-[15px]">
                 ₹{sellingPrice.toFixed(2)}
               </span>
               {isDiscounted && (
-                <span className="text-[11px] font-normal text-muted-foreground line-through sm:text-xs">
+                <span className="text-[10px] font-normal text-muted-foreground line-through sm:text-xs">
                   ₹{product.price.toFixed(2)}
                 </span>
               )}

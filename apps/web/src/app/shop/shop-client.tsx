@@ -661,7 +661,7 @@ export function ShopClient() {
         {/* Breadcrumb */}
         <nav
           aria-label="Breadcrumb"
-          className="flex items-center gap-1.5 text-xs text-muted-foreground"
+          className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
         >
           <Link href="/" className="hover:text-foreground transition-colors">
             Home
@@ -683,7 +683,7 @@ export function ShopClient() {
           <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-primary">
             STORE COLLECTION
           </p>
-          <h1 className="font-heading text-3xl font-bold tracking-tight text-foreground sm:text-4xl">
+          <h1 className="font-heading text-[26px] font-bold tracking-tight text-foreground sm:text-3xl lg:text-4xl">
             {selectedCategoryObj ? selectedCategoryObj.name : "Discover Your Signature Style"}
           </h1>
           <p className="max-w-2xl text-sm text-muted-foreground leading-relaxed">
@@ -731,7 +731,7 @@ export function ShopClient() {
         {/* Two-Column Catalog Layout */}
         <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-[260px_1fr]">
           {/* Desktop Sticky Filter Sidebar */}
-          <aside className="hidden lg:block sticky top-24 rounded-2xl border border-border/70 bg-card p-5 max-h-[calc(100vh-7rem)] overflow-y-auto">
+          <aside className="hidden lg:block sticky top-24 rounded-2xl border border-border bg-card shadow-none p-5 max-h-[calc(100vh-7rem)] overflow-y-auto">
             <div className="mb-4 flex items-center justify-between">
               <h2 className="text-sm font-semibold text-foreground">Filters</h2>
               {activeFilterChips.length > 0 ? (
@@ -750,7 +750,7 @@ export function ShopClient() {
           {/* Main Product Area */}
           <div className="min-w-0 space-y-5">
             {/* Toolbar */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/70 bg-card px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card shadow-none px-3 py-2.5 sm:px-4 sm:py-3">
               <div
                 className="flex items-center gap-2 text-xs text-muted-foreground"
                 aria-live="polite"
@@ -768,7 +768,7 @@ export function ShopClient() {
                     <Button
                       variant="outline"
                       size="sm"
-                      className="lg:hidden h-9 gap-1.5 rounded-full text-xs"
+                      className="lg:hidden h-10 sm:h-9 gap-1.5 rounded-full text-xs"
                     >
                       <SlidersHorizontal className="h-3.5 w-3.5" />
                       Filters
@@ -797,7 +797,7 @@ export function ShopClient() {
                   value={urlSort}
                   onValueChange={(val) => updateUrl({ sort: val as SortOption, page: 1 })}
                 >
-                  <SelectTrigger className="h-9 w-44 rounded-full text-xs">
+                  <SelectTrigger className="h-10 sm:h-9 w-[145px] sm:w-44 rounded-full border-border shadow-none text-xs">
                     <SelectValue placeholder="Sort by" />
                   </SelectTrigger>
                   <SelectContent>
@@ -849,7 +849,7 @@ export function ShopClient() {
                       type="button"
                       onClick={chip.onClear}
                       aria-label={`Remove ${chip.label}`}
-                      className="hover:text-destructive"
+                      className="inline-flex h-5 w-5 items-center justify-center rounded-full hover:text-destructive"
                     >
                       <X className="h-3 w-3" />
                     </button>
