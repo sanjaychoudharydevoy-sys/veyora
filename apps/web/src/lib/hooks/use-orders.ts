@@ -35,6 +35,18 @@ export function useOrders() {
     },
   });
 
+  const claimGuestOrdersMutation = useMutation({
+    mutationFn: (payload?: { orderNumber?: string; recoveryToken?: string }) =>
+      checkoutApi.claimGuestOrders(payload),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: orderKeys.all });
+      notifyApiSuccess(res);
+    },
+    onError: (err: Error) => {
+      notifyApiError(err);
+    },
+  });
+
   return {
     orders: ordersQuery.data || [],
     isLoading: !isAuthSettled || (isAuthenticated && ordersQuery.isLoading),
@@ -46,10 +58,15 @@ export function useOrders() {
     cancelOrderAsync: (orderId: string, payload?: CancelOrderPayload) =>
       cancelOrderMutation.mutateAsync({ orderId, payload }),
     isCancelling: cancelOrderMutation.isPending,
+    claimGuestOrders: (payload?: { orderNumber?: string; recoveryToken?: string }) =>
+      claimGuestOrdersMutation.mutate(payload),
+    claimGuestOrdersAsync: (payload?: { orderNumber?: string; recoveryToken?: string }) =>
+      claimGuestOrdersMutation.mutateAsync(payload),
+    isClaimingGuestOrders: claimGuestOrdersMutation.isPending,
   };
 }
 
-export function useOrderDetail(orderId: string) {
+export function useOrderDetail(orderId: string, recoveryToken?: string) {
   const queryClient = useQueryClient();
   const status = useAuthStore((s) => s.status);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
@@ -57,11 +74,11 @@ export function useOrderDetail(orderId: string) {
 
   const isAuthSettled = status !== "initializing" && status !== "refreshing";
   const authScope = getAuthQueryScope(isAuthenticated, userId);
-  const detailKey = orderKeys.detail(orderId, authScope);
+  const detailKey = [...orderKeys.detail(orderId, authScope), recoveryToken ?? ""] as const;
 
   const orderQuery = useQuery<OrderDto>({
     queryKey: detailKey,
-    queryFn: ({ signal }) => checkoutApi.getOrder(orderId, { signal }),
+    queryFn: ({ signal }) => checkoutApi.getOrder(orderId, { signal, recoveryToken }),
     enabled: Boolean(orderId) && isAuthSettled && status !== "error",
     staleTime: 1000 * 30,
   });

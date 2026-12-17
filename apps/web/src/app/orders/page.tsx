@@ -81,8 +81,17 @@ const STATUS_CONFIG: Record<
 };
 
 export default function CustomerOrdersPage() {
-  const { orders, isLoading, isError, error, refetch, cancelOrderAsync, isCancelling } =
-    useOrders();
+  const {
+    orders,
+    isLoading,
+    isError,
+    error,
+    refetch,
+    cancelOrderAsync,
+    isCancelling,
+    claimGuestOrders,
+    isClaimingGuestOrders,
+  } = useOrders();
   const [search, setSearch] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<string>("all");
 
@@ -128,13 +137,27 @@ export default function CustomerOrdersPage() {
               <ChevronRight className="h-3 w-3" />
               <span className="text-foreground font-medium">My Atelier Orders</span>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-foreground">
-              Order History & Tracking
-            </h1>
-            <p className="text-xs text-muted-foreground max-w-lg">
-              Track fulfillment progress, inspect luxury garment specifications, and oversee order
-              status.
-            </p>
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+              <div className="space-y-1">
+                <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-foreground">
+                  Order History & Tracking
+                </h1>
+                <p className="text-xs text-muted-foreground max-w-lg">
+                  Track fulfillment progress, inspect luxury garment specifications, and oversee
+                  order status.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isClaimingGuestOrders}
+                onClick={() => claimGuestOrders()}
+                className="self-start sm:self-auto rounded-full text-xs font-semibold shrink-0"
+              >
+                {isClaimingGuestOrders ? "Linking Orders..." : "Link Guest Orders"}
+              </Button>
+            </div>
           </div>
 
           {/* Filter Toolbar */}

@@ -2,6 +2,14 @@ import { Request, Response, NextFunction } from "express";
 import { shippingService } from "../services/shipping.service";
 import { ShipmentListQuery, ApiShippingCode } from "@veyora/types";
 import { sendSuccess } from "../../../utils/response";
+import {
+  GUEST_COOKIE_NAME,
+  verifySignedGuestToken,
+} from "../../auth/services/guest-session.service";
+import { UnauthorizedError } from "@veyora/utils";
+import { tokenService } from "../../auth/services/token.service";
+import { Session } from "../../auth/models/session.model";
+import { User } from "../../auth/models/user.model";
 
 export class ShippingController {
   /**
@@ -41,11 +49,61 @@ export class ShippingController {
 
   /**
    * GET /shipping/orders/:orderId
+   * Supports authenticated customers/admins (Bearer token) and verified guest sessions (signed guest_id).
    */
   public async getOrderShipments(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const { orderId } = req.params;
-      const shipments = await shippingService.getShipmentsByOrderId(orderId as string, req.user);
+      let actor = req.user;
+      let guestId = req.guestId;
+
+      if (!actor) {
+        const authHeader = req.headers.authorization;
+        if (authHeader && authHeader.startsWith("Bearer ")) {
+          const token = authHeader.substring(7).trim();
+          if (token) {
+            try {
+              const payload = tokenService.verifyAccessToken(token);
+              const session = await Session.findById(payload.sessionId);
+              if (session && !session.isRevoked && session.expiresAt.getTime() >= Date.now()) {
+                const currentUser = await User.findById(payload.sub);
+                if (currentUser && currentUser.isActive) {
+                  actor = {
+                    id: payload.sub,
+                    email: payload.email,
+                    firstName: "",
+                    lastName: "",
+                    role: currentUser.role,
+                    permissions: currentUser.permissions || [],
+                    isEmailVerified: true,
+                  };
+                }
+              }
+            } catch {
+              // Invalid/expired bearer token
+            }
+          }
+        }
+      }
+
+      if (!actor && !guestId) {
+        const cookieToken = req.cookies
+          ? (req.cookies as Record<string, string>)[GUEST_COOKIE_NAME]
+          : undefined;
+        const headerToken = req.headers["x-guest-id"] as string | undefined;
+        guestId =
+          verifySignedGuestToken(cookieToken) || verifySignedGuestToken(headerToken) || undefined;
+      }
+
+      if (!actor && !guestId) {
+        throw new UnauthorizedError("Authentication is required to view order shipments.");
+      }
+
+      const shipments = await shippingService.getShipmentsByOrderId(
+        orderId as string,
+        actor,
+        guestId
+      );
       sendSuccess(res, {
         statusCode: 200,
         code: ApiShippingCode.ORDER_SHIPMENTS_FETCHED,

@@ -1150,9 +1150,10 @@ export class ShippingService {
 
   public async getShipmentsByOrderId(
     orderId: string,
-    actor?: { id: string; role: string; permissions?: string[] }
+    actor?: { id: string; role: string; permissions?: string[] },
+    guestId?: string
   ): Promise<ShipmentDto[]> {
-    if (!actor) {
+    if (!actor && !guestId) {
       throw new UnauthorizedError("Authentication is required to view order shipments.");
     }
 
@@ -1169,10 +1170,12 @@ export class ShippingService {
       );
     }
 
-    const isSuperAdmin = actor.role === "superadmin";
+    const isSuperAdmin = actor?.role === "superadmin";
     const isAuthorizedAdmin =
-      actor.role === "admin" && hasPermission(actor.permissions || [], "shipping:read");
-    const isOrderOwner = Boolean(order.userId && order.userId.toString() === actor.id);
+      actor?.role === "admin" && hasPermission(actor.permissions || [], "shipping:read");
+    const isOrderOwner = actor
+      ? Boolean(order.userId && order.userId.toString() === actor.id)
+      : Boolean(guestId && !order.userId && order.guestId === guestId);
 
     if (!isSuperAdmin && !isAuthorizedAdmin && !isOrderOwner) {
       throw new ForbiddenError(

@@ -2,6 +2,8 @@ import { Router } from "express";
 import { checkoutController } from "./controllers/checkout.controller";
 import { optionalAuth, requireAuth, requireRole, requirePermission } from "../../middleware/auth";
 import { validate } from "../../middleware/validate-request";
+import { trackingRateLimiter } from "../../middleware/rate-limiter";
+import { z } from "zod";
 import {
   createOrderCheckoutSchema,
   cancelOrderSchema,
@@ -29,6 +31,47 @@ router.post(
 
 // 3. Customer List Orders
 router.get("/orders", checkoutController.listOrders.bind(checkoutController));
+
+// 3b. Guest Order Recovery (OTP + Short-Lived Scoped Token)
+const requestOrderRecoverySchema = z.object({
+  orderNumber: z.string().trim().min(3).max(64),
+  email: z.string().trim().email(),
+});
+
+const verifyOrderRecoverySchema = z.object({
+  orderNumber: z.string().trim().min(3).max(64),
+  email: z.string().trim().email(),
+  otp: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, "Verification code must be 6 digits."),
+});
+
+const claimGuestOrdersSchema = z.object({
+  orderNumber: z.string().trim().min(3).max(64).optional(),
+});
+
+router.post(
+  "/orders/recovery/request-otp",
+  trackingRateLimiter,
+  validate({ body: requestOrderRecoverySchema }),
+  checkoutController.requestOrderRecoveryOtp.bind(checkoutController)
+);
+
+router.post(
+  "/orders/recovery/verify-otp",
+  trackingRateLimiter,
+  validate({ body: verifyOrderRecoverySchema }),
+  checkoutController.verifyOrderRecoveryOtp.bind(checkoutController)
+);
+
+// 3c. Claim Eligible Guest Orders onto Authenticated Account
+router.post(
+  "/orders/claim",
+  requireAuth,
+  validate({ body: claimGuestOrdersSchema }),
+  checkoutController.claimGuestOrders.bind(checkoutController)
+);
 
 // 4. Customer Get Order Detail
 router.get("/orders/:orderId", checkoutController.getOrder.bind(checkoutController));

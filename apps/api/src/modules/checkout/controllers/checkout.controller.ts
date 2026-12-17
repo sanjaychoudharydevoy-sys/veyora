@@ -1,5 +1,10 @@
 import { Request, Response, NextFunction } from "express";
 import { checkoutService } from "../services/checkout.service";
+import { guestOrderRecoveryService } from "../services/guest-order-recovery.service";
+import {
+  GUEST_COOKIE_NAME,
+  verifySignedGuestToken,
+} from "../../auth/services/guest-session.service";
 import { AdminOrderListQuery, OrderStatus, ApiCheckoutCode, ApiOrderCode } from "@veyora/types";
 import { sendSuccess } from "../../../utils/response";
 
@@ -39,16 +44,85 @@ export class CheckoutController {
 
   public async getOrder(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
+      const recoveryToken = req.headers["x-order-recovery-token"] as string | undefined;
       const order = await checkoutService.getOrderById(
         req.params["orderId"]!,
         req.user?.id,
-        req.guestId
+        req.guestId,
+        false,
+        recoveryToken
       );
       sendSuccess(res, {
         statusCode: 200,
         code: ApiOrderCode.ORDER_FETCHED,
         message: "Order retrieved successfully.",
         data: order,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  public async requestOrderRecoveryOtp(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const { orderNumber, email } = req.body;
+      const result = await guestOrderRecoveryService.requestRecoveryOtp(orderNumber, email);
+      sendSuccess(res, {
+        statusCode: 200,
+        code: "ORDER_RECOVERY_OTP_SENT",
+        message: result.message,
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  public async verifyOrderRecoveryOtp(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const { orderNumber, email, otp } = req.body;
+      const result = await guestOrderRecoveryService.verifyRecoveryOtp(orderNumber, email, otp);
+      sendSuccess(res, {
+        statusCode: 200,
+        code: "ORDER_RECOVERY_VERIFIED",
+        message: "Order ownership verified.",
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  public async claimGuestOrders(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const guestCookie = req.cookies?.[GUEST_COOKIE_NAME] as string | undefined;
+      const verifiedGuestId = verifySignedGuestToken(guestCookie) || undefined;
+      const recoveryToken = req.headers["x-order-recovery-token"] as string | undefined;
+      const orderNumber =
+        typeof req.body?.orderNumber === "string" ? req.body.orderNumber : undefined;
+
+      const result = await checkoutService.claimGuestOrders(req.user!, {
+        guestId: verifiedGuestId,
+        orderNumber,
+        recoveryToken,
+      });
+
+      sendSuccess(res, {
+        statusCode: 200,
+        code: "GUEST_ORDERS_CLAIMED",
+        message:
+          result.claimedCount > 0
+            ? `${result.claimedCount} guest order(s) linked to your account.`
+            : "No unclaimed guest orders matched your account.",
+        data: result,
       });
     } catch (error) {
       next(error);

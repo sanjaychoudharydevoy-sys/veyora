@@ -37,10 +37,9 @@ router.get(
   shippingController.trackShipment.bind(shippingController)
 );
 
-// 3. Order Shipments lookup (Requires authentication + ownership or admin shipping:read)
+// 3. Order Shipments lookup (Requires authentication or verified guest session + ownership, or admin shipping:read)
 router.get(
   "/shipping/orders/:orderId",
-  requireAuth,
   validate({ params: orderIdParamSchema }),
   shippingController.getOrderShipments.bind(shippingController)
 );
