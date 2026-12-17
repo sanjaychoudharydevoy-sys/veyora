@@ -181,8 +181,8 @@ export function ProductCard({
               alt={product.title}
               fill
               priority={priority}
-              className="object-cover object-center transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.05]"
-              sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 25vw"
+              className="object-cover object-top transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.05]"
+              sizes="(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 25vw"
             />
           ) : (
             <div className="flex h-full w-full items-center justify-center bg-linear-to-br from-muted to-muted/30 p-6 text-center">
@@ -196,11 +196,11 @@ export function ProductCard({
           <div className="pointer-events-none absolute inset-x-0 top-0 h-20 bg-linear-to-b from-black/25 to-transparent opacity-60" />
 
           {/* Badges */}
-          <div className="absolute left-3 top-3 z-10 flex flex-wrap items-center gap-1.5">
+          <div className="absolute left-2.5 top-2.5 right-12 z-10 flex flex-wrap items-center gap-1 sm:left-3 sm:top-3 sm:gap-1.5">
             {product.tags?.includes("festive") || product.tags?.includes("featured") ? (
               <Badge
                 variant="default"
-                className="gap-1 border-white/15 bg-zinc-950/80 text-[10px] uppercase tracking-wider text-white backdrop-blur-md hover:bg-zinc-950/90 dark:border-white/20"
+                className="gap-1 border-white/15 bg-zinc-950/80 px-1.5 py-0.5 text-[9px] uppercase tracking-wider text-white backdrop-blur-md hover:bg-zinc-950/90 sm:px-2 sm:text-[10px] dark:border-white/20"
               >
                 <Sparkles className="h-2.5 w-2.5 text-amber-400" aria-hidden="true" />
                 Festive Edit
@@ -209,7 +209,7 @@ export function ProductCard({
             {discountLabel && (
               <Badge
                 variant="outline"
-                className="border-border bg-background/90 text-[10px] font-bold uppercase tracking-wider text-foreground backdrop-blur-md tabular-nums"
+                className="border-border bg-background/90 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-foreground backdrop-blur-md tabular-nums sm:px-2 sm:text-[10px]"
               >
                 {discountLabel}
               </Badge>
@@ -220,7 +220,7 @@ export function ProductCard({
           <WishlistButton
             productId={product.id}
             surface="overlay"
-            className="absolute right-3 top-3 z-10"
+            className="absolute right-2.5 top-2.5 z-10 sm:right-3 sm:top-3"
           />
 
           {/* Quick View Floating Pill (Hover on Desktop) */}
@@ -236,10 +236,10 @@ export function ProductCard({
       </div>
 
       {/* Product Details */}
-      <div className="flex flex-1 flex-col p-3 sm:p-4">
+      <div className="flex flex-1 flex-col p-2.5 sm:p-3.5 lg:p-4">
         {/* Category & Rating */}
-        <div className="flex items-center justify-between gap-2">
-          <span className="font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-muted-foreground truncate max-w-37.5">
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="font-mono text-[9px] font-medium uppercase tracking-[0.1em] text-muted-foreground truncate sm:text-[10px] sm:tracking-[0.12em]">
             {categoryName || "Handcrafted Couture"}
           </span>
           {typeof product.averageRating === "number" && product.averageRating > 0 ? (
@@ -254,7 +254,7 @@ export function ProductCard({
         </div>
 
         {/* Title */}
-        <h3 className="mt-2 text-[14px] sm:text-[15px] font-semibold leading-snug tracking-tight text-foreground transition-colors group-hover:text-primary line-clamp-1">
+        <h3 className="mt-1.5 min-h-[2.5em] text-[13px] font-semibold leading-snug tracking-tight text-foreground transition-colors group-hover:text-primary line-clamp-2 sm:mt-2 sm:text-[15px]">
           <Link href={`/products/${product.slug}`}>{product.title}</Link>
         </h3>
 
@@ -301,9 +301,9 @@ export function ProductCard({
               )}
             </div>
           ) : sizes.length > 0 ? (
-            <div className="flex items-center gap-1 text-[11px] text-muted-foreground font-mono">
-              <span>Sizes:</span>
-              <span className="font-semibold text-foreground/90">{sizes.join(" • ")}</span>
+            <div className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground font-mono">
+              <span className="shrink-0">Sizes:</span>
+              <span className="truncate font-semibold text-foreground/90">{sizes.join(" • ")}</span>
             </div>
           ) : (
             <span className="text-[11px] text-muted-foreground/70">Handcrafted Pure Silk</span>
@@ -345,7 +345,7 @@ export function ProductCard({
             variant={isOutOfStock ? "secondary" : "default"}
             disabled={isOutOfStock || isAdding}
             onClick={handleAddToCart}
-            className="mt-2.5 sm:mt-3 w-full gap-1.5 sm:gap-2 rounded-lg text-xs font-semibold transition-transform duration-150 active:scale-[0.99]"
+            className="mt-2.5 h-9 w-full gap-1.5 rounded-lg text-xs font-semibold transition-transform duration-150 active:scale-[0.99] sm:mt-3 sm:h-10 sm:gap-2"
           >
             {isAdding ? (
               <Loader className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
