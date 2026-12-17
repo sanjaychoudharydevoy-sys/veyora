@@ -92,26 +92,26 @@ export function ProductCarouselSection({
     <section aria-label={title} className="py-8 sm:py-12">
       <Container size="xl">
         {/* Section Header */}
-        <div className="mb-6 flex items-end justify-between gap-4 sm:mb-7">
-          <div>
+        <div className="mb-6 flex items-end justify-between gap-3 sm:mb-7 sm:gap-4">
+          <div className="min-w-0">
             {eyebrow ? (
               <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground sm:text-[11px]">
                 {eyebrow}
               </p>
             ) : null}
-            <h2 className="mt-1.5 font-heading text-[22px] font-semibold tracking-tight text-foreground sm:text-[28px]">
+            <h2 className="mt-1.5 font-heading text-[22px] font-semibold leading-tight tracking-tight text-foreground sm:text-[28px]">
               {title}
             </h2>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex shrink-0 items-center gap-3">
             {viewAllHref ? (
               <Link
                 href={viewAllHref}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground transition-colors hover:text-primary"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-foreground transition-colors hover:text-primary"
               >
                 <span>View All</span>
-                <ArrowRight className="h-3.5 w-3.5" />
+                <ArrowRight className="h-3.5 w-3.5 shrink-0" />
               </Link>
             ) : null}
 

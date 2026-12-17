@@ -75,10 +75,10 @@ export function FlashSaleSection({
             </div>
             <Link
               href={viewAllHref}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-foreground transition-colors hover:text-primary"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-semibold text-foreground transition-colors hover:text-primary"
             >
               View All
-              <ArrowRight className="h-3.5 w-3.5" />
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" />
             </Link>
           </div>
         </div>

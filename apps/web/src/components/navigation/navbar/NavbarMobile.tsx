@@ -6,6 +6,7 @@ import { Container } from "@/components/ui/container";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { NavbarLogo } from "./NavbarLogo";
+import { ThemeToggle } from "@/components/common/theme-toggle";
 import { useCategories } from "@/hooks/use-catalog";
 import { useUIStore } from "@/stores/ui-store";
 import { useAuthStore } from "@/stores/auth-store";
@@ -97,10 +98,7 @@ export function NavbarMobile({ onOpenSearch, className }: NavbarMobileProps) {
           <Menu className="h-5 w-5" />
         </Button>
 
-        {/* Center Logo */}
-        <NavbarLogo />
-
-        {/* Right Actions: Search + Cart */}
+        {/* Right Actions: Search + Theme Toggle + Cart */}
         <div className="flex items-center gap-1">
           <Button
             type="button"
@@ -112,6 +110,8 @@ export function NavbarMobile({ onOpenSearch, className }: NavbarMobileProps) {
           >
             <Search className="h-5 w-5" />
           </Button>
+
+          <ThemeToggle className="h-10 w-10 min-h-11 min-w-11" />
 
           <Button
             type="button"
