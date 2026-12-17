@@ -56,7 +56,7 @@ export function PromoBannerSection({
           )}
         >
           {primaryBanner ? (
-            <div className="relative flex min-h-72 items-center overflow-hidden bg-card px-7 py-10 sm:min-h-80 sm:px-10">
+            <div className="relative flex min-h-64 items-center overflow-hidden bg-card px-5 py-8 sm:min-h-80 sm:px-8 sm:py-10 lg:px-10">
               {/* Full-bleed Campaign Image */}
               <div className="pointer-events-none absolute inset-0">
                 <OptimizedImage
@@ -86,7 +86,7 @@ export function PromoBannerSection({
                     {primaryBanner.badgeText || primaryBanner.subtitle}
                   </Badge>
                 ) : null}
-                <h2 className="font-heading text-3xl font-bold tracking-tight text-foreground sm:text-4xl">
+                <h2 className="font-heading text-2xl font-bold tracking-tight text-foreground sm:text-3xl lg:text-4xl">
                   {primaryBanner.discount?.isActive && primaryBanner.discount.value > 0
                     ? primaryBanner.discount.label ||
                       (primaryBanner.discount.type === "percentage"
@@ -100,7 +100,10 @@ export function PromoBannerSection({
                   </p>
                 ) : null}
                 {primaryBanner.ctaLabel && primaryBanner.ctaUrl ? (
-                  <Button asChild className="mt-5 h-9 rounded-md px-5 text-xs font-semibold">
+                  <Button
+                    asChild
+                    className="mt-5 h-10 rounded-md px-5 text-xs font-semibold sm:h-11"
+                  >
                     <Link href={primaryBanner.ctaUrl} className="inline-flex items-center gap-1.5">
                       {primaryBanner.ctaLabel}
                       <ArrowRight className="h-3.5 w-3.5" />
@@ -112,8 +115,8 @@ export function PromoBannerSection({
           ) : null}
 
           {activeBenefits.length > 0 ? (
-            <div className="flex items-center bg-card px-7 py-8 sm:px-10">
-              <div className="grid w-full grid-cols-2 gap-x-6 gap-y-7">
+            <div className="flex items-center bg-card px-5 py-7 sm:px-8 sm:py-8 lg:px-10">
+              <div className="grid w-full grid-cols-2 gap-x-4 gap-y-6 sm:gap-x-6 sm:gap-y-7">
                 {activeBenefits.map((benefit) => {
                   const Icon = BENEFIT_ICONS[benefit.icon] || Sparkles;
                   return (

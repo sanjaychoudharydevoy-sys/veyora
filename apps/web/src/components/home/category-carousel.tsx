@@ -101,15 +101,15 @@ export function CategoryCarousel({
   const showControls = canPrev || canNext;
 
   return (
-    <section aria-label={title} className="bg-background py-10 sm:py-14">
+    <section aria-label={title} className="bg-background py-8 sm:py-12 lg:py-14">
       <Container size="xl">
         {/* Section Header */}
-        <div className="mb-7 flex items-end justify-between gap-4 sm:mb-8">
+        <div className="mb-6 flex items-end justify-between gap-4 sm:mb-7">
           <div>
-            <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground sm:text-[11px]">
               {eyebrow}
             </p>
-            <h2 className="mt-1.5 text-2xl font-semibold tracking-tight text-foreground sm:text-[28px]">
+            <h2 className="mt-1.5 font-heading text-[22px] font-semibold tracking-tight text-foreground sm:text-[28px]">
               {title}
             </h2>
           </div>
@@ -124,7 +124,7 @@ export function CategoryCarousel({
             </Link>
 
             {showControls ? (
-              <div className="flex items-center gap-1.5">
+              <div className="hidden items-center gap-1.5 sm:flex">
                 <Button
                   type="button"
                   variant="outline"
@@ -132,7 +132,7 @@ export function CategoryCarousel({
                   onClick={() => api?.scrollPrev()}
                   disabled={!canPrev}
                   aria-label="Previous categories"
-                  className="h-8 w-8 rounded-full border-border bg-background text-foreground shadow-none hover:bg-accent disabled:opacity-40"
+                  className="h-9 w-9 rounded-full border-border bg-background text-foreground shadow-none hover:bg-accent disabled:opacity-40"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
                 </Button>
@@ -143,7 +143,7 @@ export function CategoryCarousel({
                   onClick={() => api?.scrollNext()}
                   disabled={!canNext}
                   aria-label="Next categories"
-                  className="h-8 w-8 rounded-full border-border bg-background text-foreground shadow-none hover:bg-accent disabled:opacity-40"
+                  className="h-9 w-9 rounded-full border-border bg-background text-foreground shadow-none hover:bg-accent disabled:opacity-40"
                 >
                   <ArrowRight className="h-3.5 w-3.5" />
                 </Button>

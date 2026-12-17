@@ -51,16 +51,16 @@ export function FeaturedCollectionsCarousel({
   if (collections.length === 0) return null;
 
   return (
-    <section aria-label={title} className="py-10 sm:py-14">
+    <section aria-label={title} className="py-8 sm:py-12 lg:py-14">
       <Container size="xl">
-        <div className="mb-6 flex items-end justify-between gap-4">
+        <div className="mb-6 flex items-end justify-between gap-4 sm:mb-7">
           <div>
             {eyebrow ? (
-              <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground sm:text-[11px]">
                 {eyebrow}
               </p>
             ) : null}
-            <h2 className="mt-1 font-heading text-2xl font-bold tracking-tight sm:text-3xl">
+            <h2 className="mt-1.5 font-heading text-[22px] font-semibold tracking-tight text-foreground sm:text-[28px] lg:text-3xl">
               {title}
             </h2>
           </div>
