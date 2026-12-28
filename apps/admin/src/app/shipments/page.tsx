@@ -647,7 +647,54 @@ export default function AdminShipmentsPage() {
                         : "2-4 Business Days"}
                     </span>
                   </div>
+                  {(selectedShipment.providerOrderId || selectedShipment.providerShipmentId) && (
+                    <div>
+                      <span className="text-muted-foreground block">Provider Ref</span>
+                      <span className="font-mono text-foreground mt-0.5 block">
+                        {selectedShipment.providerShipmentId || selectedShipment.providerOrderId}
+                      </span>
+                    </div>
+                  )}
+                  {(selectedShipment.labelUrl || selectedShipment.manifestUrl) && (
+                    <div className="col-span-2 flex flex-wrap gap-3 pt-1">
+                      {selectedShipment.labelUrl && (
+                        <a
+                          href={selectedShipment.labelUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-primary underline font-medium"
+                        >
+                          Download Shipping Label
+                        </a>
+                      )}
+                      {selectedShipment.manifestUrl && (
+                        <a
+                          href={selectedShipment.manifestUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-primary underline font-medium"
+                        >
+                          Download Manifest
+                        </a>
+                      )}
+                    </div>
+                  )}
                 </div>
+
+                {(selectedShipment.ndrReason || selectedShipment.rtoInitiatedAt) && (
+                  <div className="rounded-lg border border-rose-500/30 bg-rose-500/5 p-3 text-xs space-y-1">
+                    {selectedShipment.ndrReason && (
+                      <p className="text-rose-600 dark:text-rose-400 font-medium">
+                        NDR Reason: {selectedShipment.ndrReason}
+                      </p>
+                    )}
+                    {selectedShipment.rtoInitiatedAt && (
+                      <p className="text-orange-600 dark:text-orange-400">
+                        RTO Initiated: {new Date(selectedShipment.rtoInitiatedAt).toLocaleString()}
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 {/* Destination Address */}
                 <div className="text-xs">

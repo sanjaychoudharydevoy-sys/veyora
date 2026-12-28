@@ -1140,6 +1140,39 @@ export class ShippingService {
       }
     }
 
+    if ((payload.status === "failed_delivery" || payload.status === "returned") && linkedOrder) {
+      if (payload.status === "returned") {
+        linkedOrder.statusHistory.push({
+          fromStatus: linkedOrder.status,
+          toStatus: linkedOrder.status,
+          changedBy: adminActor.email || adminActor.id,
+          role: adminActor.role || "system",
+          reason: `Shipment #${shipment.shipmentNumber} marked RTO/returned (${desc})`,
+          timestamp: eventTimestamp,
+        });
+        await linkedOrder.save().catch(() => undefined);
+      }
+
+      if (linkedOrder.userId) {
+        await notificationService
+          .createNotification({
+            userId: linkedOrder.userId.toString(),
+            type: "shipping",
+            title:
+              payload.status === "returned"
+                ? "Shipment Returning to Origin"
+                : "Delivery Attempt Unsuccessful",
+            message:
+              payload.status === "returned"
+                ? `Your package #${shipment.shipmentNumber} is being returned to our atelier (${desc}).`
+                : `Delivery attempt for package #${shipment.shipmentNumber} was unsuccessful: ${desc}`,
+            actionUrl: `/orders/${linkedOrder._id.toString()}`,
+            idempotencyKey: `shipping-exception:${shipment._id.toString()}:${eventKey}`,
+          })
+          .catch(() => undefined);
+      }
+    }
+
     try {
       eventPublisher.publishShipmentUpdate({
         id: shipment._id.toString(),
