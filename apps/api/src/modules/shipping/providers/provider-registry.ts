@@ -1,7 +1,9 @@
 import { CarrierType } from "@veyora/types";
 import { AppError, BadRequestError } from "@veyora/utils";
+import { env } from "../../../config/env";
 import { IShippingProvider } from "./shipping-provider.interface";
 import { MockLogisticsProvider } from "./mock-logistics.provider";
+import { ShiprocketProvider } from "./shiprocket/shiprocket.provider";
 
 const SUPPORTED_CARRIERS: ReadonlyArray<{ code: CarrierType; name: string }> = [
   { code: "delhivery", name: "Delhivery Express" },
@@ -20,6 +22,10 @@ export class ShippingProviderRegistry {
   private constructor() {
     for (const carrier of SUPPORTED_CARRIERS) {
       this.mockProviders.set(carrier.code, new MockLogisticsProvider(carrier.code, carrier.name));
+    }
+
+    if (env.SHIPROCKET_ENABLED) {
+      this.register(new ShiprocketProvider());
     }
   }
 

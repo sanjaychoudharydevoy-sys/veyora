@@ -672,6 +672,9 @@ export class ShippingService {
         carrier: carrierCode,
         shippingMethod: payload.shippingMethod || order.shippingMethod,
         customTrackingNumber: payload.trackingNumber,
+        paymentMethod: order.paymentMethod === "cod" ? "COD" : "Prepaid",
+        customerEmail: order.customerEmail,
+        subtotal: shipmentItems.reduce((sum, i) => sum + Number(i.price) * Number(i.quantity), 0),
       });
     } catch (providerErr: unknown) {
       const errMsg = providerErr instanceof Error ? providerErr.message : "Carrier API error";
@@ -699,7 +702,14 @@ export class ShippingService {
         pendingShipment.carrierName = payload.carrierName || providerResult.carrierName;
         pendingShipment.trackingUrl = payload.trackingUrl || providerResult.trackingUrl;
         pendingShipment.labelUrl = providerResult.labelUrl || "";
+        pendingShipment.manifestUrl = providerResult.manifestUrl || "";
         pendingShipment.providerReferenceId = providerResult.providerReferenceId;
+        pendingShipment.providerOrderId = providerResult.providerOrderId;
+        pendingShipment.providerShipmentId = providerResult.providerShipmentId;
+        pendingShipment.providerCourierId = providerResult.providerCourierId;
+        if (providerResult.pickupScheduledAt) {
+          pendingShipment.pickupScheduledAt = new Date(providerResult.pickupScheduledAt);
+        }
         pendingShipment.providerMode = providerResult.providerMode || provider.providerMode;
         pendingShipment.status = "manifested";
         pendingShipment.operationState = "manifested";
@@ -1407,6 +1417,9 @@ export class ShippingService {
       status: doc.status as ShipmentStatus,
       operationState: doc.operationState,
       providerReferenceId: doc.providerReferenceId,
+      providerOrderId: doc.providerOrderId,
+      providerShipmentId: doc.providerShipmentId,
+      providerCourierId: doc.providerCourierId,
       providerMode: doc.providerMode,
       providerError: doc.providerError,
       idempotencyKey: doc.idempotencyKey,
@@ -1435,6 +1448,10 @@ export class ShippingService {
       },
       trackingUrl: doc.trackingUrl,
       labelUrl: doc.labelUrl,
+      manifestUrl: doc.manifestUrl,
+      pickupScheduledAt: doc.pickupScheduledAt ? doc.pickupScheduledAt.toISOString() : undefined,
+      ndrReason: doc.ndrReason || undefined,
+      rtoInitiatedAt: doc.rtoInitiatedAt ? doc.rtoInitiatedAt.toISOString() : undefined,
       trackingEvents: (doc.trackingEvents || []).map((e) => ({
         id: e.id,
         eventId: e.eventId,

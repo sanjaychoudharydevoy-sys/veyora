@@ -33,6 +33,16 @@ export interface ProviderCreateShipmentParams {
   carrier?: string;
   shippingMethod?: string;
   customTrackingNumber?: string;
+  paymentMethod?: "Prepaid" | "COD";
+  customerEmail?: string;
+  subtotal?: number;
+  weightGrams?: number;
+  dimensionsCm?: {
+    length: number;
+    breadth: number;
+    height: number;
+  };
+  courierId?: number;
 }
 
 export interface ProviderShipmentResult {
@@ -41,8 +51,13 @@ export interface ProviderShipmentResult {
   carrier: CarrierType | string;
   carrierName: string;
   providerReferenceId?: string;
+  providerOrderId?: string;
+  providerShipmentId?: string;
+  providerCourierId?: number;
   providerMode?: "mock" | "live";
   labelUrl?: string;
+  manifestUrl?: string;
+  pickupScheduledAt?: string;
   estimatedDeliveryDate: string;
   initialEvents: TrackingEventDto[];
 }
