@@ -7,6 +7,8 @@ import { ShipmentModel, IShipmentDoc, IShipmentItem } from "../models/shipment.m
 import { Order, IOrder } from "../../checkout/models/order.model";
 import { checkoutService } from "../../checkout/services/checkout.service";
 import { providerRegistry } from "../providers/provider-registry";
+import { isRtoStatus, mapShiprocketStatus } from "../providers/shiprocket/shiprocket-status-mapper";
+import { env } from "../../../config/env";
 import {
   ShipmentDto,
   PublicShipmentTrackingDto,
@@ -1132,6 +1134,103 @@ export class ShippingService {
       },
       { id: `webhook:${normalizedCarrier}`, email: `webhook@${normalizedCarrier}`, role: "system" }
     );
+  }
+
+  public async handleShiprocketWebhook(
+    apiKeyHeader: string | undefined,
+    payload: {
+      awb?: string;
+      awb_code?: string;
+      shipment_id?: string | number;
+      current_status?: string;
+      courier_name?: string;
+      current_timestamp?: string;
+      scans?: Array<{
+        location?: string;
+        activity?: string;
+        date?: string;
+        status?: string;
+        "sr-status-label"?: string;
+      }>;
+    }
+  ): Promise<{ ignored?: boolean; shipment?: ShipmentDto }> {
+    const secret = env.SHIPROCKET_WEBHOOK_SECRET.trim();
+    if (!secret) {
+      throw new UnauthorizedError("Shiprocket webhook secret is not configured.");
+    }
+
+    if (!apiKeyHeader) {
+      throw new UnauthorizedError("Missing x-api-key webhook header.");
+    }
+
+    const providedBuf = Buffer.from(apiKeyHeader);
+    const expectedBuf = Buffer.from(secret);
+    if (
+      providedBuf.length !== expectedBuf.length ||
+      !crypto.timingSafeEqual(providedBuf, expectedBuf)
+    ) {
+      throw new UnauthorizedError("Invalid webhook security token.");
+    }
+
+    const awb = (payload.awb || payload.awb_code || "").trim();
+    const srShipmentId =
+      payload.shipment_id !== undefined ? String(payload.shipment_id).trim() : "";
+
+    let shipment: IShipmentDoc | null = null;
+    if (awb) {
+      shipment = await ShipmentModel.findOne({ trackingNumber: awb });
+    }
+    if (!shipment && srShipmentId) {
+      shipment = await ShipmentModel.findOne({
+        carrier: "shiprocket",
+        providerShipmentId: srShipmentId,
+      });
+    }
+
+    if (!shipment) {
+      logger.warn("SHIPROCKET_WEBHOOK_UNKNOWN_SHIPMENT", "Ignoring webhook for unknown shipment", {
+        awb,
+        srShipmentId,
+      });
+      return { ignored: true };
+    }
+
+    const latestScan =
+      payload.scans && payload.scans.length > 0
+        ? payload.scans[payload.scans.length - 1]
+        : undefined;
+    const rawStatus =
+      payload.current_status || latestScan?.["sr-status-label"] || latestScan?.status || "";
+    const mappedStatus = mapShiprocketStatus(rawStatus);
+    const eventTimeStr = payload.current_timestamp || latestScan?.date || new Date().toISOString();
+    const parsedTime = new Date(eventTimeStr);
+    const isoTime = Number.isNaN(parsedTime.getTime())
+      ? new Date().toISOString()
+      : parsedTime.toISOString();
+
+    if (isRtoStatus(rawStatus) && !shipment.rtoInitiatedAt) {
+      shipment.rtoInitiatedAt = new Date(isoTime);
+      await shipment.save();
+    } else if (mappedStatus === "failed_delivery" && latestScan?.activity) {
+      shipment.ndrReason = latestScan.activity;
+      await shipment.save();
+    }
+
+    const eventId = `shiprocket:${shipment.trackingNumber}:${mappedStatus}:${isoTime}`;
+    const updated = await this.updateShipmentTracking(
+      shipment._id.toString(),
+      {
+        status: mappedStatus,
+        eventId,
+        timestamp: isoTime,
+        location: latestScan?.location || "",
+        description:
+          latestScan?.activity || rawStatus || this.defaultTrackingDescription(mappedStatus),
+      },
+      { id: "webhook:shiprocket", email: "webhook@shiprocket", role: "system" }
+    );
+
+    return { shipment: updated };
   }
 
   public async getShipment(identifier: string): Promise<ShipmentDto> {

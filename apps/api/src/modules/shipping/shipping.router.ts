@@ -8,6 +8,7 @@ import {
   createShipmentSchema,
   updateShipmentTrackingSchema,
   carrierWebhookSchema,
+  logisticsCallbackSchema,
   shipmentListQuerySchema,
   createShippingZoneSchema,
   createShippingMethodSchema,
@@ -49,6 +50,13 @@ router.post(
   "/shipping/webhooks/:carrier",
   validate({ body: carrierWebhookSchema }),
   shippingController.carrierWebhook.bind(shippingController)
+);
+
+// 3c. Neutral Logistics Callback (Shiprocket-compatible: no restricted substrings, x-api-key auth)
+router.post(
+  "/shipping/callbacks/logistics",
+  validate({ body: logisticsCallbackSchema }),
+  shippingController.logisticsCallback.bind(shippingController)
 );
 
 // ==========================================

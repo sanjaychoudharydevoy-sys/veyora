@@ -309,6 +309,28 @@ export class ShippingController {
       next(error);
     }
   }
+
+  /**
+   * POST /shipping/callbacks/logistics
+   * Neutral webhook URL compatible with Shiprocket URL restrictions.
+   */
+  public async logisticsCallback(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const apiKey = req.header("x-api-key");
+      const result = await shippingService.handleShiprocketWebhook(apiKey, req.body);
+
+      sendSuccess(res, {
+        statusCode: 200,
+        code: ApiShippingCode.SHIPMENT_TRACKING_UPDATED,
+        message: result.ignored
+          ? "Webhook acknowledged (shipment not found)."
+          : "Logistics callback processed successfully.",
+        data: result.shipment || { ignored: true },
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
 }
 
 export const shippingController = new ShippingController();
