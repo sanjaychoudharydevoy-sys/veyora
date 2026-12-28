@@ -46,6 +46,9 @@ export const adminShippingApi = {
   updateTracking: (id: string, payload: UpdateShipmentTrackingPayload): Promise<ShipmentDto> =>
     apiClient.patch<ShipmentDto>(`/admin/shipments/${id}/tracking`, payload),
 
+  syncTracking: (id: string): Promise<ShipmentDto> =>
+    apiClient.post<ShipmentDto>(`/admin/shipments/${id}/sync`, {}),
+
   listZones: (): Promise<ShippingZoneDto[]> =>
     apiClient.get<ShippingZoneDto[]>("/admin/shipping/zones"),
 

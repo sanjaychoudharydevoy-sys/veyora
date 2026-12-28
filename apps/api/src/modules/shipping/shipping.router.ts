@@ -8,6 +8,7 @@ import {
   createShipmentSchema,
   updateShipmentTrackingSchema,
   carrierWebhookSchema,
+  logisticsCallbackSchema,
   shipmentListQuerySchema,
   createShippingZoneSchema,
   createShippingMethodSchema,
@@ -51,6 +52,13 @@ router.post(
   shippingController.carrierWebhook.bind(shippingController)
 );
 
+// 3c. Neutral Logistics Callback (Shiprocket-compatible: no restricted substrings, x-api-key auth)
+router.post(
+  "/shipping/callbacks/logistics",
+  validate({ body: logisticsCallbackSchema }),
+  shippingController.logisticsCallback.bind(shippingController)
+);
+
 // ==========================================
 // ADMINISTRATOR SHIPPING & FULFILLMENT ROUTES
 // ==========================================
@@ -86,6 +94,13 @@ router.patch(
   requirePermission("shipping:write"),
   validate({ body: updateShipmentTrackingSchema }),
   shippingController.adminUpdateTracking.bind(shippingController)
+);
+
+// 7b. Admin Sync Live Tracking From Carrier
+router.post(
+  "/admin/shipments/:id/sync",
+  requirePermission("shipping:write"),
+  shippingController.adminSyncTracking.bind(shippingController)
 );
 
 // 8. Admin Shipping Zones

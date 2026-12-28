@@ -65,6 +65,22 @@ export const apiEnvSchema = z
     EMAIL_MAX_RETRY_ATTEMPTS: z.coerce.number().int().positive().default(5),
     RESEND_API_KEY: z.string().optional().default(""),
     BREVO_API_KEY: z.string().optional().default(""),
+    SHIPROCKET_ENABLED: z.coerce.boolean().optional().default(false),
+    SHIPROCKET_API_EMAIL: z.string().optional().default(""),
+    SHIPROCKET_API_PASSWORD: z.string().optional().default(""),
+    SHIPROCKET_BASE_URL: z
+      .string()
+      .url()
+      .optional()
+      .default("https://apiv2.shiprocket.in/v1/external"),
+    SHIPROCKET_PICKUP_LOCATION: z.string().optional().default("Primary"),
+    SHIPROCKET_PICKUP_PINCODE: z.string().optional().default(""),
+    SHIPROCKET_WEBHOOK_SECRET: z.string().optional().default(""),
+    SHIPROCKET_DEFAULT_WEIGHT_KG: z.coerce.number().positive().optional().default(0.5),
+    SHIPROCKET_DEFAULT_LENGTH_CM: z.coerce.number().positive().optional().default(30),
+    SHIPROCKET_DEFAULT_BREADTH_CM: z.coerce.number().positive().optional().default(25),
+    SHIPROCKET_DEFAULT_HEIGHT_CM: z.coerce.number().positive().optional().default(5),
+    SHIPROCKET_TIMEOUT_MS: z.coerce.number().int().positive().optional().default(15000),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV !== "test") {
@@ -191,6 +207,57 @@ export const apiEnvSchema = z
             code: z.ZodIssueCode.custom,
             path: [key],
             message: `Production environment cannot use the fallback ${key}`,
+          });
+        }
+      }
+    }
+
+    if (data.SHIPROCKET_ENABLED) {
+      if (!data.SHIPROCKET_API_EMAIL.trim()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["SHIPROCKET_API_EMAIL"],
+          message: "SHIPROCKET_API_EMAIL is required when SHIPROCKET_ENABLED=true",
+        });
+      }
+      if (!data.SHIPROCKET_API_PASSWORD.trim()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["SHIPROCKET_API_PASSWORD"],
+          message: "SHIPROCKET_API_PASSWORD is required when SHIPROCKET_ENABLED=true",
+        });
+      }
+      if (data.NODE_ENV !== "test") {
+        if (isPlaceholderSecret(data.SHIPROCKET_API_PASSWORD)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["SHIPROCKET_API_PASSWORD"],
+            message: "SHIPROCKET_API_PASSWORD cannot use a template placeholder value",
+          });
+        }
+        if (data.SHIPROCKET_WEBHOOK_SECRET && isPlaceholderSecret(data.SHIPROCKET_WEBHOOK_SECRET)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["SHIPROCKET_WEBHOOK_SECRET"],
+            message: "SHIPROCKET_WEBHOOK_SECRET cannot use a template placeholder value",
+          });
+        }
+      }
+      if (data.NODE_ENV === "production") {
+        if (!data.SHIPROCKET_WEBHOOK_SECRET.trim()) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["SHIPROCKET_WEBHOOK_SECRET"],
+            message:
+              "SHIPROCKET_WEBHOOK_SECRET is required in production when Shiprocket is enabled",
+          });
+        }
+        if (!/^\d{6}$/.test(data.SHIPROCKET_PICKUP_PINCODE.trim())) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["SHIPROCKET_PICKUP_PINCODE"],
+            message:
+              "SHIPROCKET_PICKUP_PINCODE must be a valid 6-digit Indian pincode in production",
           });
         }
       }

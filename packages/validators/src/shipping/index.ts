@@ -74,6 +74,33 @@ export const carrierWebhookSchema = z.object({
   description: z.string().max(500).optional(),
 });
 
+export const logisticsCallbackSchema = z
+  .object({
+    awb: z.string().optional(),
+    awb_code: z.string().optional(),
+    shipment_id: z.union([z.string(), z.number()]).optional(),
+    order_id: z.union([z.string(), z.number()]).optional(),
+    current_status: z.string().optional(),
+    current_status_id: z.union([z.string(), z.number()]).optional(),
+    courier_name: z.string().optional(),
+    current_timestamp: z.string().optional(),
+    etd: z.string().optional(),
+    scans: z
+      .array(
+        z
+          .object({
+            location: z.string().optional(),
+            activity: z.string().optional(),
+            date: z.string().optional(),
+            status: z.string().optional(),
+            "sr-status-label": z.string().optional(),
+          })
+          .passthrough()
+      )
+      .optional(),
+  })
+  .passthrough();
+
 export const shipmentListQuerySchema = z.object({
   page: z.coerce.number().int().positive().default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),

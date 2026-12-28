@@ -135,6 +135,9 @@ export interface ShipmentDto {
   status: ShipmentStatus;
   operationState?: ShipmentOperationState;
   providerReferenceId?: string;
+  providerOrderId?: string;
+  providerShipmentId?: string;
+  providerCourierId?: number;
   providerMode?: "mock" | "live";
   providerError?: string;
   idempotencyKey?: string;
@@ -142,6 +145,10 @@ export interface ShipmentDto {
   shippingAddress: AddressDto;
   trackingUrl?: string;
   labelUrl?: string;
+  manifestUrl?: string;
+  pickupScheduledAt?: string;
+  ndrReason?: string;
+  rtoInitiatedAt?: string;
   trackingEvents: TrackingEventDto[];
   shippedAt?: string;
   deliveredAt?: string;

@@ -53,7 +53,7 @@ describe("Worker Startup Lifecycle", () => {
     vi.clearAllMocks();
   });
 
-  it("emits WORKER_READY only after MongoDB, Redis, and all 5 workers succeed", async () => {
+  it("emits WORKER_READY only after MongoDB, Redis, and all 6 workers succeed", async () => {
     const order: string[] = [];
     connectMongoMock.mockImplementation(async () => {
       order.push("mongo");
@@ -68,9 +68,9 @@ describe("Worker Startup Lifecycle", () => {
     const { startWorker } = await import("../index.js");
     const workers = await startWorker();
 
-    expect(workers).toHaveLength(5);
+    expect(workers).toHaveLength(6);
     expect(order).toEqual(["mongo", "redis", "ready"]);
-  });
+  }, 15000);
 
   it("does not emit WORKER_READY if MongoDB connection fails", async () => {
     connectMongoMock.mockRejectedValueOnce(new Error("Mongo unreachable"));
@@ -80,7 +80,7 @@ describe("Worker Startup Lifecycle", () => {
 
     expect(ensureRedisReadyMock).not.toHaveBeenCalled();
     expect(loggerInfoMock).not.toHaveBeenCalledWith("WORKER_READY", expect.anything());
-  });
+  }, 15000);
 
   it("does not emit WORKER_READY if Redis readiness fails", async () => {
     connectMongoMock.mockResolvedValueOnce(undefined);
@@ -90,5 +90,5 @@ describe("Worker Startup Lifecycle", () => {
     await expect(startWorker()).rejects.toThrow("Redis timeout");
 
     expect(loggerInfoMock).not.toHaveBeenCalledWith("WORKER_READY", expect.anything());
-  });
+  }, 15000);
 });

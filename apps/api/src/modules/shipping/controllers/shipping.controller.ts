@@ -210,6 +210,27 @@ export class ShippingController {
   }
 
   /**
+   * POST /admin/shipments/:id/sync
+   */
+  public async adminSyncTracking(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const { id } = req.params;
+      const actor = req.user
+        ? { id: req.user.id, email: req.user.email, role: req.user.role }
+        : undefined;
+      const shipment = await shippingService.syncShipmentFromProvider(id as string, actor);
+      sendSuccess(res, {
+        statusCode: 200,
+        code: ApiShippingCode.SHIPMENT_TRACKING_UPDATED,
+        message: "Shipment tracking synced from carrier.",
+        data: shipment,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
    * GET /admin/shipping/zones
    */
   public async adminListZones(_req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -304,6 +325,28 @@ export class ShippingController {
         code: ApiShippingCode.SHIPMENT_TRACKING_UPDATED,
         message: "Carrier webhook processed successfully.",
         data: shipment,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * POST /shipping/callbacks/logistics
+   * Neutral webhook URL compatible with Shiprocket URL restrictions.
+   */
+  public async logisticsCallback(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const apiKey = req.header("x-api-key");
+      const result = await shippingService.handleShiprocketWebhook(apiKey, req.body);
+
+      sendSuccess(res, {
+        statusCode: 200,
+        code: ApiShippingCode.SHIPMENT_TRACKING_UPDATED,
+        message: result.ignored
+          ? "Webhook acknowledged (shipment not found)."
+          : "Logistics callback processed successfully.",
+        data: result.shipment || { ignored: true },
       });
     } catch (error) {
       next(error);
