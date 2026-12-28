@@ -761,7 +761,7 @@ export class ShippingService {
         carrier: carrierCode,
         shippingMethod: payload.shippingMethod || order.shippingMethod,
         customTrackingNumber: payload.trackingNumber,
-        paymentMethod: order.paymentMethod === "cod" ? "COD" : "Prepaid",
+        paymentMethod: "Prepaid",
         customerEmail: order.customerEmail,
         subtotal: shipmentItems.reduce((sum, i) => sum + Number(i.price) * Number(i.quantity), 0),
       });
