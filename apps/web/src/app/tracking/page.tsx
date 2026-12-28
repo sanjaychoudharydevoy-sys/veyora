@@ -185,7 +185,7 @@ function TrackingPageContent() {
 
       {/* Active Shipment Display */}
       {shipment && statusMeta && (
-        <div className="rounded-3xl border border-border/80 bg-card p-6 sm:p-8 space-y-6 shadow-sm">
+        <div className="rounded-3xl border border-border/80 bg-card p-6 sm:p-8 space-y-6">
           {/* Header row */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b">
             <div>

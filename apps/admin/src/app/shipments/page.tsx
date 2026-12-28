@@ -55,6 +55,7 @@ import {
   Plus,
   Send,
   Boxes,
+  RefreshCw,
 } from "lucide-react";
 import { notifyApiError, notifyApiSuccess, notifyInfo, notifyWarning } from "@/lib/notifications";
 
@@ -267,6 +268,16 @@ export default function AdminShipmentsPage() {
     onError: (err: any) => {
       notifyApiError(err);
     },
+  });
+
+  const syncTrackingMutation = useMutation({
+    mutationFn: (id: string) => adminShippingApi.syncTracking(id),
+    onSuccess: (updated) => {
+      notifyApiSuccess("Tracking synced from carrier");
+      setSelectedShipment(updated);
+      queryClient.invalidateQueries({ queryKey: ["admin-shipments"] });
+    },
+    onError: (err: any) => notifyApiError(err, "Failed to sync tracking from carrier"),
   });
 
   const shipments = shipmentsData?.data || [];
@@ -498,7 +509,17 @@ export default function AdminShipmentsPage() {
 
                       <TableCell>
                         <div className="flex flex-col">
-                          <span className="text-xs font-medium">{shipment.carrierName}</span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs font-medium">{shipment.carrierName}</span>
+                            {shipment.providerMode && (
+                              <Badge
+                                variant="outline"
+                                className="text-[10px] px-1.5 py-0 uppercase"
+                              >
+                                {shipment.providerMode}
+                              </Badge>
+                            )}
+                          </div>
                           <span className="text-[11px] text-muted-foreground capitalize">
                             {shipment.shippingMethod}
                           </span>
@@ -750,9 +771,24 @@ export default function AdminShipmentsPage() {
 
                 {/* Visual Tracking Events Timeline */}
                 <div>
-                  <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-3">
-                    Carrier Tracking Timeline
-                  </h4>
+                  <div className="flex items-center justify-between mb-3">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      Carrier Tracking Timeline
+                    </h4>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={syncTrackingMutation.isPending}
+                      onClick={() => syncTrackingMutation.mutate(selectedShipment.id)}
+                      className="h-7 text-xs gap-1.5"
+                    >
+                      <RefreshCw
+                        className={`h-3 w-3 ${syncTrackingMutation.isPending ? "animate-spin" : ""}`}
+                      />
+                      {syncTrackingMutation.isPending ? "Syncing..." : "Sync Live Tracking"}
+                    </Button>
+                  </div>
                   <div className="relative pl-6 space-y-4 before:absolute before:left-2 before:top-2 before:bottom-2 before:w-0.5 before:bg-border">
                     {selectedShipment.trackingEvents.map((event, idx) => (
                       <div key={idx} className="relative flex items-start gap-3 text-xs">
@@ -982,6 +1018,15 @@ export default function AdminShipmentsPage() {
                 </Select>
               </div>
             </div>
+
+            {selectedCarrier === "shiprocket" && (
+              <p className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
+                Shiprocket will create the adhoc order, assign an AWB, schedule courier pickup, and
+                generate the shipping label when{" "}
+                <code className="font-mono">SHIPROCKET_ENABLED=true</code> (or use local mock
+                logistics when <code className="font-mono">ALLOW_MOCK_SHIPPING=true</code>).
+              </p>
+            )}
 
             <div>
               <Label className="text-xs font-medium">Custom AWB / Waybill # (Optional)</Label>

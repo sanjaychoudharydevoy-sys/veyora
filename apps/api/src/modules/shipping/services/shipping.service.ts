@@ -1353,6 +1353,43 @@ export class ShippingService {
     return { shipment: updated };
   }
 
+  public async syncShipmentFromProvider(
+    shipmentId: string,
+    actor?: { id?: string; email?: string; role?: string }
+  ): Promise<ShipmentDto> {
+    const shipment = await this.findShipmentByIdOrTracking(shipmentId);
+    if (!shipment) {
+      throw new NotFoundError(
+        `Shipment not found with ID/AWB: ${shipmentId}`,
+        undefined,
+        ApiShippingCode.SHIPMENT_NOT_FOUND
+      );
+    }
+
+    const provider = providerRegistry.getProvider(shipment.carrier);
+    const liveTrack = await provider.trackShipment(shipment.trackingNumber);
+    const latestEvent = liveTrack.events?.[0];
+
+    if (liveTrack.status === shipment.status && !latestEvent) {
+      return this.toShipmentDto(shipment);
+    }
+
+    const eventTimestamp = latestEvent?.timestamp || new Date().toISOString();
+    const eventId = `sync:${shipment.trackingNumber}:${liveTrack.status}:${eventTimestamp}`;
+
+    return this.updateShipmentTracking(
+      shipment._id.toString(),
+      {
+        status: liveTrack.status,
+        eventId,
+        timestamp: eventTimestamp,
+        location: latestEvent?.location || "",
+        description: latestEvent?.description || this.defaultTrackingDescription(liveTrack.status),
+      },
+      actor || { id: "admin-sync", email: "admin-sync", role: "admin" }
+    );
+  }
+
   public async getShipment(identifier: string): Promise<ShipmentDto> {
     const shipment = await this.findShipmentByIdOrTracking(identifier);
     if (!shipment) {

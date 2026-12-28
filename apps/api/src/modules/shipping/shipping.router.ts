@@ -96,6 +96,13 @@ router.patch(
   shippingController.adminUpdateTracking.bind(shippingController)
 );
 
+// 7b. Admin Sync Live Tracking From Carrier
+router.post(
+  "/admin/shipments/:id/sync",
+  requirePermission("shipping:write"),
+  shippingController.adminSyncTracking.bind(shippingController)
+);
+
 // 8. Admin Shipping Zones
 router.get(
   "/admin/shipping/zones",
