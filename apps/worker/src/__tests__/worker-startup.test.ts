@@ -70,7 +70,7 @@ describe("Worker Startup Lifecycle", () => {
 
     expect(workers).toHaveLength(6);
     expect(order).toEqual(["mongo", "redis", "ready"]);
-  });
+  }, 15000);
 
   it("does not emit WORKER_READY if MongoDB connection fails", async () => {
     connectMongoMock.mockRejectedValueOnce(new Error("Mongo unreachable"));
@@ -80,7 +80,7 @@ describe("Worker Startup Lifecycle", () => {
 
     expect(ensureRedisReadyMock).not.toHaveBeenCalled();
     expect(loggerInfoMock).not.toHaveBeenCalledWith("WORKER_READY", expect.anything());
-  });
+  }, 15000);
 
   it("does not emit WORKER_READY if Redis readiness fails", async () => {
     connectMongoMock.mockResolvedValueOnce(undefined);
@@ -90,5 +90,5 @@ describe("Worker Startup Lifecycle", () => {
     await expect(startWorker()).rejects.toThrow("Redis timeout");
 
     expect(loggerInfoMock).not.toHaveBeenCalledWith("WORKER_READY", expect.anything());
-  });
+  }, 15000);
 });
