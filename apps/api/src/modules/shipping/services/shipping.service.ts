@@ -343,6 +343,93 @@ export class ShippingService {
       );
     }
 
+    if (
+      env.SHIPROCKET_ENABLED &&
+      country === "IN" &&
+      postalCode &&
+      /^\d{6}$/.test(postalCode) &&
+      env.SHIPROCKET_PICKUP_PINCODE
+    ) {
+      try {
+        const provider = providerRegistry.getProvider("shiprocket") as {
+          providerMode?: string;
+          checkServiceability?: (req: {
+            destinationPostalCode: string;
+            destinationCountry: string;
+            subtotal: number;
+            weightGrams?: number;
+          }) => Promise<
+            Array<{
+              courier_company_id: number;
+              courier_name: string;
+              rate: number;
+              estimated_delivery_days?: string;
+              etd?: string;
+            }>
+          >;
+        };
+        if (
+          provider.providerMode === "live" &&
+          typeof provider.checkServiceability === "function"
+        ) {
+          const totalWeight = payload.items?.reduce(
+            (sum, i) => sum + Number(i.weightGrams || 0) * Number(i.quantity || 1),
+            0
+          );
+          const couriers = await provider.checkServiceability({
+            destinationPostalCode: postalCode,
+            destinationCountry: country,
+            subtotal: payload.subtotal,
+            weightGrams: totalWeight && totalWeight > 0 ? totalWeight : undefined,
+          });
+          if (couriers.length > 0) {
+            const topCouriers = [...couriers]
+              .sort((a, b) => Number(a.rate) - Number(b.rate))
+              .slice(0, 3);
+            const quotes: ShippingRateQuote[] = topCouriers.map((c, idx) => {
+              const daysMax = Math.max(2, Number(c.estimated_delivery_days || 5) || 5);
+              const daysMin = Math.max(1, daysMax - 2);
+              const estDate = new Date();
+              estDate.setDate(estDate.getDate() + daysMax);
+              const isFree = idx === 0 && payload.subtotal >= 2000;
+              return {
+                methodId: `sr_${c.courier_company_id}`,
+                code: idx === 0 ? "standard" : "express",
+                name: c.courier_name,
+                description: `Live Shiprocket courier (${daysMin}-${daysMax} business days)`,
+                carrier: "shiprocket",
+                amount: isFree ? 0 : Math.round(Number(c.rate)),
+                originalAmount: Math.round(Number(c.rate)),
+                isFree,
+                currency: "INR",
+                estimatedDaysMin: daysMin,
+                estimatedDaysMax: daysMax,
+                estimatedDeliveryDate: c.etd
+                  ? c.etd.split(" ")[0]!
+                  : estDate.toISOString().split("T")[0]!,
+              };
+            });
+            return {
+              zoneName: matchedZone.name,
+              zoneCode: matchedZone.code,
+              quotes,
+            };
+          }
+          return {
+            zoneName: matchedZone.name,
+            zoneCode: matchedZone.code,
+            quotes: [],
+          };
+        }
+      } catch (srErr) {
+        logger.warn(
+          "SHIPROCKET_SERVICEABILITY_FALLBACK",
+          "Shiprocket serviceability failed, falling back to DB shipping methods",
+          { error: srErr instanceof Error ? srErr.message : String(srErr), postalCode }
+        );
+      }
+    }
+
     const quotes: ShippingRateQuote[] = methods.map((method: IShippingMethodDoc) => {
       const isFree =
         method.freeShippingThreshold !== null &&

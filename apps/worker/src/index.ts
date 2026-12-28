@@ -5,6 +5,7 @@ import {
   NotificationJobPayload,
   OrderJobPayload,
   PaymentJobPayload,
+  ShippingJobPayload,
   VeyoraJobData,
 } from "@veyora/types";
 import { logger } from "@veyora/utils";
@@ -18,6 +19,7 @@ import { processEmailJob, closeEmailTransporter } from "./processors/email.proce
 import { processNotificationJob } from "./processors/notification.processor";
 import { processOrderJob } from "./processors/order.processor";
 import { processPaymentJob } from "./processors/payment.processor";
+import { processShippingJob } from "./processors/shipping.processor";
 
 const activeWorkers: Worker[] = [];
 
@@ -100,6 +102,11 @@ export async function startWorker(): Promise<Worker[]> {
       async (job: Job<PaymentJobPayload>) => processPaymentJob(job),
       { connection: redisConnection, concurrency: env.CONCURRENCY }
     ),
+    new Worker<ShippingJobPayload>(
+      QUEUES.SHIPPING,
+      async (job: Job<ShippingJobPayload>) => processShippingJob(job),
+      { connection: redisConnection, concurrency: env.CONCURRENCY }
+    ),
     new Worker<VeyoraJobData>(
       QUEUES.SYSTEM,
       async (job: Job<VeyoraJobData>) => processSystemJob(job),
@@ -119,6 +126,18 @@ export async function startWorker(): Promise<Worker[]> {
       {
         name: "coupon:release-expired",
         data: { type: "coupon:release-expired" },
+      }
+    );
+  }
+
+  const shippingQueue = getQueue(QUEUES.SHIPPING);
+  if (typeof shippingQueue?.upsertJobScheduler === "function") {
+    await shippingQueue.upsertJobScheduler(
+      "shiprocket-tracking-sync",
+      { every: 30 * 60 * 1000 },
+      {
+        name: "shipping:sync-tracking",
+        data: { type: "shipping:sync-tracking" },
       }
     );
   }
