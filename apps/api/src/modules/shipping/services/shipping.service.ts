@@ -7,6 +7,8 @@ import { ShipmentModel, IShipmentDoc, IShipmentItem } from "../models/shipment.m
 import { Order, IOrder } from "../../checkout/models/order.model";
 import { checkoutService } from "../../checkout/services/checkout.service";
 import { providerRegistry } from "../providers/provider-registry";
+import { isRtoStatus, mapShiprocketStatus } from "../providers/shiprocket/shiprocket-status-mapper";
+import { env } from "../../../config/env";
 import {
   ShipmentDto,
   PublicShipmentTrackingDto,
@@ -341,6 +343,93 @@ export class ShippingService {
       );
     }
 
+    if (
+      env.SHIPROCKET_ENABLED &&
+      country === "IN" &&
+      postalCode &&
+      /^\d{6}$/.test(postalCode) &&
+      env.SHIPROCKET_PICKUP_PINCODE
+    ) {
+      try {
+        const provider = providerRegistry.getProvider("shiprocket") as {
+          providerMode?: string;
+          checkServiceability?: (req: {
+            destinationPostalCode: string;
+            destinationCountry: string;
+            subtotal: number;
+            weightGrams?: number;
+          }) => Promise<
+            Array<{
+              courier_company_id: number;
+              courier_name: string;
+              rate: number;
+              estimated_delivery_days?: string;
+              etd?: string;
+            }>
+          >;
+        };
+        if (
+          provider.providerMode === "live" &&
+          typeof provider.checkServiceability === "function"
+        ) {
+          const totalWeight = payload.items?.reduce(
+            (sum, i) => sum + Number(i.weightGrams || 0) * Number(i.quantity || 1),
+            0
+          );
+          const couriers = await provider.checkServiceability({
+            destinationPostalCode: postalCode,
+            destinationCountry: country,
+            subtotal: payload.subtotal,
+            weightGrams: totalWeight && totalWeight > 0 ? totalWeight : undefined,
+          });
+          if (couriers.length > 0) {
+            const topCouriers = [...couriers]
+              .sort((a, b) => Number(a.rate) - Number(b.rate))
+              .slice(0, 3);
+            const quotes: ShippingRateQuote[] = topCouriers.map((c, idx) => {
+              const daysMax = Math.max(2, Number(c.estimated_delivery_days || 5) || 5);
+              const daysMin = Math.max(1, daysMax - 2);
+              const estDate = new Date();
+              estDate.setDate(estDate.getDate() + daysMax);
+              const isFree = idx === 0 && payload.subtotal >= 2000;
+              return {
+                methodId: `sr_${c.courier_company_id}`,
+                code: idx === 0 ? "standard" : "express",
+                name: c.courier_name,
+                description: `Live Shiprocket courier (${daysMin}-${daysMax} business days)`,
+                carrier: "shiprocket",
+                amount: isFree ? 0 : Math.round(Number(c.rate)),
+                originalAmount: Math.round(Number(c.rate)),
+                isFree,
+                currency: "INR",
+                estimatedDaysMin: daysMin,
+                estimatedDaysMax: daysMax,
+                estimatedDeliveryDate: c.etd
+                  ? c.etd.split(" ")[0]!
+                  : estDate.toISOString().split("T")[0]!,
+              };
+            });
+            return {
+              zoneName: matchedZone.name,
+              zoneCode: matchedZone.code,
+              quotes,
+            };
+          }
+          return {
+            zoneName: matchedZone.name,
+            zoneCode: matchedZone.code,
+            quotes: [],
+          };
+        }
+      } catch (srErr) {
+        logger.warn(
+          "SHIPROCKET_SERVICEABILITY_FALLBACK",
+          "Shiprocket serviceability failed, falling back to DB shipping methods",
+          { error: srErr instanceof Error ? srErr.message : String(srErr), postalCode }
+        );
+      }
+    }
+
     const quotes: ShippingRateQuote[] = methods.map((method: IShippingMethodDoc) => {
       const isFree =
         method.freeShippingThreshold !== null &&
@@ -672,6 +761,9 @@ export class ShippingService {
         carrier: carrierCode,
         shippingMethod: payload.shippingMethod || order.shippingMethod,
         customTrackingNumber: payload.trackingNumber,
+        paymentMethod: "Prepaid",
+        customerEmail: order.customerEmail,
+        subtotal: shipmentItems.reduce((sum, i) => sum + Number(i.price) * Number(i.quantity), 0),
       });
     } catch (providerErr: unknown) {
       const errMsg = providerErr instanceof Error ? providerErr.message : "Carrier API error";
@@ -699,7 +791,14 @@ export class ShippingService {
         pendingShipment.carrierName = payload.carrierName || providerResult.carrierName;
         pendingShipment.trackingUrl = payload.trackingUrl || providerResult.trackingUrl;
         pendingShipment.labelUrl = providerResult.labelUrl || "";
+        pendingShipment.manifestUrl = providerResult.manifestUrl || "";
         pendingShipment.providerReferenceId = providerResult.providerReferenceId;
+        pendingShipment.providerOrderId = providerResult.providerOrderId;
+        pendingShipment.providerShipmentId = providerResult.providerShipmentId;
+        pendingShipment.providerCourierId = providerResult.providerCourierId;
+        if (providerResult.pickupScheduledAt) {
+          pendingShipment.pickupScheduledAt = new Date(providerResult.pickupScheduledAt);
+        }
         pendingShipment.providerMode = providerResult.providerMode || provider.providerMode;
         pendingShipment.status = "manifested";
         pendingShipment.operationState = "manifested";
@@ -1041,6 +1140,39 @@ export class ShippingService {
       }
     }
 
+    if ((payload.status === "failed_delivery" || payload.status === "returned") && linkedOrder) {
+      if (payload.status === "returned") {
+        linkedOrder.statusHistory.push({
+          fromStatus: linkedOrder.status,
+          toStatus: linkedOrder.status,
+          changedBy: adminActor.email || adminActor.id,
+          role: adminActor.role || "system",
+          reason: `Shipment #${shipment.shipmentNumber} marked RTO/returned (${desc})`,
+          timestamp: eventTimestamp,
+        });
+        await linkedOrder.save().catch(() => undefined);
+      }
+
+      if (linkedOrder.userId) {
+        await notificationService
+          .createNotification({
+            userId: linkedOrder.userId.toString(),
+            type: "shipping",
+            title:
+              payload.status === "returned"
+                ? "Shipment Returning to Origin"
+                : "Delivery Attempt Unsuccessful",
+            message:
+              payload.status === "returned"
+                ? `Your package #${shipment.shipmentNumber} is being returned to our atelier (${desc}).`
+                : `Delivery attempt for package #${shipment.shipmentNumber} was unsuccessful: ${desc}`,
+            actionUrl: `/orders/${linkedOrder._id.toString()}`,
+            idempotencyKey: `shipping-exception:${shipment._id.toString()}:${eventKey}`,
+          })
+          .catch(() => undefined);
+      }
+    }
+
     try {
       eventPublisher.publishShipmentUpdate({
         id: shipment._id.toString(),
@@ -1121,6 +1253,140 @@ export class ShippingService {
         description: payload.description,
       },
       { id: `webhook:${normalizedCarrier}`, email: `webhook@${normalizedCarrier}`, role: "system" }
+    );
+  }
+
+  public async handleShiprocketWebhook(
+    apiKeyHeader: string | undefined,
+    payload: {
+      awb?: string;
+      awb_code?: string;
+      shipment_id?: string | number;
+      current_status?: string;
+      courier_name?: string;
+      current_timestamp?: string;
+      scans?: Array<{
+        location?: string;
+        activity?: string;
+        date?: string;
+        status?: string;
+        "sr-status-label"?: string;
+      }>;
+    }
+  ): Promise<{ ignored?: boolean; shipment?: ShipmentDto }> {
+    const secret = env.SHIPROCKET_WEBHOOK_SECRET.trim();
+    if (!secret) {
+      throw new UnauthorizedError("Shiprocket webhook secret is not configured.");
+    }
+
+    if (!apiKeyHeader) {
+      throw new UnauthorizedError("Missing x-api-key webhook header.");
+    }
+
+    const providedBuf = Buffer.from(apiKeyHeader);
+    const expectedBuf = Buffer.from(secret);
+    if (
+      providedBuf.length !== expectedBuf.length ||
+      !crypto.timingSafeEqual(providedBuf, expectedBuf)
+    ) {
+      throw new UnauthorizedError("Invalid webhook security token.");
+    }
+
+    const awb = (payload.awb || payload.awb_code || "").trim();
+    const srShipmentId =
+      payload.shipment_id !== undefined ? String(payload.shipment_id).trim() : "";
+
+    let shipment: IShipmentDoc | null = null;
+    if (awb) {
+      shipment = await ShipmentModel.findOne({ trackingNumber: awb });
+    }
+    if (!shipment && srShipmentId) {
+      shipment = await ShipmentModel.findOne({
+        carrier: "shiprocket",
+        providerShipmentId: srShipmentId,
+      });
+    }
+
+    if (!shipment) {
+      logger.warn("SHIPROCKET_WEBHOOK_UNKNOWN_SHIPMENT", "Ignoring webhook for unknown shipment", {
+        awb,
+        srShipmentId,
+      });
+      return { ignored: true };
+    }
+
+    const latestScan =
+      payload.scans && payload.scans.length > 0
+        ? payload.scans[payload.scans.length - 1]
+        : undefined;
+    const rawStatus =
+      payload.current_status || latestScan?.["sr-status-label"] || latestScan?.status || "";
+    const mappedStatus = mapShiprocketStatus(rawStatus);
+    const eventTimeStr = payload.current_timestamp || latestScan?.date || new Date().toISOString();
+    const parsedTime = new Date(eventTimeStr);
+    const isoTime = Number.isNaN(parsedTime.getTime())
+      ? new Date().toISOString()
+      : parsedTime.toISOString();
+
+    if (isRtoStatus(rawStatus) && !shipment.rtoInitiatedAt) {
+      shipment.rtoInitiatedAt = new Date(isoTime);
+      await shipment.save();
+    } else if (mappedStatus === "failed_delivery" && latestScan?.activity) {
+      shipment.ndrReason = latestScan.activity;
+      await shipment.save();
+    }
+
+    const eventId = `shiprocket:${shipment.trackingNumber}:${mappedStatus}:${isoTime}`;
+    const updated = await this.updateShipmentTracking(
+      shipment._id.toString(),
+      {
+        status: mappedStatus,
+        eventId,
+        timestamp: isoTime,
+        location: latestScan?.location || "",
+        description:
+          latestScan?.activity || rawStatus || this.defaultTrackingDescription(mappedStatus),
+      },
+      { id: "webhook:shiprocket", email: "webhook@shiprocket", role: "system" }
+    );
+
+    return { shipment: updated };
+  }
+
+  public async syncShipmentFromProvider(
+    shipmentId: string,
+    actor?: { id?: string; email?: string; role?: string }
+  ): Promise<ShipmentDto> {
+    const shipment = await this.findShipmentByIdOrTracking(shipmentId);
+    if (!shipment) {
+      throw new NotFoundError(
+        `Shipment not found with ID/AWB: ${shipmentId}`,
+        undefined,
+        ApiShippingCode.SHIPMENT_NOT_FOUND
+      );
+    }
+
+    const provider = providerRegistry.getProvider(shipment.carrier);
+    const liveTrack = await provider.trackShipment(shipment.trackingNumber);
+    const latestEvent = liveTrack.events?.[0];
+
+    if (liveTrack.status === shipment.status && !latestEvent) {
+      return this.toShipmentDto(shipment);
+    }
+
+    const eventTimestamp = latestEvent?.timestamp || new Date().toISOString();
+    const eventId = `sync:${shipment.trackingNumber}:${liveTrack.status}:${eventTimestamp}`;
+
+    return this.updateShipmentTracking(
+      shipment._id.toString(),
+      {
+        status: liveTrack.status,
+        eventId,
+        timestamp: eventTimestamp,
+        location: latestEvent?.location || "",
+        description: latestEvent?.description || this.defaultTrackingDescription(liveTrack.status),
+      },
+      actor || { id: "admin-sync", email: "admin-sync", role: "admin" }
     );
   }
 
@@ -1407,6 +1673,9 @@ export class ShippingService {
       status: doc.status as ShipmentStatus,
       operationState: doc.operationState,
       providerReferenceId: doc.providerReferenceId,
+      providerOrderId: doc.providerOrderId,
+      providerShipmentId: doc.providerShipmentId,
+      providerCourierId: doc.providerCourierId,
       providerMode: doc.providerMode,
       providerError: doc.providerError,
       idempotencyKey: doc.idempotencyKey,
@@ -1435,6 +1704,10 @@ export class ShippingService {
       },
       trackingUrl: doc.trackingUrl,
       labelUrl: doc.labelUrl,
+      manifestUrl: doc.manifestUrl,
+      pickupScheduledAt: doc.pickupScheduledAt ? doc.pickupScheduledAt.toISOString() : undefined,
+      ndrReason: doc.ndrReason || undefined,
+      rtoInitiatedAt: doc.rtoInitiatedAt ? doc.rtoInitiatedAt.toISOString() : undefined,
       trackingEvents: (doc.trackingEvents || []).map((e) => ({
         id: e.id,
         eventId: e.eventId,

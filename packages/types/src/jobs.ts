@@ -88,6 +88,15 @@ export interface PaymentJobPayload {
   createdAt?: string;
 }
 
+export interface ShippingJobPayload {
+  type: "shipping:sync-tracking" | "shipping:webhook-process";
+  shipmentId?: string;
+  awb?: string;
+  payload?: Record<string, unknown>;
+  idempotencyKey?: string;
+  createdAt?: string;
+}
+
 export interface SystemPingJobData {
   type: "system:ping";
   source: string;
@@ -101,6 +110,7 @@ export type VeyoraJobData =
   | NotificationJobPayload
   | OrderJobPayload
   | PaymentJobPayload
+  | ShippingJobPayload
   | SystemPingJobData;
 
 export interface JobExecutionResult {

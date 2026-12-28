@@ -141,4 +141,29 @@ describe("apiEnvSchema — Real Payment & Environment Guardrails", () => {
     });
     expect(devRes.success).toBe(true);
   });
+
+  it("validates Shiprocket configuration when SHIPROCKET_ENABLED=true", () => {
+    const missingCreds = apiEnvSchema.safeParse({
+      ...validProductionBase,
+      SHIPROCKET_ENABLED: "true",
+    });
+    expect(missingCreds.success).toBe(false);
+    if (!missingCreds.success) {
+      const paths = missingCreds.error.issues.map((i) => i.path.join("."));
+      expect(paths).toContain("SHIPROCKET_API_EMAIL");
+      expect(paths).toContain("SHIPROCKET_API_PASSWORD");
+      expect(paths).toContain("SHIPROCKET_WEBHOOK_SECRET");
+      expect(paths).toContain("SHIPROCKET_PICKUP_PINCODE");
+    }
+
+    const validShiprocket = apiEnvSchema.safeParse({
+      ...validProductionBase,
+      SHIPROCKET_ENABLED: "true",
+      SHIPROCKET_API_EMAIL: "api@veyora.com",
+      SHIPROCKET_API_PASSWORD: "super_strong_sr_api_password_99",
+      SHIPROCKET_WEBHOOK_SECRET: "sr_webhook_secret_token_xyz_123",
+      SHIPROCKET_PICKUP_PINCODE: "400001",
+    });
+    expect(validShiprocket.success).toBe(true);
+  });
 });

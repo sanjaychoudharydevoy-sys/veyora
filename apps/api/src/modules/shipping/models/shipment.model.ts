@@ -36,6 +36,9 @@ export interface IShipmentDoc extends Document {
   idempotencyKey?: string;
   requestFingerprint?: string;
   providerReferenceId?: string;
+  providerOrderId?: string;
+  providerShipmentId?: string;
+  providerCourierId?: number;
   providerMode?: "mock" | "live";
   providerError?: string;
   items: IShipmentItem[];
@@ -52,6 +55,16 @@ export interface IShipmentDoc extends Document {
   };
   trackingUrl?: string;
   labelUrl?: string;
+  manifestUrl?: string;
+  pickupScheduledAt?: Date | null;
+  packageDimensions?: {
+    lengthCm: number;
+    breadthCm: number;
+    heightCm: number;
+    weightKg: number;
+  };
+  ndrReason?: string | null;
+  rtoInitiatedAt?: Date | null;
   trackingEvents: ITrackingEvent[];
   shippedAt?: Date | null;
   deliveredAt?: Date | null;
@@ -152,12 +165,25 @@ const shipmentSchema = new Schema<IShipmentDoc>(
     idempotencyKey: { type: String, default: undefined },
     requestFingerprint: { type: String, default: undefined },
     providerReferenceId: { type: String, default: undefined },
+    providerOrderId: { type: String, default: undefined },
+    providerShipmentId: { type: String, default: undefined },
+    providerCourierId: { type: Number, default: undefined },
     providerMode: { type: String, enum: ["mock", "live"], default: undefined },
     providerError: { type: String, default: undefined },
     items: [shipmentItemSchema],
     shippingAddress: { type: shipmentAddressSchema, required: true },
     trackingUrl: { type: String, default: "" },
     labelUrl: { type: String, default: "" },
+    manifestUrl: { type: String, default: "" },
+    pickupScheduledAt: { type: Date, default: null },
+    packageDimensions: {
+      lengthCm: { type: Number },
+      breadthCm: { type: Number },
+      heightCm: { type: Number },
+      weightKg: { type: Number },
+    },
+    ndrReason: { type: String, default: null },
+    rtoInitiatedAt: { type: Date, default: null },
     trackingEvents: [trackingEventSchema],
     shippedAt: { type: Date, default: null },
     deliveredAt: { type: Date, default: null },
@@ -180,6 +206,7 @@ const shipmentSchema = new Schema<IShipmentDoc>(
 
 shipmentSchema.index({ orderId: 1, createdAt: -1 });
 shipmentSchema.index({ carrier: 1, status: 1 });
+shipmentSchema.index({ carrier: 1, providerShipmentId: 1 }, { sparse: true });
 shipmentSchema.index({ idempotencyKey: 1 }, { unique: true, sparse: true });
 
 export const ShipmentModel: Model<IShipmentDoc> =

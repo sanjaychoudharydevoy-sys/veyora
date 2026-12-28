@@ -34,6 +34,7 @@ export const QUEUES = {
   NOTIFICATIONS: "veyora-notifications",
   ORDERS: "veyora-orders",
   PAYMENTS: "veyora-payments",
+  SHIPPING: "veyora-shipping",
   EVENTS: "veyora-events",
 } as const;
 
